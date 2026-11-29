@@ -30,10 +30,10 @@ func TestEmailChangeRecoveryHandoff(t *testing.T) {
 	must(st.RequestEmailChange(u, "current", "new@example.test", "second"))
 	issue("new@example.test", "premature", false)
 	issue("old@example.test", "old-reset", true)
-	if _, ok, err := st.ConfirmEmail("first", "rebind"); err != nil || ok {
+	if _, _, ok, err := st.ConfirmEmail("first", "rebind"); err != nil || ok {
 		t.Fatalf("superseded link %t %v", ok, err)
 	}
-	if _, ok, err := st.ConfirmEmail("second", "rebind"); err != nil || !ok {
+	if _, _, ok, err := st.ConfirmEmail("second", "rebind"); err != nil || !ok {
 		t.Fatalf("confirmation %t %v", ok, err)
 	}
 	if !st.EmailAlreadyConfirmed("second") {
@@ -74,7 +74,7 @@ func TestAdminRebindCancelsPendingLinks(t *testing.T) {
 	if err := st.AdminSetUserEmail(uid, "admin@example.test"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := st.ConfirmEmail("pending", "rebind"); err != nil || ok {
+	if _, _, ok, err := st.ConfirmEmail("pending", "rebind"); err != nil || ok {
 		t.Fatal(ok, err)
 	}
 	if ok, err := st.ResetTokenValid("reset"); err != nil || ok {
@@ -116,6 +116,72 @@ func TestBackfillFreeBuckets(t *testing.T) {
 	}
 }
 
+func TestLogoutAndRevokeInvalidateRebind(t *testing.T) {
+	st := newRefundStore(t)
+	uid := mkUser(t, st, "rita")
+	if err := st.AdminSetUserEmail(uid, "old@example.test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession(uid, "logout-jti", "127.0.0.1", "test"); err != nil {
+		t.Fatal(err)
+	}
+	u, err := st.UserByID(uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RequestEmailChange(u, "logout-jti", "new@example.test", "logout-tok"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteSessionByJti("logout-jti"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok, err := st.ConfirmEmail("logout-tok", "rebind"); err != nil || ok {
+		t.Fatal(ok, err)
+	}
+
+	if err := st.CreateSession(uid, "revoke-jti", "127.0.0.1", "other"); err != nil {
+		t.Fatal(err)
+	}
+	u, _ = st.UserByID(uid)
+	if err := st.RequestEmailChange(u, "revoke-jti", "other@example.test", "revoke-tok"); err != nil {
+		t.Fatal(err)
+	}
+	var sid int64
+	if err := st.db.QueryRow(`SELECT id FROM sessions WHERE jti=?`, "revoke-jti").Scan(&sid); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteUserSession(uid, sid); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok, err := st.ConfirmEmail("revoke-tok", "rebind"); err != nil || ok {
+		t.Fatal(ok, err)
+	}
+}
+
+func TestRebindConfirmRejectsInactiveAccount(t *testing.T) {
+	st := newRefundStore(t)
+	uid := mkUser(t, st, "rita")
+	if err := st.AdminSetUserEmail(uid, "old@example.test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession(uid, "live", "127.0.0.1", "test"); err != nil {
+		t.Fatal(err)
+	}
+	u, err := st.UserByID(uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RequestEmailChange(u, "live", "new@example.test", "ban-tok"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`UPDATE users SET status='banned' WHERE id=?`, uid); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok, err := st.ConfirmEmail("ban-tok", "rebind"); err != nil || ok {
+		t.Fatal(ok, err)
+	}
+}
+
 func TestEmailChangeAddressClaimAtConfirmation(t *testing.T) {
 	st := newRefundStore(t)
 	for _, name := range []string{"rita", "kai"} {
@@ -131,10 +197,10 @@ func TestEmailChangeAddressClaimAtConfirmation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, ok, err := st.ConfirmEmail("kai", "rebind"); err != nil || !ok {
+	if _, _, ok, err := st.ConfirmEmail("kai", "rebind"); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	if _, ok, err := st.ConfirmEmail("rita", "rebind"); err != nil || ok {
+	if _, _, ok, err := st.ConfirmEmail("rita", "rebind"); err != nil || ok {
 		t.Fatal(ok, err)
 	}
 }

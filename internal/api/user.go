@@ -59,6 +59,11 @@ func (a *API) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if mode == "code" {
 		verifyRequired = false
 	}
+	// The address is the recovery mailbox as soon as signup does not ask the
+	// user to open a verification link. Invite codes take that path even when
+	// the open-registration switch is on. Verification-required signup stays
+	// unverified until the link is consumed.
+	emailVerified := registrationEmailVerified(verifyRequired, req.Email)
 	if verifyRequired && req.Email == "" {
 		fail(w, http.StatusBadRequest, "需要邮箱以完成验证")
 		return
@@ -112,6 +117,7 @@ func (a *API) handleRegister(w http.ResponseWriter, r *http.Request) {
 		// open-registration email verification. This decision is persisted now;
 		// it is never inferred from a package bought later.
 		EmailGateExempt: mode == "code",
+		EmailVerified:   emailVerified,
 	})
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "创建用户失败")
@@ -230,6 +236,13 @@ func (a *API) provisionClient(u *store.User) error {
 }
 
 func userClientName(username string) string { return "qz_" + username }
+
+// registrationEmailVerified is true when the address given at signup is already
+// the account's recovery mailbox. Open signup that still requires a mail link
+// stays unverified until that link is opened.
+func registrationEmailVerified(verifyRequired bool, email string) bool {
+	return !verifyRequired && strings.TrimSpace(email) != ""
+}
 
 // syncEntitlement is the post-entitlement-change hook passed to
 // Purchase/Assign/Refund. The sing-box config is regenerated from the DB, so

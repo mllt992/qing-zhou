@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -67,6 +68,10 @@ func (a *API) mailerConfigured() bool {
 // deliver sends an email, or (when SMTP is unconfigured) logs the link so the
 // flow still works in development. Never blocks the request on a send failure.
 func (a *API) deliver(to, subject, html, devLink string) {
+	if a.outboundMail != nil {
+		a.outboundMail(to, subject, html)
+		return
+	}
 	m := a.currentMailer()
 	if m == nil {
 		log.Printf("[email:dev] SMTP not configured; would send %q to %s; link: %s", subject, to, devLink)
@@ -113,7 +118,7 @@ func (a *API) handleVerify(w http.ResponseWriter, r *http.Request) {
 		token = r.PostFormValue("token")
 		purpose = "rebind"
 	}
-	userID, ok, err := a.st.ConfirmEmail(token, purpose)
+	userID, previousEmail, ok, err := a.st.ConfirmEmail(token, purpose)
 	if err != nil {
 		writeHTMLPage(w, http.StatusInternalServerError, "服务器错误", "请稍后重试。")
 		return
@@ -130,6 +135,9 @@ func (a *API) handleVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u, _ := a.st.UserByID(userID)
+	if purpose == "rebind" && previousEmail != "" && u != nil && u.Email.Valid && u.Email.String != previousEmail {
+		a.deliver(previousEmail, "找回邮箱已更换 - 轻舟", rebindNoticeHTML(true, u.Email.String), "")
+	}
 	if u != nil && u.Role != "admin" && !u.ClientID.Valid && !u.ClientUUID.Valid {
 		if err := a.provisionClient(u); err != nil {
 			log.Printf("verify: provision failed for user %d: %v", userID, err)
@@ -304,7 +312,9 @@ func (a *API) handleBindEmail(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "请先联系管理员配置邮件服务")
 		return
 	}
-	if a.pwRL != nil && !a.pwRL.allow(fmt.Sprintf("p%d", u.ID)) {
+	// Dedicated bucket. The password-change limiter is keyed p<user> and must
+	// not be spent by mailbox changes (or the reverse).
+	if a.rebindRL != nil && !a.rebindRL.allow("u:"+strconv.FormatInt(u.ID, 10)) {
 		fail(w, 429, "尝试过于频繁，请稍后再试")
 		return
 	}
@@ -328,6 +338,8 @@ func (a *API) handleBindEmail(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := a.sendEmailChange(u, jti, email, a.publicBase(r)); err != nil {
 		switch {
+		case errors.Is(err, errRebindRateLimited):
+			fail(w, 429, err.Error())
 		case errors.Is(err, store.ErrEmailUnavailable), errors.Is(err, store.ErrEmailChanged):
 			fail(w, 409, err.Error())
 		default:
@@ -338,10 +350,14 @@ func (a *API) handleBindEmail(w http.ResponseWriter, r *http.Request) {
 	ok(w, J{"message": "验证邮件已发送。点击新邮箱中的链接后换绑生效。"})
 }
 
+var errRebindRateLimited = errors.New("该邮箱的验证邮件过于频繁，请稍后再试")
+
 func (a *API) sendEmailChange(u *store.User, jti, email, base string) error {
-	m := a.currentMailer()
-	if m == nil {
+	if a.outboundMail == nil && a.currentMailer() == nil {
 		return errors.New("邮件服务未配置")
+	}
+	if a.rebindRL != nil && !a.rebindRL.allow("e:"+email) {
+		return errRebindRateLimited
 	}
 	token, err := idgen.RandToken(24)
 	if err != nil {
@@ -352,8 +368,21 @@ func (a *API) sendEmailChange(u *store.User, jti, email, base string) error {
 	}
 	link := base + "/confirm-email?token=" + token
 	body := fmt.Sprintf(`<p>请打开链接并确认，将此邮箱设为轻舟账号的找回邮箱。链接在 24 小时内有效。</p><p><a href="%s">确认换绑邮箱</a></p><p>如果你没有发起换绑，请忽略此邮件。</p>`, html.EscapeString(link))
-	sendMailAsync(m, email, "确认账户邮箱 - 轻舟", body)
+	a.deliver(email, "确认账户邮箱 - 轻舟", body, link)
+	if u.Email.Valid {
+		if old := strings.TrimSpace(u.Email.String); old != "" && old != email {
+			a.deliver(old, "找回邮箱更换申请 - 轻舟", rebindNoticeHTML(false, email), "")
+		}
+	}
 	return nil
+}
+
+func rebindNoticeHTML(confirmed bool, address string) string {
+	safe := html.EscapeString(address)
+	if confirmed {
+		return fmt.Sprintf(`<p>你的轻舟账号找回邮箱已更换为 <b>%s</b>。</p><p>如果不是你本人操作，请立即联系管理员重置密码。</p>`, safe)
+	}
+	return fmt.Sprintf(`<p>我们收到将轻舟账号找回邮箱更换为 <b>%s</b> 的申请。确认完成前，仍使用当前邮箱找回密码。</p><p>如果不是你本人操作，请立即登录并修改密码。</p>`, safe)
 }
 
 // POST /api/user/resend-verify — re-send the email verification link.

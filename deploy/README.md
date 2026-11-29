@@ -10,7 +10,7 @@ docker compose up -d
 docker compose logs -f qingzhou     # 首启打印随机管理员密码（未设 QZ_ADMIN_PASS 时）
 ```
 
-要点：容器内 `QZ_LISTEN=0.0.0.0:8081`（镜像默认）；DB 在 `/data`（挂卷持久化）；生产必设 `QZ_SECRET_KEY`；
+要点：容器内 `QZ_LISTEN=0.0.0.0:8081`（镜像默认）；DB 在 `/data`（挂卷持久化）；`QZ_SECRET_KEY` 留空会在该卷生成 `secret.key`，已有密钥请原样保留；
 以 uid 10001 非 root 运行（命名卷可直接写，bind 挂载需 `chown 10001`）。**升级用「拉新镜像 + 重建容器」，
 不要用面板内在线更新。** 详见 Wiki「Docker 部署」。自建镜像 `docker build --build-arg VERSION=<tag> -t qingzhou .`；
 发 release 时 `.github/workflows/docker.yml` 会自动构建并推送到 GHCR。

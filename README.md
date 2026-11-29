@@ -190,9 +190,20 @@ docker compose up -d
 docker compose logs -f qingzhou     # 首启打印随机管理员密码（未设 QZ_ADMIN_PASS 时）
 ```
 
-已有部署请沿用原来的独立密钥。若曾使用旧 Compose 的公开示例密钥，先备份数据库，再配置新的随机密钥；含此修复的程序会在迁移事务中重新加密现有密文。历史备份仍使用旧密钥，已泄露的备份须另行处置。
+已有部署的升级步骤见下方「升级说明」。新装若把 `QZ_SECRET_KEY` 留空，首次启动会在数据卷生成 `secret.key`。
 
-或直接用镜像：`docker run -d -p 8081:8081 --env-file .env -v qingzhou-data:/data ghcr.io/mllt992/qing-zhou:latest`。镜像只含面板和探针，不含 sing-box。发布流程会同时更新版本标签与 `latest`，生产建议固定明确的版本标签（如 `ghcr.io/mllt992/qing-zhou:v0.2.88`）。**Docker 用「拉新镜像 + 重建容器」升级**，详见 [Wiki · Docker 部署](https://github.com/mllt992/qing-zhou/wiki/Docker-部署)。
+或直接用镜像：`docker run -d -p 8081:8081 --env-file .env -v qingzhou-data:/data ghcr.io/mllt992/qing-zhou:latest`。不传 `QZ_SECRET_KEY` 时，密钥会写进该数据卷的 `secret.key`。镜像只含面板和探针，不含 sing-box。发布流程会同时更新版本标签与 `latest`，生产建议固定明确的版本标签（如 `ghcr.io/mllt992/qing-zhou:v0.2.88`）。**Docker 用「拉新镜像 + 重建容器」升级**，详见 [Wiki · Docker 部署](https://github.com/mllt992/qing-zhou/wiki/Docker-部署)。
+
+### 升级说明
+
+升级前请先做一份**一致性数据库备份**，并备份数据目录里的 `secret.key`（如果已经生成）。新版本带数据库迁移，旧二进制不能直接打开新库。
+
+- **一直用 Compose 里的公开示例密钥、没有自己设过 `QZ_SECRET_KEY`**：不用改配置。拉新镜像后重启即可。程序发现示例密钥 `please-change-me-openssl-rand-hex-32`，或库里的密文仍是用它加密的，会在数据卷生成 `secret.key`（容器内 `/data/secret.key`，权限 0600），并在一个事务里用新密钥重新加密敏感字段；失败则整段回滚，不会留下半套新密文。日志里会有一条中文警告。请把 `secret.key` 和数据库一起备份。
+- **在旧版 `docker-compose.yml` 里手写过自己的 `QZ_SECRET_KEY`**：这个值必须原样保留。可以继续写在 compose 的环境变量里，或原样抄到同目录 `.env` 的 `QZ_SECRET_KEY=`。环境变量里的独立密钥优先于自动生成的 `secret.key`。换成另一个值会解不开已有数据。
+- **留空不会阻止启动**。当前 compose 写的是 `QZ_SECRET_KEY: "${QZ_SECRET_KEY:-}"`。没有 `.env`、也没有旧密钥时，首次启动自动生成 `secret.key` 并只记录一次日志。
+- **启动报「加密密钥与当前数据库不匹配」**：当前密钥解不开这套库（或与库里记下的密钥指纹不一致）。请从升级前的 `docker-compose.yml` 把原来的 `QZ_SECRET_KEY` 原样恢复后再启动。指纹不是密钥本身，不能拿它反推密钥。若这套库从未设置过 `QZ_SECRET_KEY`、旧程序是用库内 `jwt_secret` 加密的，把那个值配进 `QZ_SECRET_KEY` 即可；不要把密钥写进日志或工单。
+
+找回密码仍发给账号当前邮箱。升级时会把已有邮箱视为当时的找回地址并标为已验证，因此旧账号可以继续自助重置。之后新注册的账号：要求邮箱验证时，要点开验证邮件才能重置；关闭验证或用邀请码注册时，填写的邮箱在创建时就是找回地址。
 
 通过当前发布工作流新构建的 GHCR 镜像会携带构建来源证明（provenance）与 SBOM，并标记
 对应的源码 revision。可用 Buildx 查看镜像清单和证明；把示例版本换成实际安装的 tag：
@@ -312,7 +323,7 @@ systemctl daemon-reload && systemctl enable --now qingzhou
 | `QZ_WEB_DIR` | 空 | 设为 `frontend/dist` 从磁盘读前端；生产留空用内嵌资源 |
 | `QZ_ADMIN_USER` | `mllt992` | 初始管理员用户名（仅首次 seed 生效）。**一键脚本安装时会问，默认写入 `admin`** |
 | `QZ_ADMIN_PASS` | 随机生成 | 初始管理员密码；留空则随机生成并打印到日志 |
-| `QZ_SECRET_KEY` | 回退 jwt_secret | **加密库内敏感配置的主密钥**，建议 `openssl rand -hex 32`，置环境变量不入库。**一旦使用勿再更换**，否则已加密内容无法解密 |
+| `QZ_SECRET_KEY` | 数据目录 `secret.key`（没有则自动生成） | **加密库内敏感配置的主密钥**。留空时读数据库同目录的 `secret.key`，没有就生成 32 字节并写入（0600）。显式设置的环境变量优先于该文件。**一旦使用勿再更换**，否则已加密内容无法解密；启动时会对照库内密钥指纹，不匹配则拒绝启动 |
 | `QZ_UPDATE_REPO` | `mllt992/qing-zhou` | 「在线更新」检查的 GitHub 仓库；fork 后想发自己的版本就改成你的仓库 |
 | `QZ_UPDATE_GITHUB_TOKEN` | 空 | 仅用于提升 GitHub API 匿名速率上限（60/时），公开仓库无需任何权限 |
 | `QZ_SINGBOX_BIN` | 自动探测 | sing-box 可执行路径。顺序：本变量 → 常见安装路径 → `PATH` |

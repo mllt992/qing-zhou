@@ -48,7 +48,10 @@ type API struct {
 	// to seize the account permanently — the change kicks every other session,
 	// including the real owner's. Unthrottled it was an online brute force with
 	// no cost and no trace. See handleChangePassword.
-	pwRL       *rateLimiter
+	pwRL *rateLimiter
+	// Rebind mail is limited per user and per target address, on its own bucket
+	// so it does not share the password-change p<id> key.
+	rebindRL   *rateLimiter
 	redeemRL   *rateLimiter
 	redeemIPRL *rateLimiter
 
@@ -74,6 +77,8 @@ type API struct {
 	tgRL *rateLimiter
 	// Per-IP rate limiter for built-in Remote MCP (/mcp).
 	mcpRL *rateLimiter
+	// Tests observe outbound mail without SMTP. Production leaves this nil.
+	outboundMail func(to, subject, html string)
 	// Tests replace Telegram I/O; production leaves these nil.
 	tgSendFn   func(chatID int64, html string) error
 	tgClientFn func(token string) *telegram.Client
@@ -168,6 +173,7 @@ func New(st *store.Store, secret []byte, mail *mailer.Mailer) *API {
 		redeemRL:       newRateLimiter(10, time.Minute),
 		redeemIPRL:     newRateLimiter(100, 10*time.Minute),
 		pwRL:           newRateLimiter(5, 10*time.Minute), // 5 修改密码 attempts / user / 10min
+		rebindRL:       newRateLimiter(3, 10*time.Minute), // 3 rebind mails / address or user / 10min
 		// Each address swap revokes the previous one, so a loop of them — a stuck
 		// retry, a double-click, a misbehaving script — leaves the user with a
 		// subscription that never stays valid long enough to import. Generous

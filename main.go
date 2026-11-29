@@ -29,10 +29,6 @@ func main() {
 		os.Exit(cli.Run(os.Args[1:], os.Stdout, os.Stderr))
 	}
 
-	encKey, err := config.ConfiguredSecretKey()
-	if err != nil {
-		log.Fatal(err)
-	}
 	cfg := config.Load()
 
 	st, err := store.Open(cfg.DBPath)
@@ -41,12 +37,10 @@ func main() {
 	}
 	defer st.Close()
 
-	// Historical encrypted backfills run before Seed and need the configured key.
-	if encKey != "" {
-		st.SetSecretKey([]byte(encKey))
-	}
-	if err := st.Migrate(); err != nil {
-		log.Fatalf("migrate: %v", err)
+	// Resolves QZ_SECRET_KEY or data-dir/secret.key, migrates (including the
+	// retired example-key rewrap) and pins the key fingerprint.
+	if err := st.PrepareEncryption(cfg.DBPath); err != nil {
+		log.Fatalf("encryption key: %v", err)
 	}
 
 	seed, err := st.Seed(cfg)
@@ -66,14 +60,6 @@ func main() {
 	if err != nil || secret == "" {
 		log.Fatalf("jwt secret missing after seed")
 	}
-
-	// Key for encrypting secret settings (SMTP/sing-box passwords) at rest.
-	// Prefer QZ_SECRET_KEY (kept outside the DB) for real protection.
-	if encKey == "" {
-		encKey = secret
-		log.Printf("WARNING: QZ_SECRET_KEY not set — encrypting secret settings with jwt_secret, which lives in the same DB. A DB leak then exposes both ciphertext and key. Set QZ_SECRET_KEY (openssl rand -hex 32) for real at-rest protection.")
-	}
-	st.SetSecretKey([]byte(encKey))
 
 	// Self-check: if any at-rest secret can't be decrypted with the current key
 	// (typically QZ_SECRET_KEY changed after first boot), fail loudly. The config

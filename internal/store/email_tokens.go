@@ -47,10 +47,10 @@ func (s *Store) RequestEmailChange(u *User, sessionID, address, token string) er
 		return err
 	}
 	now := time.Now()
-	res, err := tx.Exec(`INSERT INTO email_tokens(user_id,address,token,purpose,expires_at,created_at)
-		SELECT id,?,?,'rebind',?,? FROM users WHERE id=? AND password_hash=? AND email IS ? AND status='active'
+	res, err := tx.Exec(`INSERT INTO email_tokens(user_id,address,token,purpose,expires_at,created_at,session_jti)
+		SELECT id,?,?,'rebind',?,?,? FROM users WHERE id=? AND password_hash=? AND email IS ? AND status='active'
 		AND EXISTS(SELECT 1 FROM sessions WHERE user_id=users.id AND jti=?)`,
-		address, token, now.Add(24*time.Hour).Unix(), now.Unix(), u.ID, u.PasswordHash, u.Email, sessionID)
+		address, token, now.Add(24*time.Hour).Unix(), now.Unix(), sessionID, u.ID, u.PasswordHash, u.Email, sessionID)
 	if err != nil {
 		return err
 	}
@@ -64,10 +64,10 @@ func (s *Store) RequestEmailChange(u *User, sessionID, address, token string) er
 	return tx.Commit()
 }
 
-func (s *Store) ConfirmEmail(token, purpose string) (int64, bool, error) {
+func (s *Store) ConfirmEmail(token, purpose string) (int64, string, bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return 0, false, err
+		return 0, "", false, err
 	}
 	defer tx.Rollback()
 	var uid int64
@@ -75,30 +75,50 @@ func (s *Store) ConfirmEmail(token, purpose string) (int64, bool, error) {
 	err = tx.QueryRow(`SELECT user_id,address FROM email_tokens WHERE token=? AND used=0
 		AND purpose=? AND purpose IN ('verify','rebind') AND expires_at>?`, token, purpose, time.Now().Unix()).Scan(&uid, &address)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, nil
+		return 0, "", false, nil
 	}
 	if err != nil {
-		return 0, false, err
+		return 0, "", false, err
 	}
+	var previous sql.NullString
+	if err := tx.QueryRow(`SELECT email FROM users WHERE id=?`, uid).Scan(&previous); err != nil {
+		return 0, "", false, err
+	}
+	// Rebind confirmation re-checks the account is still active and, when the
+	// request was bound to a session, that the session was not logged out.
 	res, err := tx.Exec(`UPDATE users SET email=?, email_verified=1,updated_at=? WHERE id=?
-		AND (email=? OR ?='rebind') AND NOT EXISTS(SELECT 1 FROM users WHERE lower(email)=lower(?) AND id<>?)`,
-		address, time.Now().Unix(), uid, address, purpose, address, uid)
+		AND status='active'
+		AND (email=? OR ?='rebind') AND NOT EXISTS(SELECT 1 FROM users WHERE lower(email)=lower(?) AND id<>?)
+		AND (?<>'rebind' OR EXISTS(
+			SELECT 1 FROM email_tokens t WHERE t.token=? AND t.user_id=? AND (
+				t.session_jti='' OR EXISTS(SELECT 1 FROM sessions s WHERE s.user_id=t.user_id AND s.jti=t.session_jti)
+			)
+		))`,
+		address, time.Now().Unix(), uid, address, purpose, address, uid, purpose, token, uid)
 	if err != nil {
-		return 0, false, err
+		return 0, "", false, err
 	}
 	n, err := res.RowsAffected()
 	if err != nil || n != 1 {
-		return 0, false, err
+		return 0, "", false, err
 	}
 	if purpose == "rebind" {
 		if _, err := tx.Exec(`DELETE FROM email_tokens WHERE user_id=? AND token<>?`, uid, token); err != nil {
-			return 0, false, err
+			return 0, "", false, err
 		}
 	}
 	if _, err := tx.Exec(`UPDATE email_tokens SET used=1 WHERE token=?`, token); err != nil {
-		return 0, false, err
+		return 0, "", false, err
 	}
-	return uid, true, tx.Commit()
+	return uid, previous.String, true, tx.Commit()
+}
+
+// migrateVerifyLegacyRecoveryEmail marks addresses that already existed before
+// reset required email_verified. Those addresses were the recovery mailbox.
+func (s *Store) migrateVerifyLegacyRecoveryEmail(tx *sql.Tx) error {
+	_, err := tx.Exec(`UPDATE users SET email_verified=1
+		WHERE email_verified=0 AND email IS NOT NULL AND trim(email)<>''`)
+	return err
 }
 
 func (s *Store) EmailAlreadyConfirmed(token string) bool {

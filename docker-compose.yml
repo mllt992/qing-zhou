@@ -1,7 +1,8 @@
 # 轻舟面板 · Docker Compose
 #
 # 快速开始：
-#   1. 设置下方 QZ_PUBLIC_BASE，并按 README 在 .env 中配置 QZ_SECRET_KEY
+#   1. 设置下方 QZ_PUBLIC_BASE。QZ_SECRET_KEY 留空即可：首次启动会在数据卷写入 /data/secret.key。
+#      若旧版 compose 里已经手写过自己的密钥，请把那个值原样抄到 .env，或继续留在环境变量里。
 #   2. docker compose up -d
 #   3. docker compose logs -f qingzhou   # 首启会打印随机管理员密码（若未设 QZ_ADMIN_PASS）
 #
@@ -21,8 +22,10 @@ services:
       QZ_LISTEN: "0.0.0.0:8081"
       # 面板对外访问地址（订阅链接、探针安装、邮件链接都用它）——改成你的域名/IP
       QZ_PUBLIC_BASE: "https://node.example.com"
-      # 敏感配置加密主密钥，务必改：openssl rand -hex 32
-      QZ_SECRET_KEY: "${QZ_SECRET_KEY:?Set QZ_SECRET_KEY in .env before starting QingZhou}"
+      # 敏感配置加密主密钥。留空则首次启动在数据卷自动生成 /data/secret.key（0600），并记一条日志。
+      # 若你曾在旧版 compose 里手写过 QZ_SECRET_KEY，请把那个值原样抄到 .env 或继续写在这里；
+      # 环境变量中的独立密钥优先于 secret.key。不要换成新值，否则无法解密已有数据。
+      QZ_SECRET_KEY: "${QZ_SECRET_KEY:-}"
       # 首次管理员（可选）。QZ_ADMIN_PASS 留空则首启生成随机密码并打印到日志一次
       # QZ_ADMIN_USER: "admin"
       # QZ_ADMIN_PASS: ""
