@@ -38,6 +38,7 @@ function fmtGap(sec: number) {
 export function AdminMonitorDetailView() {
   const { id } = useParams()
   const sid = Number(id)
+  const validSid = id !== undefined && id !== '' && Number.isInteger(sid) && sid >= 0
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const colorMode = useThemeStore((s) => s.colorMode)
@@ -62,19 +63,19 @@ export function AdminMonitorDetailView() {
 
   const loadMetrics = useCallback(
     async (r: string) => {
-      if (!sid) return
+      if (!validSid) return
       try {
         const data = await apiGet<any>(`/api/admin/monitor/servers/${sid}/metrics?range=${r}`)
         setMetrics(data?.data || [])
         setTrafficUsage(data?.traffic_usage || {})
       } catch {}
     },
-    [sid],
+    [sid, validSid],
   )
 
   const loadTrafficStatus = useCallback(
     async (preset: string, fromStr: string, toStr: string) => {
-      if (!sid) return
+      if (!validSid) return
       let bounds: { from: number; to: number } | null = null
       const now = Math.floor(Date.now() / 1000)
       const hit = STATUS_PRESETS.find((x) => x.value === preset)
@@ -97,7 +98,7 @@ export function AdminMonitorDetailView() {
         setStatusLoading(false)
       }
     },
-    [sid],
+    [sid, validSid],
   )
 
   useEffect(() => {

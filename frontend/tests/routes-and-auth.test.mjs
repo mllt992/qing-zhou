@@ -54,3 +54,18 @@ test('PR #146 OIDC and password-verified email rebind contract is present', asyn
   assert.equal(accountView.includes('email_change_via_oidc'), true)
   assert.equal(accountView.includes('/api/user/email'), true)
 })
+
+test('PR #150 Codex review regressions stay resolved', async () => {
+  const inboundsTab = await readFile(new URL('../src/views/admin/singbox/InboundsTab.tsx', import.meta.url), 'utf8')
+  const inboundModal = await readFile(new URL('../src/views/admin/singbox/InboundEditModal.tsx', import.meta.url), 'utf8')
+  const setupView = await readFile(new URL('../src/views/admin/AdminSetupView.tsx', import.meta.url), 'utf8')
+  const monitorDetail = await readFile(new URL('../src/views/admin/AdminMonitorDetailView.tsx', import.meta.url), 'utf8')
+  const subNodes = await readFile(new URL('../src/views/user/sub/SubNodesSection.tsx', import.meta.url), 'utf8')
+
+  assert.equal(/useEffect\(\(\)\s*=>\s*\{\s*if\s*\(!externalOpenRequest\)/.test(inboundsTab), true)
+  assert.equal(inboundModal.includes('ie.obfs_password'), true)
+  assert.equal(inboundsTab.includes('!ie.obfs_password.trim()'), true)
+  assert.equal(setupView.includes('autoTlsAttemptedKeyRef'), true)
+  assert.equal(monitorDetail.includes('Number.isInteger(sid) && sid >= 0'), true)
+  assert.equal(/onNodesChange\(\(prev\)\s*=>/.test(subNodes), true)
+})

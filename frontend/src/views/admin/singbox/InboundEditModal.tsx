@@ -263,6 +263,40 @@ export function InboundEditModal({
                       </select>
                     </div>
                   </div>
+                  {ie.obfs_type ? (
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      <div className={ie.obfs_type === 'gecko' ? '' : 'sm:col-span-3'}>
+                        <label className="mb-1 block text-muted">混淆密码 *</label>
+                        <Input
+                          value={ie.obfs_password}
+                          onChange={(e) => setIe({ ...ie, obfs_password: e.target.value })}
+                          placeholder="输入混淆密码"
+                        />
+                      </div>
+                      {ie.obfs_type === 'gecko' ? (
+                        <>
+                          <div>
+                            <label className="mb-1 block text-muted">最小包长（可选）</label>
+                            <Input
+                              type="number"
+                              min={0}
+                              value={String(ie.obfs_min_packet || 0)}
+                              onChange={(e) => setIe({ ...ie, obfs_min_packet: Math.max(0, Number(e.target.value) || 0) })}
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-muted">最大包长（可选）</label>
+                            <Input
+                              type="number"
+                              min={0}
+                              value={String(ie.obfs_max_packet || 0)}
+                              onChange={(e) => setIe({ ...ie, obfs_max_packet: Math.max(0, Number(e.target.value) || 0) })}
+                            />
+                          </div>
+                        </>
+                      ) : null}
+                    </div>
+                  ) : null}
                   <div className="flex items-center justify-between">
                     <span>Hysteria Realm (NAT 穿透 · 需 sing-box ≥ {realmMinVersion})</span>
                     <Switch

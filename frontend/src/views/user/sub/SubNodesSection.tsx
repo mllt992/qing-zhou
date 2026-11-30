@@ -4,7 +4,7 @@
  * [POS]: renders user's available proxy nodes grouped by plan ownership inside UserSubView
  * [PROTOCOL]: Update this header on change, then check GEMINI.md
  */
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type Dispatch, type SetStateAction } from 'react'
 import { Button, Chip, Spinner } from '@heroui/react'
 import { Activity, Globe, Search } from 'lucide-react'
 import { apiList, apiPost } from '@/api/client'
@@ -76,7 +76,7 @@ export interface SubNodesSectionProps {
   nodes: any[]
   plans: any[]
   loading: boolean
-  onNodesChange: (next: any[]) => void
+  onNodesChange: Dispatch<SetStateAction<any[]>>
 }
 
 export function SubNodesSection({ nodes, plans, loading, onNodesChange }: SubNodesSectionProps) {
@@ -147,7 +147,7 @@ export function SubNodesSection({ nodes, plans, loading, onNodesChange }: SubNod
     const newDisabled = !node.disabled
     try {
       await apiPost('/api/user/nodes/toggle', { key: node.key, disabled: newDisabled })
-      onNodesChange(nodes.map((n) => (n.key === node.key ? { ...n, disabled: newDisabled } : n)))
+      onNodesChange((prev) => prev.map((n) => (n.key === node.key ? { ...n, disabled: newDisabled } : n)))
     } catch (err: any) {
       appToast.error(err?.message || '操作失败')
     }
@@ -158,7 +158,7 @@ export function SubNodesSection({ nodes, plans, loading, onNodesChange }: SubNod
     try {
       const data = await apiList<any>('/api/user/nodes/ping')
       const m = new Map(data.map((d) => [d.key, d.latency]))
-      onNodesChange(nodes.map((n) => ({ ...n, latency: m.get(n.key) ?? null })))
+      onNodesChange((prev) => prev.map((n) => ({ ...n, latency: m.get(n.key) ?? null })))
       appToast.success('测速完成')
     } catch (err: any) {
       appToast.error(err?.message || '测速失败')
@@ -172,7 +172,7 @@ export function SubNodesSection({ nodes, plans, loading, onNodesChange }: SubNod
     const body = enable ? { enable: keys, disable: [] } : { enable: [], disable: keys }
     await apiPost('/api/user/nodes/bulk', body)
     const set = new Set(keys)
-    onNodesChange(nodes.map((n) => (set.has(n.key) ? { ...n, disabled: !enable } : n)))
+    onNodesChange((prev) => prev.map((n) => (set.has(n.key) ? { ...n, disabled: !enable } : n)))
   }
 
   async function handleBulk(enable: boolean) {

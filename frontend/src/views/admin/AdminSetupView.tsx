@@ -4,7 +4,7 @@
  * [POS]: admin route /admin/setup
  * [PROTOCOL]: Update this header on change, then check GEMINI.md
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Button, Spinner } from '@heroui/react'
 import { Check, ChevronLeft, ChevronRight, Compass } from 'lucide-react'
@@ -298,11 +298,19 @@ export function AdminSetupView() {
     }
   }, [certId, effDomain, tlsList, serverId])
 
+  const autoTlsAttemptedKeyRef = useRef('')
+
   useEffect(() => {
-    if (cur === 'tls' && certId && !tlsId && !busy.tls) {
-      void ensureTls()
+    if (cur !== 'tls') {
+      autoTlsAttemptedKeyRef.current = ''
+      return
     }
-  }, [cur, certId, tlsId, busy.tls, ensureTls])
+    if (!certId || !effDomain || tlsId) return
+    const key = `${certId}:${effDomain}:${serverId ?? ''}`
+    if (autoTlsAttemptedKeyRef.current === key) return
+    autoTlsAttemptedKeyRef.current = key
+    void ensureTls()
+  }, [cur, certId, effDomain, serverId, tlsId, ensureTls])
 
   const canNext = useMemo(() => {
     switch (cur) {
@@ -324,6 +332,7 @@ export function AdminSetupView() {
   }, [cur, serverId, effDomain, certId, tlsId, tag, port])
 
   function restart() {
+    autoTlsAttemptedKeyRef.current = ''
     setEditingId(0)
     setShowEditPicker(false)
     setSavedId(0)

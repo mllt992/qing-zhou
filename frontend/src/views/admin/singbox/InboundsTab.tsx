@@ -4,7 +4,7 @@
  * [POS]: Inbounds tab inside AdminSingboxView
  * [PROTOCOL]: Update this header on change, then check GEMINI.md
  */
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Button, Input, SearchField, Switch } from '@heroui/react'
 import { ArrowDown, ArrowUp, Compass, Copy, Edit3, Plus, ShieldCheck, Trash2, Wifi } from 'lucide-react'
@@ -116,14 +116,15 @@ export function InboundsTab({
   const [quickCertLoading, setQuickCertLoading] = useState(false)
   const [deleteConfirm, setDeleteConfirm] = useState<{ mode: 'single' | 'batch'; id?: number; msg: string } | null>(null)
 
-  if (externalOpenRequest) {
+  useEffect(() => {
+    if (!externalOpenRequest) return
     clearExternalOpenRequest()
     const next = blankIe()
     next.tag = externalOpenRequest.tag
     next.server_id = externalOpenRequest.serverId
     setIe(next)
     setShowModal(true)
-  }
+  }, [externalOpenRequest, clearExternalOpenRequest])
 
   const dispHost = (h: string) => (showIp ? h : maskHost(h))
 
@@ -203,6 +204,10 @@ export function InboundsTab({
   }
 
   async function saveInbound() {
+    if (ie.type === 'hysteria2' && ie.obfs_type && !ie.obfs_password.trim()) {
+      appToast.error('启用 Hysteria2 混淆时必须填写混淆密码')
+      return
+    }
     if (ie.type === 'hysteria2' && ie.realm_enabled && (!realmSupported || !ie.realm_server_url.trim() || !ie.realm_id.trim())) {
       appToast.error('Realm 未满足版本要求或未填写服务地址/ID')
       return
@@ -220,8 +225,9 @@ export function InboundsTab({
         if (ie.down_mbps) o.down_mbps = ie.down_mbps
       }
       if (ie.type === 'hysteria2') {
-        if (ie.obfs_type && ie.obfs_password) {
-          const obfs: any = { type: ie.obfs_type, password: ie.obfs_password }
+        const obfsPassword = ie.obfs_password.trim()
+        if (ie.obfs_type && obfsPassword) {
+          const obfs: any = { type: ie.obfs_type, password: obfsPassword }
           if (ie.obfs_type === 'gecko') {
             if (ie.obfs_min_packet > 0) obfs.min_packet_size = ie.obfs_min_packet
             if (ie.obfs_max_packet > 0) obfs.max_packet_size = ie.obfs_max_packet
