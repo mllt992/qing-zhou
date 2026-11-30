@@ -1,0 +1,56 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+
+const EXPECTED_ROUTES = [
+  '/oauth2/callback',
+  '/',
+  '/dashboard',
+  '/sub',
+  '/shop',
+  '/orders',
+  '/points',
+  '/notices',
+  '/help',
+  '/account',
+  '/admin',
+  '/admin/packages',
+  '/admin/user-groups',
+  '/admin/orders',
+  '/admin/point-codes',
+  '/admin/reg-codes',
+  '/admin/announcements',
+  '/admin/upstreams',
+  '/admin/users',
+  '/admin/api-tokens',
+  '/admin/setup',
+  '/admin/nodes',
+  '/admin/singbox',
+  '/admin/certs',
+  '/admin/servers',
+  '/admin/monitor',
+  '/admin/monitor/:id',
+  '/admin/manual-notifications',
+  '/admin/help',
+  '/admin/settings',
+  '/admin/update',
+]
+
+test('App router defines all 31 expected user and admin routes', async () => {
+  const src = await readFile(new URL('../src/App.tsx', import.meta.url), 'utf8')
+  for (const route of EXPECTED_ROUTES) {
+    assert.equal(src.includes(`path="${route}"`), true, `Missing route: ${route}`)
+  }
+})
+
+test('PR #146 OIDC and password-verified email rebind contract is present', async () => {
+  const authStore = await readFile(new URL('../src/stores/auth.ts', import.meta.url), 'utf8')
+  const callbackView = await readFile(new URL('../src/views/OAuthCallbackView.tsx', import.meta.url), 'utf8')
+  const accountView = await readFile(new URL('../src/views/user/UserAccountView.tsx', import.meta.url), 'utf8')
+
+  assert.equal(authStore.includes('email_change_via_oidc'), true)
+  assert.equal(callbackView.includes('email_sent'), true)
+  assert.equal(callbackView.includes('email_change'), true)
+  assert.equal(accountView.includes('email_change_via_oidc'), true)
+  assert.equal(accountView.includes('/api/user/email'), true)
+})

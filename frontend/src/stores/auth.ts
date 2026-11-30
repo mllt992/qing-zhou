@@ -1,6 +1,11 @@
-import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
-import { apiPost, apiGet } from '@/api'
+/**
+ * [INPUT]: depends on zustand and apiGet/apiPost from @/api/client
+ * [OUTPUT]: exports User interface and useAuthStore (session, login, register, logout, init, loginFromCookie)
+ * [POS]: authentication state store backed by qz_token in localStorage and /api/auth/*
+ * [PROTOCOL]: Update this header on change, then check GEMINI.md
+ */
+import { create } from 'zustand'
+import { apiGet, apiPost } from '@/api/client'
 
 export interface User {
   id: number
@@ -14,73 +19,85 @@ export interface User {
   points: number
 }
 
-export const useAuthStore = defineStore('auth', () => {
-  const token = ref(localStorage.getItem('qz_token') || '')
-  const user = ref<User | null>(null)
-  const loaded = ref(false)
-  let initPromise: Promise<void> | null = null
+interface RegisterResult {
+  token?: string
+  user?: User
+  need_verify?: boolean
+  message?: string
+}
 
-  const isLoggedIn = computed(() => !!user.value)
-  const isAdmin = computed(() => !!user.value?.is_admin)
+interface AuthState {
+  token: string
+  user: User | null
+  loaded: boolean
+  login: (username: string, password: string) => Promise<void>
+  register: (username: string, password: string, code?: string, email?: string) => Promise<RegisterResult>
+  fetchMe: () => Promise<void>
+  logout: (localOnly?: boolean) => void
+  init: () => Promise<void>
+  loginFromCookie: () => Promise<void>
+}
 
-  async function login(username: string, password: string) {
+let initPromise: Promise<void> | null = null
+
+export const useAuthStore = create<AuthState>((set, get) => ({
+  token: localStorage.getItem('qz_token') || '',
+  user: null,
+  loaded: false,
+
+  login: async (username, password) => {
     const data = await apiPost<{ token: string; user: User }>('/api/auth/login', { username, password })
-    token.value = data.token
-    user.value = data.user
     localStorage.setItem('qz_token', data.token)
-  }
+    set({ token: data.token, user: data.user, loaded: true })
+  },
 
-  async function register(username: string, password: string, code?: string, email?: string) {
-    const body: any = { username, password }
+  register: async (username, password, code, email) => {
+    const body: Record<string, string> = { username, password }
     if (code) body.code = code
     if (email) body.email = email
-    const data = await apiPost<{ token?: string; user?: User; need_verify?: boolean; message?: string }>('/api/auth/register', body)
-    // email_verify_required: the panel creates the account and mails a link,
-    // but does not issue a session. Treating that 200 as a login used to write
-    // the string "undefined" into qz_token and dump the user on a 401 dashboard.
+    const data = await apiPost<RegisterResult>('/api/auth/register', body)
     if (data?.need_verify || !data?.token) {
       return data
     }
-    token.value = data.token
-    user.value = data.user ?? null
     localStorage.setItem('qz_token', data.token)
+    set({ token: data.token, user: data.user ?? null, loaded: true })
     return data
-  }
+  },
 
-  async function fetchMe() {
+  fetchMe: async () => {
     try {
-      user.value = await apiGet<User>('/api/auth/me')
+      const user = await apiGet<User>('/api/auth/me')
+      set({ user })
     } catch (e: any) {
-      if (e.status === 401) logout(true)
+      if (e?.status === 401) get().logout(true)
     }
-  }
+  },
 
-  function logout(localOnly = false) {
-    if (!localOnly && (token.value || user.value)) {
+  logout: (localOnly = false) => {
+    const { token, user } = get()
+    if (!localOnly && (token || user)) {
       apiPost('/api/auth/logout').catch(() => {})
     }
-    token.value = ''
-    user.value = null
     localStorage.removeItem('qz_token')
-  }
+    set({ token: '', user: null })
+  },
 
-  /** 初始化：从 localStorage 恢复 token，拉取用户信息。防重复调用。 */
-  async function init() {
-    if (loaded.value) return
+  init: async () => {
+    if (get().loaded) return
     if (initPromise) return initPromise
     initPromise = (async () => {
-      try { await fetchMe() } catch {}
-      loaded.value = true
+      try {
+        await get().fetchMe()
+      } catch {}
+      set({ loaded: true })
     })()
     return initPromise
-  }
+  },
 
-  async function loginFromCookie() {
-    logout(true)
-    user.value = await apiGet<User>('/api/auth/me')
-    if (!user.value) throw new Error("登录会话未建立，请重新登录")
-    loaded.value = true
-  }
-
-  return { loginFromCookie, token, user, loaded, isLoggedIn, isAdmin, login, register, fetchMe, logout, init }
-})
+  loginFromCookie: async () => {
+    get().logout(true)
+    const user = await apiGet<User>('/api/auth/me')
+    if (!user) throw new Error('登录会话未建立，请重新登录')
+    set({ user, loaded: true })
+  },
+}))

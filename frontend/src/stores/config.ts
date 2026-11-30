@@ -1,6 +1,11 @@
-import { defineStore } from 'pinia'
-import { ref, watch } from 'vue'
-import { apiGet } from '@/api'
+/**
+ * [INPUT]: depends on zustand and apiGet from @/api/client
+ * [OUTPUT]: exports SiteConfig interface, useConfigStore, and applyBrowserBranding
+ * [POS]: global site configuration and branding state store
+ * [PROTOCOL]: Update this header on change, then check GEMINI.md
+ */
+import { create } from 'zustand'
+import { apiGet } from '@/api/client'
 
 export interface SiteConfig {
   oauth2_enabled: boolean
@@ -10,8 +15,6 @@ export interface SiteConfig {
   register_mode: string
   registration_open: boolean
   email_verify_required: boolean
-  // 面板到底能不能发信。发不了的话，「找回密码」是条死路——链接只会写进
-  // 服务端日志，用户永远等不到那封邮件。
   email_enabled: boolean
   telegram_enabled: boolean
   points_per_cny: number
@@ -23,57 +26,71 @@ export interface SiteConfig {
   brand_icon_data_uri: string
 }
 
-export const useConfigStore = defineStore('config', () => {
-  const config = ref<SiteConfig>({
-    oauth2_enabled: false,
-    oauth2_name: '认证中心',
-    site_name: '轻舟',
-    site_description: '',
-    register_mode: 'open',
-    registration_open: true,
-    email_verify_required: true,
-    // 默认 true：拿不到 /api/config 时维持原样（显示找回密码入口），
-    // 而不是因为一次网络抖动就把功能藏起来。
-    email_enabled: true,
-    telegram_enabled: false,
-    points_per_cny: 10,
-    homepage_mode: 'monitor',
-    homepage_url: '',
-    homepage_machine_health: false,
-    help_docs_mode: 'builtin',
-    help_docs_url: '',
-    brand_icon_data_uri: '',
-  })
+const DEFAULT_CONFIG: SiteConfig = {
+  oauth2_enabled: false,
+  oauth2_name: '认证中心',
+  site_name: '轻舟',
+  site_description: '',
+  register_mode: 'open',
+  registration_open: true,
+  email_verify_required: true,
+  email_enabled: true,
+  telegram_enabled: false,
+  points_per_cny: 10,
+  homepage_mode: 'monitor',
+  homepage_url: '',
+  homepage_machine_health: false,
+  help_docs_mode: 'builtin',
+  help_docs_url: '',
+  brand_icon_data_uri: '',
+}
 
-  function applyBrowserBranding() {
-    if (typeof document === 'undefined') return
-    const name = config.value.site_name?.trim() || '轻舟'
-    const icon = config.value.brand_icon_data_uri || '/qingzhou-mark.svg'
-    const type = icon.startsWith('data:image/png') ? 'image/png'
-      : icon.startsWith('data:image/jpeg') ? 'image/jpeg'
-        : icon.startsWith('data:image/webp') ? 'image/webp' : 'image/svg+xml'
-    document.title = name
-    for (const rel of ['icon', 'shortcut icon', 'apple-touch-icon']) {
-      let link = document.querySelector<HTMLLinkElement>(`link[rel="${rel}"]`)
-      if (!link) {
-        link = document.createElement('link')
-        link.rel = rel
-        document.head.appendChild(link)
-      }
-      link.href = icon
-      link.type = type
+export function applyBrowserBranding(cfg: SiteConfig) {
+  if (typeof document === 'undefined') return
+  const name = cfg.site_name?.trim() || '轻舟'
+  const icon = cfg.brand_icon_data_uri || '/qingzhou-mark.svg'
+  const type = icon.startsWith('data:image/png')
+    ? 'image/png'
+    : icon.startsWith('data:image/jpeg')
+      ? 'image/jpeg'
+      : icon.startsWith('data:image/webp')
+        ? 'image/webp'
+        : 'image/svg+xml'
+
+  document.title = name
+  for (const rel of ['icon', 'shortcut icon', 'apple-touch-icon']) {
+    let link = document.querySelector<HTMLLinkElement>(`link[rel="${rel}"]`)
+    if (!link) {
+      link = document.createElement('link')
+      link.rel = rel
+      document.head.appendChild(link)
     }
+    link.href = icon
+    link.type = type
   }
+}
 
-  watch(config, applyBrowserBranding, { deep: true, immediate: true })
+interface ConfigState {
+  config: SiteConfig
+  loaded: boolean
+  fetchConfig: () => Promise<SiteConfig>
+}
 
-  async function fetchConfig() {
+export const useConfigStore = create<ConfigState>((set, get) => ({
+  config: DEFAULT_CONFIG,
+  loaded: false,
+  fetchConfig: async () => {
     try {
-      const data = await apiGet<SiteConfig>('/api/config')
-      if (data) Object.assign(config.value, data)
+      const data = await apiGet<Partial<SiteConfig>>('/api/config')
+      if (data) {
+        const merged = { ...get().config, ...data }
+        applyBrowserBranding(merged)
+        set({ config: merged, loaded: true })
+        return merged
+      }
     } catch {}
-    return config.value
-  }
-
-  return { config, fetchConfig, applyBrowserBranding }
-})
+    applyBrowserBranding(get().config)
+    set({ loaded: true })
+    return get().config
+  },
+}))

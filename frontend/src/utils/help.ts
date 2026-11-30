@@ -1,4 +1,9 @@
-import type { Router } from 'vue-router'
+/**
+ * [INPUT]: depends on SiteConfig type from @/stores/config
+ * [OUTPUT]: exports externalHelpURL helper validating external HTTP/HTTPS help documentation URLs
+ * [POS]: help center URL resolver shared by sidebar links and UserHelpView
+ * [PROTOCOL]: Update this header on change, then check GEMINI.md
+ */
 import type { SiteConfig } from '@/stores/config'
 
 export function externalHelpURL(config: Pick<SiteConfig, 'help_docs_mode' | 'help_docs_url'>): string {
@@ -9,13 +14,4 @@ export function externalHelpURL(config: Pick<SiteConfig, 'help_docs_mode' | 'hel
   } catch {
     return ''
   }
-}
-
-export function openHelp(config: SiteConfig, router: Router) {
-  const url = externalHelpURL(config)
-  if (url) {
-    window.open(url, '_blank', 'noopener,noreferrer')
-    return
-  }
-  router.push('/help')
 }
