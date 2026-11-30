@@ -72,7 +72,13 @@ test('PR #150 Codex review regressions stay resolved', async () => {
 
   const subPlans = await readFile(new URL('../src/views/user/sub/SubPlansSection.tsx', import.meta.url), 'utf8')
   const singboxView = await readFile(new URL('../src/views/admin/AdminSingboxView.tsx', import.meta.url), 'utf8')
+  const upstreamsView = await readFile(new URL('../src/views/admin/AdminUpstreamsView.tsx', import.meta.url), 'utf8')
+  const serversView = await readFile(new URL('../src/views/admin/AdminServersView.tsx', import.meta.url), 'utf8')
   assert.equal(/onPlansChange\(\(prev\)\s*=>/.test(subPlans), true)
   assert.equal(singboxView.includes("setPreviewJson('')"), true)
   assert.equal(/if\s*\(k\s*===\s*'preview'\)/.test(singboxView), true)
+  assert.equal(/setChainSourceId\(0\)/.test(inboundsTab), true)
+  assert.equal(/useEffect\(\(\)\s*=>\s*\{\s*void load\(\)\s*\},\s*\[load\]\)/.test(upstreamsView), true)
+  assert.equal(upstreamsView.includes('limitsRef.current.oci'), true)
+  assert.equal(/zone:\s*prev\.zone\s*\|\|\s*nextZone/.test(serversView), true)
 })

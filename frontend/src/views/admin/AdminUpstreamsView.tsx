@@ -106,6 +106,8 @@ export function AdminUpstreamsView() {
 
   const configuredRef = useRef({ oci: false, cloudflare: false })
   configuredRef.current = { oci: ociView.configured, cloudflare: cfView.configured }
+  const limitsRef = useRef({ oci: 10_000_000_000_000, cloudflare: 100_000 })
+  limitsRef.current = { oci: ociForm.monthly_limit_bytes, cloudflare: cfForm.daily_request_limit }
 
   const refreshUsage = useCallback(async (provider: Provider, quiet = false) => {
     setRefreshing((r) => ({ ...r, [provider]: true }))
@@ -122,7 +124,7 @@ export function AdminUpstreamsView() {
           configured: true,
           success: false,
           used: 0,
-          limit: provider === 'oci' ? ociForm.monthly_limit_bytes : cfForm.daily_request_limit,
+          limit: provider === 'oci' ? limitsRef.current.oci : limitsRef.current.cloudflare,
           remaining: 0,
           unit: provider === 'oci' ? 'bytes' : 'requests',
           period: '',
@@ -134,7 +136,7 @@ export function AdminUpstreamsView() {
     } finally {
       setRefreshing((r) => ({ ...r, [provider]: false }))
     }
-  }, [ociForm.monthly_limit_bytes, cfForm.daily_request_limit])
+  }, [])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -188,6 +190,9 @@ export function AdminUpstreamsView() {
 
   useEffect(() => {
     void load()
+  }, [load])
+
+  useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return
       if (configuredRef.current.oci) void refreshUsage('oci', true)
@@ -204,7 +209,7 @@ export function AdminUpstreamsView() {
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', onVis)
     }
-  }, [load, refreshUsage])
+  }, [refreshUsage])
 
   async function toggleHomepageVisible(value: boolean) {
     const prev = showOnHomepage

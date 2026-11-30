@@ -385,6 +385,7 @@ export function InboundsTab({
             onChange={(e) => {
               const p = INBOUND_PRESETS[e.target.value]
               if (!p) return
+              setChainSourceId(0)
               setIe({ ...blankIe(), ...p.patch })
               setShowModal(true)
             }}
@@ -631,7 +632,10 @@ export function InboundsTab({
 
       <InboundEditModal
         open={showModal}
-        onOpenChange={setShowModal}
+        onOpenChange={(v) => {
+          setShowModal(v)
+          if (!v) setChainSourceId(0)
+        }}
         ie={ie}
         setIe={setIe}
         machines={machines}

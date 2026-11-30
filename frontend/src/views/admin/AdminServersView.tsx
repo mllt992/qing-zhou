@@ -242,7 +242,19 @@ export function AdminServersView() {
     try {
       const r = await apiGet<any>('/api/admin/cf/zones')
       setCfConfigured(Boolean(r?.configured))
-      setCfZones(r?.zones || [])
+      const zones: any[] = r?.zones || []
+      setCfZones(zones)
+      const dom = String(s.domain || '').trim().toLowerCase()
+      const hit = zones.find((z: any) => dom === z.name || dom.endsWith(`.${z.name}`))
+      const nextZone = hit?.name || zones[0]?.name || ''
+      const nextPrefix = hit && dom.endsWith(`.${hit.name}`) ? dom.slice(0, dom.length - hit.name.length - 1) : ''
+      if (nextZone || nextPrefix) {
+        setDnsForm((prev: any) => ({
+          ...prev,
+          zone: prev.zone || nextZone,
+          prefix: prev.prefix || nextPrefix,
+        }))
+      }
     } catch {
       setCfConfigured(false)
       setCfZones([])
