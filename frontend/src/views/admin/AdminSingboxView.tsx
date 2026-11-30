@@ -35,6 +35,11 @@ export function AdminSingboxView() {
   const [externalOpenReq, setExternalOpenReq] = useState<{ tag: string; serverId: number } | null>(null)
   const [previewSid, setPreviewSid] = useState(0)
   const [previewJson, setPreviewJson] = useState('')
+  const previewPickedRef = useRef(false)
+  const tabRef = useRef<SbTab>('tls')
+  tabRef.current = tab
+  const previewSidRef = useRef(0)
+  previewSidRef.current = previewSid
   const syncTimerRef = useRef<number | undefined>(undefined)
 
   const machines = useMemo(() => {
@@ -85,6 +90,15 @@ export function AdminSingboxView() {
       setServers(s)
       setEgresses(e)
       setCertList(c)
+      if (tabRef.current === 'preview') {
+        const sid = previewSidRef.current
+        const url = sid ? `/api/admin/sb/preview?server_id=${sid}` : '/api/admin/sb/preview'
+        apiGetRaw(url)
+          .then((res) => setPreviewJson(JSON.stringify(res, null, 2)))
+          .catch(() => setPreviewJson(''))
+      } else {
+        setPreviewJson('')
+      }
       const vMap: Record<number, string> = {}
       ;(vers?.nodes || []).forEach((n: any) => {
         vMap[n.server_id] = n.version || ''
@@ -113,6 +127,7 @@ export function AdminSingboxView() {
   }
 
   async function jumpPreview(sid: number) {
+    previewPickedRef.current = true
     setTab('preview')
     setPreviewSid(sid)
     try {
@@ -200,8 +215,11 @@ export function AdminSingboxView() {
             type="button"
             onClick={() => {
               setTab(k)
-              if (k === 'preview' && !previewJson) {
-                const target = machines.find((m) => inbounds.some((i) => (i.server_id || 0) === m.id && i.enabled)) || machines[0]
+              if (k === 'preview') {
+                const target =
+                  (previewPickedRef.current ? machines.find((m) => m.id === previewSid) : undefined) ||
+                  machines.find((m) => inbounds.some((i) => (i.server_id || 0) === m.id && i.enabled)) ||
+                  machines[0]
                 if (target) void jumpPreview(target.id)
               }
             }}
@@ -273,7 +291,10 @@ export function AdminSingboxView() {
           egresses={egresses}
           showIp={showIp}
           previewSid={previewSid}
-          setPreviewSid={setPreviewSid}
+          setPreviewSid={(sid) => {
+            previewPickedRef.current = true
+            setPreviewSid(sid)
+          }}
           previewJson={previewJson}
           setPreviewJson={setPreviewJson}
         />

@@ -66,6 +66,13 @@ test('PR #150 Codex review regressions stay resolved', async () => {
   assert.equal(inboundModal.includes('ie.obfs_password'), true)
   assert.equal(inboundsTab.includes('!ie.obfs_password.trim()'), true)
   assert.equal(setupView.includes('autoTlsAttemptedKeyRef'), true)
+  assert.equal(/reconcileBindings\(updatedServer/.test(setupView), true)
   assert.equal(monitorDetail.includes('Number.isInteger(sid) && sid >= 0'), true)
   assert.equal(/onNodesChange\(\(prev\)\s*=>/.test(subNodes), true)
+
+  const subPlans = await readFile(new URL('../src/views/user/sub/SubPlansSection.tsx', import.meta.url), 'utf8')
+  const singboxView = await readFile(new URL('../src/views/admin/AdminSingboxView.tsx', import.meta.url), 'utf8')
+  assert.equal(/onPlansChange\(\(prev\)\s*=>/.test(subPlans), true)
+  assert.equal(singboxView.includes("setPreviewJson('')"), true)
+  assert.equal(/if\s*\(k\s*===\s*'preview'\)/.test(singboxView), true)
 })

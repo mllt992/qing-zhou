@@ -383,6 +383,9 @@ export function AdminSetupView() {
       appToast.success(mode === 'cf' ? '解析已写入并保存域名' : '域名已保存')
       const sv = await apiList('/api/admin/servers')
       setServers(sv)
+      const updatedServer = sv.find((x: any) => x.id === server.id) || { ...server, domain: domain.trim() }
+      autoTlsAttemptedKeyRef.current = ''
+      reconcileBindings(updatedServer, certId, tlsId, useRealCert, scenario)
       await checkDns(domain.trim().toLowerCase())
     } catch (e: any) {
       if (!overwrite && e?.status === 409) {

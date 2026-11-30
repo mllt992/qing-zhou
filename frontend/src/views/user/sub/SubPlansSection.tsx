@@ -4,7 +4,7 @@
  * [POS]: renders user's active, queued, and finished subscription timelines with auto-renew control
  * [PROTOCOL]: Update this header on change, then check GEMINI.md
  */
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type Dispatch, type SetStateAction } from 'react'
 import { Button, Chip } from '@heroui/react'
 import { apiPut } from '@/api/client'
 import { SectionCard } from '@/components/ui/ReuiBlocks'
@@ -66,7 +66,7 @@ function chipColor(tone: PlanTone): 'success' | 'accent' | 'warning' | 'danger' 
 
 export interface SubPlansSectionProps {
   plans: any[]
-  onPlansChange: (next: any[]) => void
+  onPlansChange: Dispatch<SetStateAction<any[]>>
 }
 
 export function SubPlansSection({ plans, onPlansChange }: SubPlansSectionProps) {
@@ -124,8 +124,8 @@ export function SubPlansSection({ plans, onPlansChange }: SubPlansSectionProps) 
     setRenewSaving(line.autoRenewPlanID)
     try {
       await apiPut(`/api/user/plans/${line.autoRenewPlanID}/auto-renew`, { enabled })
-      onPlansChange(
-        plans.map((p) => {
+      onPlansChange((prev) =>
+        prev.map((p) => {
           const pKey = p.kind === 'plan' && p.package_id > 0 ? p.queue_key || `pkg:${p.package_id}` : `one:${p.id}`
           return pKey === line.key ? { ...p, auto_renew: enabled } : p
         }),
