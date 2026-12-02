@@ -1,4 +1,4 @@
-// Package frontend embeds and serves the new Vue 3 SPA frontend.
+// Package frontend embeds and serves the new React 19 + HeroUI SPA frontend.
 //
 // In development, set QZ_WEB_DIR=frontend/dist to serve from disk.
 // In production, the dist/ directory is embedded in the binary.
