@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 )
 
@@ -121,6 +122,9 @@ type NewUser struct {
 	// EmailGateExempt is set only by trusted admission paths (invite/admin).
 	// Ordinary open registration leaves it false, regardless of later purchases.
 	EmailGateExempt bool
+	// EmailVerified marks the address as the recovery mailbox at creation.
+	// Open signup that still requires a verification link leaves this false.
+	EmailVerified bool
 }
 
 func (s *Store) CreateUser(nu NewUser) (int64, error) {
@@ -129,11 +133,15 @@ func (s *Store) CreateUser(nu NewUser) (int64, error) {
 		role = "user"
 	}
 	now := time.Now().Unix()
+	verified := 0
+	if nu.EmailVerified && strings.TrimSpace(nu.Email) != "" {
+		verified = 1
+	}
 	res, err := s.db.Exec(`INSERT INTO users
 		(username, email, password_hash, role, status, email_verified, email_gate_exempt, points,
 		 sub_token, traffic_limit, expiry_at, remark, created_at, updated_at)
-		VALUES (?,?,?,?,'active',0,?,?,?,?,?,?,?,?)`,
-		nu.Username, nullStr(nu.Email), nu.PasswordHash, role, nu.EmailGateExempt, nu.Points,
+		VALUES (?,?,?,?,'active',?, ?,?,?,?,?,?,?,?)`,
+		nu.Username, nullStr(nu.Email), nu.PasswordHash, role, verified, nu.EmailGateExempt, nu.Points,
 		nullStr(nu.SubToken), nu.TrafficLimit, nu.ExpiryAt, nu.Remark, now, now)
 	if err != nil {
 		return 0, err

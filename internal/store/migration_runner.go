@@ -73,6 +73,10 @@ func (s *Store) migrations() []migration {
 			_, err := tx.Exec("DELETE FROM email_tokens WHERE address=''")
 			return err
 		}},
+		{19, "verify_legacy_recovery_email", s.migrateVerifyLegacyRecoveryEmail},
+		{20, "email_rebind_session", func(tx *sql.Tx) error {
+			return execLegacyStatement(tx, `ALTER TABLE email_tokens ADD COLUMN session_jti TEXT NOT NULL DEFAULT ''`)
+		}},
 	}
 }
 

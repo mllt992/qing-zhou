@@ -1,10 +1,8 @@
 package config
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 // Config holds runtime configuration. Everything has a sensible default so the
@@ -22,16 +20,12 @@ type Config struct {
 	SSHKeyDir string
 }
 
-// LegacyComposeKey is recognized only to reject or migrate the public example.
+// LegacyComposeKey is the public example that older Compose files shipped.
+// It is no longer a valid long-term key: startup rotates off it.
 const LegacyComposeKey = "please-change-me-openssl-rand-hex-32"
 
-func ConfiguredSecretKey() (string, error) {
-	key := os.Getenv("QZ_SECRET_KEY")
-	if key != "" && (strings.TrimSpace(key) == "" || strings.TrimSpace(key) == LegacyComposeKey) {
-		return "", errors.New("QZ_SECRET_KEY 不能使用空白或旧版公开示例值；请备份数据库并配置独立随机密钥")
-	}
-	return key, nil
-}
+// SecretKeyFileName is the auto-generated key, stored beside the database.
+const SecretKeyFileName = "secret.key"
 
 func Load() *Config {
 	return &Config{

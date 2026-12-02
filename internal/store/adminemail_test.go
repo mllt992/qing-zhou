@@ -60,7 +60,7 @@ func TestAdminSetUserEmail_DropsOutstandingVerifyTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, okTok, err := st.ConfirmEmail("tok-abc", "verify")
+	_, _, okTok, err := st.ConfirmEmail("tok-abc", "verify")
 	if err != nil {
 		t.Fatal(err)
 	}
