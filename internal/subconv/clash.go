@@ -472,6 +472,12 @@ func clashProxy(p *Proxy, opt ClashOptions) map[string]any {
 		m["cipher"] = p.Method
 		m["password"] = p.Password
 		m["udp"] = true
+		if plug := p.param("plugin"); plug != "" {
+			if opts := parseSSSimpleObfs(plug); len(opts) > 0 {
+				m["plugin"] = "obfs"
+				m["plugin-opts"] = opts
+			}
+		}
 	case "trojan":
 		m["type"] = "trojan"
 		m["password"] = p.Password
@@ -648,6 +654,38 @@ func clashApplyTuning(m map[string]any, t tuning, suppressMux bool) {
 		}
 		m["smux"] = smux
 	}
+}
+
+func parseSSSimpleObfs(plugin string) map[string]any {
+	parts := strings.Split(plugin, ";")
+	if len(parts) == 0 {
+		return nil
+	}
+	name := strings.TrimSpace(parts[0])
+	if name != "obfs-local" && name != "simple-obfs" && name != "obfs" {
+		return nil
+	}
+	opts := map[string]any{}
+	for _, kv := range parts[1:] {
+		k, v, ok := strings.Cut(strings.TrimSpace(kv), "=")
+		if !ok {
+			continue
+		}
+		switch strings.TrimSpace(k) {
+		case "obfs":
+			if mode := strings.TrimSpace(v); mode == "http" || mode == "tls" {
+				opts["mode"] = mode
+			}
+		case "obfs-host":
+			if host := strings.TrimSpace(v); host != "" {
+				opts["host"] = host
+			}
+		}
+	}
+	if _, hasMode := opts["mode"]; !hasMode {
+		return nil
+	}
+	return opts
 }
 
 func clashWS(m map[string]any, p *Proxy, network string) {

@@ -671,43 +671,48 @@ export function TlsTab({
                         />
                       </div>
                       {te.ech_enabled ? (
-                        <div className="flex flex-wrap gap-2">
-                          <Input
-                            value={te.ech_public_name}
-                            onChange={(e) =>
-                              setTe({ ...te, ech_public_name: e.target.value, ech_key_token: '', ech_config: '' })
-                            }
-                            placeholder="ECH 公开名称（外层 SNI）"
-                            className="flex-1"
-                          />
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            isPending={genEchLoading}
-                            onPress={async () => {
-                              if (!te.ech_public_name.trim()) return
-                              setGenEchLoading(true)
-                              try {
-                                const r = await apiPost<any>('/api/admin/sb/tls/ech-keygen', {
-                                  public_name: te.ech_public_name.trim(),
-                                })
-                                setTe({
-                                  ...te,
-                                  ech_public_name: r?.public_name || te.ech_public_name,
-                                  ech_config: r?.config_base64 || '',
-                                  ech_key_token: r?.key_token || '',
-                                  ech_has_key: Boolean(r?.key_token),
-                                })
-                                appToast.success('ECH 密钥已生成')
-                              } catch (e: any) {
-                                appToast.error(e?.message || '生成失败')
-                              } finally {
-                                setGenEchLoading(false)
+                        <div className="space-y-2">
+                          <div className="flex flex-wrap gap-2">
+                            <Input
+                              value={te.ech_public_name}
+                              onChange={(e) =>
+                                setTe({ ...te, ech_public_name: e.target.value, ech_key_token: '', ech_config: '' })
                               }
-                            }}
-                          >
-                            生成 ECH 密钥
-                          </Button>
+                              placeholder="ECH 公开名称（外层 SNI）"
+                              className="flex-1"
+                            />
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              isPending={genEchLoading}
+                              onPress={async () => {
+                                if (!te.ech_public_name.trim()) return
+                                setGenEchLoading(true)
+                                try {
+                                  const r = await apiPost<any>('/api/admin/sb/tls/ech-keygen', {
+                                    public_name: te.ech_public_name.trim(),
+                                  })
+                                  setTe({
+                                    ...te,
+                                    ech_public_name: r?.public_name || te.ech_public_name,
+                                    ech_config: r?.config_base64 || '',
+                                    ech_key_token: r?.key_token || '',
+                                    ech_has_key: Boolean(r?.key_token),
+                                  })
+                                  appToast.success('ECH 密钥已生成')
+                                } catch (e: any) {
+                                  appToast.error(e?.message || '生成失败')
+                                } finally {
+                                  setGenEchLoading(false)
+                                }
+                              }}
+                            >
+                              生成 ECH 密钥
+                            </Button>
+                          </div>
+                          <p className="text-[11px] text-warning">
+                            提示：本地生成的 ECH 密钥仅适用于直连节点；若域名套用 CDN 代理，外层 TLS 由 CDN 终结，本地 ECH 密钥不会生效。
+                          </p>
                         </div>
                       ) : null}
                     </div>

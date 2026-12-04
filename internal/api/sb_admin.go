@@ -1932,9 +1932,18 @@ func (a *API) handleAdminSbCheck(w http.ResponseWriter, r *http.Request) {
 	// Structural sanity + a couple of panel-level lints that don't need the
 	// binary (empty inbounds is a common "why is my node dead" cause).
 	var doc struct {
-		Inbounds  []struct {
+		Inbounds []struct {
 			Tag        string `json:"tag"`
 			ListenPort int    `json:"listen_port"`
+			TLS        *struct {
+				Reality *struct {
+					Enabled   bool `json:"enabled"`
+					Handshake struct {
+						Server     string `json:"server"`
+						ServerPort int    `json:"server_port"`
+					} `json:"handshake"`
+				} `json:"reality"`
+			} `json:"tls"`
 		} `json:"inbounds"`
 		Outbounds []json.RawMessage `json:"outbounds"`
 	}
@@ -1947,7 +1956,27 @@ func (a *API) handleAdminSbCheck(w http.ResponseWriter, r *http.Request) {
 		warnings = append(warnings, "该机器没有任何入站，inbounds 为空（配置能通过校验但不会提供任何服务）。")
 	}
 	seen := map[int]string{}
+	checkedReality := map[string]bool{}
 	for _, ib := range doc.Inbounds {
+		if ib.TLS != nil && ib.TLS.Reality != nil && ib.TLS.Reality.Enabled {
+			srv := strings.TrimSpace(ib.TLS.Reality.Handshake.Server)
+			port := ib.TLS.Reality.Handshake.ServerPort
+			if port <= 0 {
+				port = 443
+			}
+			if srv != "" {
+				addr := net.JoinHostPort(srv, fmt.Sprintf("%d", port))
+				if !checkedReality[addr] {
+					checkedReality[addr] = true
+					conn, derr := net.DialTimeout("tcp", addr, 2*time.Second)
+					if derr != nil {
+						warnings = append(warnings, fmt.Sprintf("入站「%s」Reality 回落目标 %s 无法连通（%v），建议检查或更换备用目标。", ib.Tag, addr, derr))
+					} else {
+						_ = conn.Close()
+					}
+				}
+			}
+		}
 		if ib.ListenPort == 0 {
 			continue
 		}
