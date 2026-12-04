@@ -38,7 +38,8 @@ func main() {
 	defer st.Close()
 
 	// Resolves QZ_SECRET_KEY or data-dir/secret.key, migrates (including the
-	// retired example-key rewrap) and pins the key fingerprint.
+	// retired example-key rewrap and a one-time jwt_secret adoption) and pins
+	// the key fingerprint.
 	if err := st.PrepareEncryption(cfg.DBPath); err != nil {
 		log.Fatalf("encryption key: %v", err)
 	}

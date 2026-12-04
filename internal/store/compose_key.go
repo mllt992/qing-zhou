@@ -1,5 +1,6 @@
 // [INPUT]: SQLite migration transaction and the configured encryption key.
-// [OUTPUT]: Re-encrypts credentials protected by the retired Compose example.
+// [OUTPUT]: Re-encrypts credentials protected by a previous key. The Compose
+// example key is the built-in caller; jwt_secret adoption uses the same path.
 // [POS]: One-time migration for stored secrets.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 package store
@@ -33,17 +34,24 @@ var encryptedFieldColumns = map[string][]string{
 func (s *Store) rewrapComposeSecrets(tx *sql.Tx, historical bool) error {
 	old := &Store{}
 	old.SetSecretKey([]byte(config.LegacyComposeKey))
-	return s.rewrapFrom(tx, old, historical)
+	migrated, err := s.rewrapFrom(tx, old, historical)
+	if err != nil {
+		return err
+	}
+	if migrated {
+		log.Printf("WARNING: 已用新密钥重新加密原先由公开示例密钥保护的敏感字段；中转计量认证摘要若仍用旧密钥，已按新密钥重算且不改变计量状态。请备份数据库与数据目录中的 secret.key。")
+	}
+	return nil
 }
 
-func (s *Store) rewrapFrom(tx *sql.Tx, old *Store, historical bool) error {
+func (s *Store) rewrapFrom(tx *sql.Tx, old *Store, historical bool) (bool, error) {
 	migrated, unreadable := false, false
 	for table, columns := range encryptedFieldColumns {
 		for _, column := range columns {
 			if historical {
 				var exists bool
 				if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)", table, column).Scan(&exists); err != nil {
-					return err
+					return false, err
 				}
 				if !exists {
 					continue
@@ -57,7 +65,7 @@ func (s *Store) rewrapFrom(tx *sql.Tx, old *Store, historical bool) error {
 			}
 			rows, err := tx.Query("SELECT rowid, " + fieldKey + ", " + column + " FROM " + table + " WHERE " + column + " GLOB 'enc:v1:*'")
 			if err != nil {
-				return err
+				return false, err
 			}
 			replacements := map[int64]string{}
 			for rows.Next() {
@@ -65,7 +73,7 @@ func (s *Store) rewrapFrom(tx *sql.Tx, old *Store, historical bool) error {
 				var field, value string
 				if err := rows.Scan(&id, &field, &value); err != nil {
 					rows.Close()
-					return err
+					return false, err
 				}
 				if table == "settings" && !encKeys[field] {
 					continue
@@ -79,13 +87,13 @@ func (s *Store) rewrapFrom(tx *sql.Tx, old *Store, historical bool) error {
 				}
 				if len(s.secretKey) == 0 || bytes.Equal(s.secretKey, old.secretKey) {
 					rows.Close()
-					return errors.New("数据库使用旧版 Compose 示例密钥，请备份数据库并设置独立的 QZ_SECRET_KEY 后重试")
+					return false, errors.New("数据库使用旧版 Compose 示例密钥，请备份数据库并设置独立的 QZ_SECRET_KEY 后重试")
 				}
 				sealed := s.encrypt(plain)
 				roundTrip, valid := s.decryptOK(sealed)
 				if !valid || sealed == "" || roundTrip != plain {
 					rows.Close()
-					return fmt.Errorf("重新加密 %s.%s 失败", table, column)
+					return false, fmt.Errorf("重新加密 %s.%s 失败", table, column)
 				}
 				replacements[id] = sealed
 				migrated = true
@@ -93,27 +101,24 @@ func (s *Store) rewrapFrom(tx *sql.Tx, old *Store, historical bool) error {
 			err = rows.Err()
 			rows.Close()
 			if err != nil {
-				return err
+				return false, err
 			}
 			for id, sealed := range replacements {
 				if _, err := tx.Exec("UPDATE "+table+" SET "+column+"=? WHERE rowid=?", sealed, id); err != nil {
-					return err
+					return false, err
 				}
 			}
 		}
 	}
 	if migrated && unreadable {
-		return errors.New("数据库包含无法使用原示例密钥或目标密钥解密的凭据，迁移已中止")
-	}
-	if migrated {
-		log.Printf("WARNING: 已用新密钥重新加密原先由公开示例密钥保护的敏感字段；中转计量认证摘要若仍用旧密钥，已按新密钥重算且不改变计量状态。请备份数据库与数据目录中的 secret.key。")
+		return false, errors.New("数据库包含无法使用原示例密钥或目标密钥解密的凭据，迁移已中止")
 	}
 	// Metering HMACs use the same key. Recompute only digests that still match
-	// the retired key, and leave readiness state untouched.
+	// the previous key, and leave readiness state untouched.
 	if len(s.secretKey) > 0 && !bytes.Equal(s.secretKey, old.secretKey) {
 		if err := s.rekeyRelayAuthHashes(tx, old.secretKey); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return migrated, nil
 }

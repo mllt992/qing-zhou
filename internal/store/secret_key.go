@@ -2,10 +2,13 @@ package store
 
 import (
 	"crypto/hmac"
+	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"qingzhou/internal/config"
@@ -13,20 +16,57 @@ import (
 
 const secretKeyFingerprintSetting = "secret_key_fingerprint"
 
+// secretKeyAdoptingFile marks a secret.key this process created while it was
+// still deciding whether existing ciphertext belongs to jwt_secret. It is
+// removed after the key is pinned. A crash leaves the marker so the next
+// start finishes with the same file instead of minting another key.
+const secretKeyAdoptingFile = "secret.key.adopting"
+
+// jwtSecretAdoptionNotice is logged once when ciphertext that was protected
+// by the database jwt_secret is moved onto a newly generated secret.key.
+const jwtSecretAdoptionNotice = "WARNING: 未设置 QZ_SECRET_KEY，且数据目录里原来没有 secret.key。已有密文可用数据库中的 jwt_secret 解开，已生成新密钥写入 secret.key（权限 0600），并在事务中重新加密这些字段、重算中转计量认证摘要。请把 secret.key 与数据库一起备份。"
+
 // ErrSecretKeyMismatch means the process key cannot open this database.
 var ErrSecretKeyMismatch = errors.New("加密密钥与当前数据库不匹配，已拒绝启动。请从升级前的 docker-compose.yml 把原来的 QZ_SECRET_KEY 原样恢复到环境变量或 .env 后重启；不要改用新生成的密钥，否则已加密的配置无法解密。")
 
 // PrepareEncryption loads or creates the at-rest key, migrates, and pins a
 // fingerprint of that key. The key itself is never written to the database.
+// An explicit QZ_SECRET_KEY always wins. When that variable is unset and
+// secret.key is missing, ciphertext that still opens with the database
+// jwt_secret is re-encrypted onto a newly generated file.
 func (s *Store) PrepareEncryption(dbPath string) error {
-	resolved, err := config.ResolveSecretKey(config.DataDir(dbPath))
+	dataDir := config.DataDir(dbPath)
+	envKey := strings.TrimSpace(os.Getenv("QZ_SECRET_KEY"))
+	keyPath := filepath.Join(dataDir, config.SecretKeyFileName)
+	marker := filepath.Join(dataDir, secretKeyAdoptingFile)
+	if envKey != "" {
+		if err := os.Remove(marker); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	} else if _, err := os.Stat(keyPath); err != nil {
+		if !os.IsNotExist(err) {
+			return err
+		}
+		if err := writeAdoptingMarker(marker); err != nil {
+			return fmt.Errorf("准备加密密钥迁移失败: %w", err)
+		}
+	}
+
+	resolved, err := config.ResolveSecretKey(dataDir)
 	if err != nil {
 		return err
 	}
 	if resolved.Warning != "" {
 		log.Printf("WARNING: %s", resolved.Warning)
 	}
-	if resolved.Info != "" {
+	adopted := false
+	if envKey == "" && adoptingMarkerExists(marker) {
+		adopted, err = s.adoptJWTSecret(resolved.Value)
+		if err != nil {
+			return err
+		}
+	}
+	if !adopted && resolved.Info != "" {
 		log.Printf("%s", resolved.Info)
 	}
 	if resolved.Value != "" {
@@ -38,16 +78,105 @@ func (s *Store) PrepareEncryption(dbPath string) error {
 		// over the operator's original QZ_SECRET_KEY.
 		if resolved.GeneratedFile != "" && !s.schemaVersionApplied("000017_replace_public_compose_key") {
 			_ = os.Remove(resolved.GeneratedFile)
+			_ = os.Remove(marker)
 		}
 		return err
 	}
 	if err := s.EnsureKeyFingerprint(resolved.Value); err != nil {
-		if errors.Is(err, ErrSecretKeyMismatch) && resolved.GeneratedFile != "" {
-			_ = os.Remove(resolved.GeneratedFile)
+		if errors.Is(err, ErrSecretKeyMismatch) && (resolved.GeneratedFile != "" || adoptingMarkerExists(marker)) {
+			_ = os.Remove(keyPath)
+			_ = os.Remove(marker)
 		}
 		return err
 	}
+	_ = os.Remove(marker)
 	return nil
+}
+
+// adoptJWTSecret re-encrypts onto newRaw when every existing ciphertext opens
+// with the database jwt_secret. It returns false when there is nothing to
+// adopt (no ciphertext, or the ciphertext is not the jwt_secret's); the caller
+// then keeps the normal generate-or-refuse path. The key file is already on
+// disk, so a crash after the transaction commits resumes with that same key.
+func (s *Store) adoptJWTSecret(newRaw string) (bool, error) {
+	newRaw = strings.TrimSpace(newRaw)
+	if newRaw == "" {
+		return false, nil
+	}
+	s.SetSecretKey([]byte(newRaw))
+	switch err := s.encryptedFieldsDecrypt(); {
+	case err == nil:
+		return false, nil
+	case !errors.Is(err, ErrSecretKeyMismatch):
+		return false, err
+	}
+	jwt, err := s.rawJWTSecret()
+	if err != nil {
+		return false, err
+	}
+	if jwt == "" {
+		return false, nil
+	}
+	previous := &Store{db: s.db}
+	previous.SetSecretKey([]byte(jwt))
+	switch err := previous.encryptedFieldsDecrypt(); {
+	case errors.Is(err, ErrSecretKeyMismatch):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	// Rewrap columns that already exist, then let Migrate backfill anything
+	// older with the new key. historical skips tables this schema does not
+	// have yet; those backfills run after this transaction commits.
+	s.SetSecretKey([]byte(newRaw))
+	if err := s.migrationTransaction(func(tx *sql.Tx) error {
+		migrated, err := s.rewrapFrom(tx, previous, true)
+		if err != nil {
+			return err
+		}
+		if !migrated {
+			return errors.New("jwt_secret 能解开已有密文，但没有字段被重新加密")
+		}
+		_, err = tx.Exec(`INSERT INTO settings(key,value) VALUES(?,?)
+			ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+			secretKeyFingerprintSetting, config.SecretKeyFingerprint(newRaw))
+		return err
+	}); err != nil {
+		return false, err
+	}
+	log.Printf("%s", jwtSecretAdoptionNotice)
+	return true, nil
+}
+
+func (s *Store) rawJWTSecret() (string, error) {
+	var tables int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='settings'`).Scan(&tables); err != nil {
+		return "", err
+	}
+	if tables != 1 {
+		return "", nil
+	}
+	var key string
+	err := s.db.QueryRow(`SELECT value FROM settings WHERE key='jwt_secret'`).Scan(&key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(key), nil
+}
+
+func writeAdoptingMarker(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(path, nil, 0o600)
+}
+
+func adoptingMarkerExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 func (s *Store) schemaVersionApplied(version string) bool {
