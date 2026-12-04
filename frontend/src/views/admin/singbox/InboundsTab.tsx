@@ -66,6 +66,8 @@ const blankIe = () => ({
   anytls_idle_check: 0,
   anytls_idle_timeout: 0,
   anytls_min_idle: 0,
+  anytls_padding_mode: 'default' as 'default' | 'random' | 'custom',
+  anytls_padding_scheme: '',
   mux: false,
   brutal: false,
   brutal_up: 0,
@@ -188,6 +190,8 @@ export function InboundsTab({
         anytls_idle_check: o.idle_session_check_interval || 0,
         anytls_idle_timeout: o.idle_session_timeout || 0,
         anytls_min_idle: o.min_idle_session || 0,
+        anytls_padding_mode: Array.isArray(o.padding_scheme) && o.padding_scheme.length > 0 ? 'custom' : 'default',
+        anytls_padding_scheme: Array.isArray(o.padding_scheme) ? o.padding_scheme.join('\n') : '',
         mux: Boolean(mx.enabled),
         brutal: Boolean(br.enabled),
         brutal_up: br.up_mbps || 0,
@@ -253,6 +257,13 @@ export function InboundsTab({
         if (ie.anytls_idle_check) o.idle_session_check_interval = ie.anytls_idle_check
         if (ie.anytls_idle_timeout) o.idle_session_timeout = ie.anytls_idle_timeout
         if (ie.anytls_min_idle) o.min_idle_session = ie.anytls_min_idle
+        if (ie.anytls_padding_mode !== 'default') {
+          const lines = String(ie.anytls_padding_scheme || '')
+            .split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean)
+          if (lines.length > 0) o.padding_scheme = lines
+        }
       }
       if (['vless', 'vmess', 'trojan'].includes(ie.type)) {
         if (ie.net !== 'tcp') {

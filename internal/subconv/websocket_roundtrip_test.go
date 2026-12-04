@@ -378,3 +378,40 @@ func TestMihomoPathNormalizationIsDisclosedWithoutChangingInput(t *testing.T) {
 		}
 	}
 }
+
+func TestClashWebSocketPreservesAllHeadersAndLowercaseHost(t *testing.T) {
+	clashYAML := `proxies:
+  - name: ws-lower-host
+    type: vless
+    server: 1.2.3.4
+    port: 443
+    uuid: 11111111-1111-1111-1111-111111111111
+    tls: true
+    servername: example.com
+    network: ws
+    ws-opts:
+      path: /ws
+      headers:
+        host: cdn.example.com
+        x-custom-one: alpha
+        User-Agent: custom-ua
+`
+	proxies := ParseClashYAML(clashYAML)
+	if len(proxies) != 1 {
+		t.Fatalf("expected 1 proxy, got %d", len(proxies))
+	}
+	ws := clashProxy(proxies[0], ClashOptions{})["ws-opts"].(map[string]any)
+	headers, ok := ws["headers"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected ws-opts.headers map, got %T", ws["headers"])
+	}
+	if headers["Host"] != "cdn.example.com" {
+		t.Fatalf("lowercase host not normalized to Host: %#v", headers)
+	}
+	if headers["X-Custom-One"] != "alpha" && headers["x-custom-one"] != "alpha" {
+		t.Fatalf("custom header lost: %#v", headers)
+	}
+	if headers["User-Agent"] != "custom-ua" {
+		t.Fatalf("User-Agent header lost: %#v", headers)
+	}
+}

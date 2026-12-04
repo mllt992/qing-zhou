@@ -439,6 +439,39 @@ func (a *API) handleAdminListSbTls(w http.ResponseWriter, r *http.Request) {
 	ok(w, out)
 }
 
+func validateHalfConfiguredTLSMap(m map[string]interface{}) string {
+	if len(m) == 0 {
+		return ""
+	}
+	hasVal := func(k string) bool {
+		switch v := m[k].(type) {
+		case string:
+			return strings.TrimSpace(v) != ""
+		case []interface{}:
+			return len(v) > 0
+		}
+		return false
+	}
+	if hasVal("certificate_path") != hasVal("key_path") {
+		return "TLS 证书路径与私钥路径不能只填一项，请补全或改用证书中心托管证书"
+	}
+	if hasVal("certificate") != hasVal("key") {
+		return "TLS 证书与私钥不能只填一项，请补全或改用证书中心托管证书"
+	}
+	return ""
+}
+
+func validateHalfConfiguredTLSJSON(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	var m map[string]interface{}
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return ""
+	}
+	return validateHalfConfiguredTLSMap(m)
+}
+
 func (a *API) handleAdminSaveSbTls(w http.ResponseWriter, r *http.Request) {
 	var t store.SbTls
 	if err := json.NewDecoder(r.Body).Decode(&t); err != nil {
@@ -447,6 +480,10 @@ func (a *API) handleAdminSaveSbTls(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(t.Name) == "" {
 		fail(w, http.StatusBadRequest, "名称必填")
+		return
+	}
+	if msg := validateHalfConfiguredTLSJSON(t.ServerJSON); msg != "" {
+		fail(w, http.StatusBadRequest, msg)
 		return
 	}
 	id := chi.URLParam(r, "id")
@@ -1667,6 +1704,14 @@ func (a *API) handleAdminSaveSbInbound(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if n.TlsID != 0 {
+		if tls, _ := a.st.GetSbTls(n.TlsID); tls != nil && tls.CertID == 0 {
+			if msg := validateHalfConfiguredTLSJSON(tls.ServerJSON); msg != "" {
+				fail(w, http.StatusBadRequest, fmt.Sprintf("所选 TLS 配置「%s」不完整：%s", tls.Name, msg))
+				return
+			}
+		}
+	}
 	// 端口冲突检测：同服务器同端口不允许重复
 	if id := chi.URLParam(r, "id"); id != "" {
 		n.ID = atoi(id)
@@ -1683,6 +1728,12 @@ func (a *API) handleAdminSaveSbInbound(w http.ResponseWriter, r *http.Request) {
 		if err := json.Unmarshal([]byte(n.Options), &opts); err != nil {
 			fail(w, http.StatusBadRequest, "options 不是合法 JSON")
 			return
+		}
+		if tlsOpt, ok := opts["tls"].(map[string]interface{}); ok {
+			if msg := validateHalfConfiguredTLSMap(tlsOpt); msg != "" {
+				fail(w, http.StatusBadRequest, msg)
+				return
+			}
 		}
 		// Shadowsocks-2022 needs a server PSK; generate one if absent.
 		if n.Type == "shadowsocks" {

@@ -9,6 +9,17 @@ import { apiPost } from '@/api/client'
 import { appToast } from '@/components/ui/ToastProvider'
 import { LISTEN_OPTS, PROTO_OPTS, RELAY_LANDING_TYPES, SS_OPTS } from './shared'
 
+function buildRandomPaddingScheme(): string {
+  const randInt = (min: number, max: number) => Math.floor(Math.random() * (max - min + 1)) + min
+  return [
+    `stop=${randInt(6, 10)}`,
+    `0=${randInt(20, 40)}-${randInt(40, 80)}`,
+    `1=${randInt(80, 150)}-${randInt(300, 500)}`,
+    `2=${randInt(300, 450)}-${randInt(450, 650)},c,${randInt(450, 650)}-${randInt(900, 1200)},c,${randInt(450, 650)}-${randInt(900, 1200)}`,
+    `3=${randInt(100, 300)}-${randInt(500, 800)}`,
+  ].join('\n')
+}
+
 export interface InboundEditModalProps {
   open: boolean
   onOpenChange: (v: boolean) => void
@@ -326,6 +337,52 @@ export function InboundEditModal({
                 </div>
               ) : null}
 
+              {ie.type === 'anytls' ? (
+                <div className="space-y-3 rounded-xl border border-border bg-surface-secondary/40 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="font-medium text-muted">AnyTLS Padding Scheme</label>
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={ie.anytls_padding_mode || 'default'}
+                        onChange={(e) => {
+                          const mode = e.target.value as 'default' | 'random' | 'custom'
+                          if (mode === 'random') {
+                            setIe({ ...ie, anytls_padding_mode: mode, anytls_padding_scheme: buildRandomPaddingScheme() })
+                          } else {
+                            setIe({ ...ie, anytls_padding_mode: mode })
+                          }
+                        }}
+                        className="h-8 rounded-lg border border-field-border bg-field-background px-2 text-xs text-field-foreground"
+                        aria-label="AnyTLS Padding 模式"
+                      >
+                        <option value="default">内核默认（推荐）</option>
+                        <option value="random">随机生成</option>
+                        <option value="custom">自定义</option>
+                      </select>
+                      {ie.anytls_padding_mode === 'random' ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onPress={() => setIe({ ...ie, anytls_padding_scheme: buildRandomPaddingScheme() })}
+                        >
+                          重新生成
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                  {ie.anytls_padding_mode === 'default' ? (
+                    <p className="text-[11px] text-muted">省略 padding_scheme 字段，由 sing-box 内核使用默认填充策略。</p>
+                  ) : (
+                    <TextArea
+                      rows={4}
+                      value={ie.anytls_padding_scheme || ''}
+                      onChange={(e) => setIe({ ...ie, anytls_padding_scheme: e.target.value })}
+                      placeholder={'每行一条规则，例如：\nstop=8\n0=30-30\n1=100-400'}
+                    />
+                  )}
+                </div>
+              ) : null}
+
               {['vless', 'vmess', 'trojan'].includes(ie.type) ? (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div>
@@ -356,6 +413,11 @@ export function InboundEditModal({
                     <div>
                       <label className="mb-1 block font-medium text-muted">gRPC Service</label>
                       <Input value={ie.grpc_service} onChange={(e) => setIe({ ...ie, grpc_service: e.target.value })} />
+                      {ie.grpc_service.includes('/') ? (
+                        <p className="mt-1 text-[11px] text-warning">
+                          service_name 含「/」可能导致部分客户端路径拼接异常，建议使用纯名称
+                        </p>
+                      ) : null}
                     </div>
                   ) : null}
                 </div>
