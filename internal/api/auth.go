@@ -32,18 +32,30 @@ const (
 // clientIP returns the caller's source IP. Forwarded headers (set by a reverse
 // proxy) are only honored when the direct peer is a trusted proxy; otherwise the
 // real socket peer is used so an untrusted client cannot spoof its IP.
+// When walking X-Forwarded-For, we scan from the proxy end (rightmost) and
+// skip known trusted proxies so a client-prepended left value cannot spoof IP.
 func clientIP(r *http.Request) string {
 	peer := r.RemoteAddr
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		peer = host
 	}
 	if peerTrusted(r) {
-		if xr := strings.TrimSpace(r.Header.Get("X-Real-IP")); xr != "" {
-			return xr
-		}
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			if first := strings.TrimSpace(strings.Split(xff, ",")[0]); first != "" {
-				return first
+			parts := strings.Split(xff, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				cand := strings.TrimSpace(parts[i])
+				ip := net.ParseIP(cand)
+				if ip == nil {
+					continue
+				}
+				if !isTrustedProxyIP(ip) {
+					return ip.String()
+				}
+			}
+		}
+		if xr := strings.TrimSpace(r.Header.Get("X-Real-IP")); xr != "" {
+			if ip := net.ParseIP(xr); ip != nil {
+				return ip.String()
 			}
 		}
 	}
@@ -148,8 +160,13 @@ func (a *API) handleLogin(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
+	username := strings.TrimSpace(req.Username)
+	if len(username) > 256 {
+		fail(w, http.StatusBadRequest, "用户名过长")
+		return
+	}
 
-	u, err := a.st.UserByUsername(strings.TrimSpace(req.Username))
+	u, err := a.st.UserByUsername(username)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "服务器错误")
 		return
@@ -174,6 +191,11 @@ func (a *API) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// consume the one-shot link — blocking login here would leave the user
 	// with no self-serve recovery. Node credentials are withheld in handleSub.
 
+	if c, err := r.Cookie(cookieName); err == nil && c.Value != "" {
+		if oldClaims, err := auth.Parse(a.secret, c.Value); err == nil && oldClaims.ID != "" {
+			_ = a.st.DeleteSessionByJti(oldClaims.ID)
+		}
+	}
 	tok, err := a.issueLogin(w, r, u)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "签发令牌失败")

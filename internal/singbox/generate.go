@@ -234,11 +234,12 @@ func GenerateConfigWithOptions(base json.RawMessage, inbounds []Inbound, opt Opt
 		}
 		// A mixed (HTTP/SOCKS5) inbound authenticates via its users[]; sing-box
 		// treats an empty users list as "no auth", turning the port into an OPEN
-		// public proxy. Never emit a userless mixed inbound — during an entitlement
-		// gap (nobody entitled / all expired) it must not listen at all rather than
-		// expose an unauthenticated proxy. Circumvention protocols don't need this:
-		// their empty users[] just means nobody can connect, which is harmless.
-		if ib.Type == "mixed" && len(users) == 0 {
+		// public proxy. Shadowsocks-2022 similarly falls back to the inbound's
+		// server PSK when users[] is empty. Never emit a userless mixed or
+		// shadowsocks inbound — during an entitlement gap (nobody entitled / all
+		// expired) it must not listen at all rather than expose an unauthenticated
+		// or server-PSK-only proxy.
+		if (ib.Type == "mixed" || ib.Type == "shadowsocks") && len(users) == 0 {
 			continue
 		}
 		m["users"] = users

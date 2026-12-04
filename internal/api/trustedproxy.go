@@ -45,13 +45,8 @@ func mustCIDR(s string) *net.IPNet {
 	return n
 }
 
-// peerTrusted reports whether the request's direct TCP peer is a trusted proxy.
-func peerTrusted(r *http.Request) bool {
-	host := r.RemoteAddr
-	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		host = h
-	}
-	ip := net.ParseIP(host)
+// isTrustedProxyIP reports whether ip belongs to trustedProxyNets.
+func isTrustedProxyIP(ip net.IP) bool {
 	if ip == nil {
 		return false
 	}
@@ -61,4 +56,13 @@ func peerTrusted(r *http.Request) bool {
 		}
 	}
 	return false
+}
+
+// peerTrusted reports whether the request's direct TCP peer is a trusted proxy.
+func peerTrusted(r *http.Request) bool {
+	host := r.RemoteAddr
+	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		host = h
+	}
+	return isTrustedProxyIP(net.ParseIP(host))
 }
