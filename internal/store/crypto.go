@@ -22,8 +22,10 @@ var encKeys = map[string]bool{
 	"backup_s3_config":           true,
 }
 
-// SetSecretKey derives the AES key used to encrypt secret settings. Pass
-// QZ_SECRET_KEY (recommended, kept outside the DB) or fall back to jwt_secret.
+// SetSecretKey derives the AES key used to encrypt secret settings. The caller
+// passes the resolved at-rest key (an explicit QZ_SECRET_KEY, or secret.key).
+// Installs that encrypted data with the database jwt_secret are migrated once
+// in PrepareEncryption; this method does not read that setting itself.
 func (s *Store) SetSecretKey(raw []byte) {
 	h := sha256.Sum256(raw)
 	s.secretKey = h[:]

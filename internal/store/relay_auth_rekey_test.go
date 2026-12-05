@@ -14,7 +14,8 @@ func TestRelayAuthHashRekeyedWithoutDroppingActive(t *testing.T) {
 	oldKey := append([]byte(nil), f.st.secretKey...)
 	f.st.SetSecretKey([]byte("rotated-independent-key-for-metering"))
 	if err := f.st.migrationTransaction(func(tx *sql.Tx) error {
-		return f.st.rewrapFrom(tx, &Store{secretKey: oldKey}, false)
+		_, err := f.st.rewrapFrom(tx, &Store{secretKey: oldKey}, false)
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
