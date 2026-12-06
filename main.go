@@ -80,6 +80,7 @@ func main() {
 	app := api.New(st, []byte(secret), mail)
 	defer app.Close()
 	app.SetSSHKeyDir(cfg.SSHKeyDir)
+	app.SetThemesDir(cfg.ThemesDir, cfg.ThemeCatalogURL)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

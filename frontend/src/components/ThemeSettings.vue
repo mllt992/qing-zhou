@@ -1,0 +1,530 @@
+<template>
+  <div class="theme-settings">
+    <n-alert v-if="state.web_dir_override" type="warning" :show-icon="true" style="margin-bottom: 14px">
+      检测到环境变量 <code>QZ_WEB_DIR</code> 正在生效：当前前端由外部目录直接接管，主题切换与试用暂不生效。如需启用主题包系统，请移除 <code>QZ_WEB_DIR</code> 后重启轻舟。
+    </n-alert>
+
+    <n-alert type="info" :show-icon="true" style="margin-bottom: 14px">
+      主题包为完整静态前端资源，安装后可先在当前浏览器「试用」（连接真实数据，其他访客不受影响），确认业务正常后再设为全站默认。如新主题异常白屏，可随时访问独立恢复页
+      <a :href="state.recovery_url || '/_qz/recovery'" target="_blank" rel="noopener"><code>{{ state.recovery_url || '/_qz/recovery' }}</code></a>
+      验证管理员身份并恢复内置 Vue。
+    </n-alert>
+
+    <n-card size="small" title="当前主题状态" style="margin-bottom: 14px">
+      <template #header-extra>
+        <n-space :size="8">
+          <n-button size="small" :loading="loading" @click="load(true)">刷新目录与状态</n-button>
+          <n-button size="small" type="primary" ghost :loading="uploading" @click="triggerUpload">离线导入 ZIP</n-button>
+          <input ref="fileInput" type="file" accept=".zip,application/zip" style="display: none" @change="handleUploadFile" />
+        </n-space>
+      </template>
+
+      <div class="theme-summary-grid">
+        <div class="theme-stat">
+          <div class="theme-stat-label">全站默认前端</div>
+          <div class="theme-stat-value">{{ formatRef(state.active) }}</div>
+          <div v-if="state.active_missing" class="theme-stat-warn">磁盘缺少该版本文件，已自动回退内置 Vue</div>
+        </div>
+        <div class="theme-stat">
+          <div class="theme-stat-label">上一回滚版本</div>
+          <div class="theme-stat-value">{{ formatRef(state.previous) }}</div>
+        </div>
+        <div class="theme-stat">
+          <div class="theme-stat-label">当前浏览器试用</div>
+          <div class="theme-stat-value">{{ state.trial ? `${state.trial.id}@${state.trial.version}` : '未开启' }}</div>
+          <div v-if="trialRemainText" class="theme-meta">{{ trialRemainText }}</div>
+        </div>
+      </div>
+
+      <n-space style="margin-top: 12px" :size="8" wrap>
+        <n-button v-if="state.trial" size="small" type="warning" :loading="busyKey === 'stop-trial'" @click="stopTrial">
+          退出浏览器试用
+        </n-button>
+        <n-button v-if="canRollback" size="small" :loading="busyKey === 'rollback'" @click="rollbackTheme">
+          回滚到上一版本
+        </n-button>
+        <n-button v-if="!isBuiltin(state.active)" size="small" type="error" ghost :loading="busyKey === 'builtin'" @click="activateBuiltin">
+          恢复内置默认（Vue 3）
+        </n-button>
+      </n-space>
+    </n-card>
+
+    <n-alert v-if="job.status === 'running' || job.status === 'error'" :type="job.status === 'error' ? 'error' : 'info'" style="margin-bottom: 14px">
+      <template #header>{{ job.status === 'running' ? '正在安装主题' : '主题安装失败' }}</template>
+      {{ job.theme_id }}@{{ job.version }}：{{ job.message }}
+    </n-alert>
+
+    <n-card size="small" title="已安装主题版本" style="margin-bottom: 14px">
+      <div v-if="!state.installed.length" class="theme-empty">
+        尚未安装外部主题，当前使用内置默认（Vue 3）。可从下方目录下载，或点击右上角「离线导入 ZIP」。
+      </div>
+      <div v-else class="theme-list">
+        <div v-for="item in state.installed" :key="`${item.id}@${item.version}`" class="theme-card">
+          <div class="theme-card-layout">
+            <img v-if="item.preview_url" :src="item.preview_url" :alt="item.name" class="theme-preview" loading="lazy" />
+            <div class="theme-card-main">
+              <div class="theme-card-head">
+                <div>
+                  <strong>{{ item.name }}</strong>
+                  <span class="theme-ver">{{ item.id }}@{{ item.version }}</span>
+                  <n-tag v-if="isRef(state.active, item)" size="small" type="success" style="margin-left: 6px">全站默认</n-tag>
+                  <n-tag v-if="isTrial(item)" size="small" type="warning" style="margin-left: 6px">试用中</n-tag>
+                  <n-tag v-if="item.verified" size="small" type="info" style="margin-left: 6px">官方摘要已校验</n-tag>
+                  <n-tag v-else size="small" style="margin-left: 6px">离线导入</n-tag>
+                </div>
+                <div class="theme-meta">作者：{{ item.author }} · 契约 v{{ item.apiContract }} · {{ formatSize(item.total_bytes) }}</div>
+              </div>
+              <p v-if="item.description" class="theme-desc">{{ item.description }}</p>
+              <div class="theme-sha">SHA-256: <code>{{ item.sha256.slice(0, 16) }}…</code></div>
+              <n-space :size="8" style="margin-top: 10px" wrap>
+                <n-button size="small" :loading="busyKey === `trial:${item.id}@${item.version}`" @click="startTrial(item.id, item.version)">
+                  在本浏览器试用
+                </n-button>
+                <n-button
+                  size="small"
+                  type="primary"
+                  :disabled="isRef(state.active, item)"
+                  :loading="busyKey === `activate:${item.id}@${item.version}`"
+                  @click="activateTheme(item.id, item.version)"
+                >
+                  设为全站默认
+                </n-button>
+                <n-button
+                  size="small"
+                  type="error"
+                  ghost
+                  :disabled="isRef(state.active, item) || isRef(state.previous, item)"
+                  :loading="busyKey === `del:${item.id}@${item.version}`"
+                  @click="deleteTheme(item.id, item.version, item.name)"
+                >
+                  删除
+                </n-button>
+              </n-space>
+            </div>
+          </div>
+        </div>
+      </div>
+    </n-card>
+
+    <n-card size="small" title="官方主题目录">
+      <n-alert v-if="state.catalog_error" type="warning" style="margin-bottom: 10px">
+        {{ state.catalog_error }}
+      </n-alert>
+      <div class="theme-list">
+        <div v-for="t in catalogThemes" :key="t.id" class="theme-card">
+          <div class="theme-card-head">
+            <div>
+              <strong>{{ t.name }}</strong>
+              <span class="theme-ver">{{ t.id }}</span>
+            </div>
+            <div class="theme-meta">作者：{{ t.author }} · 覆盖：{{ (t.pages || []).join(' / ') }}</div>
+          </div>
+          <p class="theme-desc">{{ t.description }}</p>
+          <div v-for="rel in t.releases || []" :key="rel.version" class="theme-release-row">
+            <div>
+              <b>v{{ rel.version }}</b>
+              <span class="theme-meta"> · 适配轻舟 {{ rel.minQingzhou || 'v0.3+' }} · 契约 v{{ rel.apiContract }}</span>
+              <div v-if="rel.notes" class="theme-notes">{{ rel.notes }}</div>
+            </div>
+            <n-space :size="6" align="center">
+              <template v-if="isInstalled(t.id, rel.version)">
+                <n-tag size="small" type="success">已安装</n-tag>
+                <n-button
+                  size="small"
+                  :loading="busyKey === `trial:${t.id}@${rel.version}`"
+                  @click="startTrial(t.id, rel.version)"
+                >
+                  在本浏览器试用
+                </n-button>
+              </template>
+              <n-button
+                v-else-if="rel.downloadUrl && rel.sha256"
+                size="small"
+                type="primary"
+                :loading="job.status === 'running' && job.theme_id === t.id && job.version === rel.version"
+                @click="installAndTry(t.id, rel.version)"
+              >
+                下载并试用
+              </n-button>
+              <n-tag v-else size="small">请使用离线 ZIP 导入</n-tag>
+            </n-space>
+          </div>
+        </div>
+      </div>
+    </n-card>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { NAlert, NButton, NCard, NSpace, NTag, useDialog, useMessage } from 'naive-ui'
+import { apiDelete, apiGet, apiPost } from '@/api'
+import { useAuthStore } from '@/stores/auth'
+
+interface ThemeRef {
+  id: string
+  version: string
+}
+
+const msg = useMessage()
+const dialog = useDialog()
+const auth = useAuthStore()
+const loading = ref(false)
+const uploading = ref(false)
+const busyKey = ref('')
+const fileInput = ref<HTMLInputElement | null>(null)
+let pollTimer: number | null = null
+
+const state = reactive<{
+  active: ThemeRef
+  previous: ThemeRef
+  active_missing: boolean
+  web_dir_override: boolean
+  trial: { id: string; version: string; exp: number } | null
+  installed: any[]
+  catalog: { themes?: any[] }
+  catalog_error: string
+  recovery_url: string
+}>({
+  active: { id: '', version: '' },
+  previous: { id: '', version: '' },
+  active_missing: false,
+  web_dir_override: false,
+  trial: null,
+  installed: [],
+  catalog: { themes: [] },
+  catalog_error: '',
+  recovery_url: '/_qz/recovery',
+})
+
+const job = reactive<{ status: string; theme_id?: string; version?: string; message?: string }>({
+  status: 'idle',
+})
+
+const catalogThemes = computed(() => state.catalog?.themes || [])
+const canRollback = computed(() => !refsEqual(state.active, state.previous))
+const trialRemainText = computed(() => {
+  if (!state.trial?.exp) return ''
+  const mins = Math.max(1, Math.round((state.trial.exp - Date.now() / 1000) / 60))
+  return `约 ${mins} 分钟后自动恢复默认`
+})
+
+function isInstalled(id: string, version: string) {
+  return state.installed.some((item) => item.id === id && item.version === version)
+}
+
+function isBuiltin(ref?: ThemeRef | null) {
+  return !ref || !ref.id || ref.id === 'builtin-vue'
+}
+
+function refsEqual(a?: ThemeRef | null, b?: ThemeRef | null) {
+  if (isBuiltin(a) && isBuiltin(b)) return true
+  return Boolean(a && b && a.id === b.id && a.version === b.version)
+}
+
+function isRef(ref: ThemeRef, item: { id: string; version: string }) {
+  return !isBuiltin(ref) && ref.id === item.id && ref.version === item.version
+}
+
+function isTrial(item: { id: string; version: string }) {
+  return Boolean(state.trial && state.trial.id === item.id && state.trial.version === item.version)
+}
+
+function formatRef(ref?: ThemeRef | null) {
+  if (isBuiltin(ref)) return '内置默认（Vue 3）'
+  return `${ref!.id}@${ref!.version}`
+}
+
+function formatSize(bytes: number) {
+  if (!bytes) return '0 B'
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`
+}
+
+async function load(withCatalog = false) {
+  loading.value = true
+  try {
+    const data = await apiGet<any>(withCatalog ? '/api/admin/themes?catalog=1' : '/api/admin/themes')
+    if (data) {
+      state.active = data.active || { id: '', version: '' }
+      state.previous = data.previous || { id: '', version: '' }
+      state.active_missing = Boolean(data.active_missing)
+      state.web_dir_override = Boolean(data.web_dir_override)
+      state.trial = data.trial || null
+      state.installed = Array.isArray(data.installed) ? data.installed : []
+      state.catalog = data.catalog || { themes: [] }
+      state.catalog_error = data.catalog_error || ''
+      state.recovery_url = data.recovery_url || '/_qz/recovery'
+      if (data.install_job) Object.assign(job, data.install_job)
+    }
+  } catch (e: any) {
+    msg.error(e?.message || '读取主题列表失败')
+  } finally {
+    loading.value = false
+  }
+}
+
+function triggerUpload() {
+  fileInput.value?.click()
+}
+
+async function handleUploadFile(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  uploading.value = true
+  try {
+    const fd = new FormData()
+    fd.append('file', file)
+    const headers: Record<string, string> = {}
+    if (auth.token) headers.Authorization = `Bearer ${auth.token}`
+    const res = await fetch('/api/admin/themes/upload', {
+      method: 'POST',
+      headers,
+      body: fd,
+      credentials: 'include',
+    })
+    const body = await res.json().catch(() => null)
+    if (!res.ok || body?.code !== 0) {
+      throw new Error(body?.msg || `上传失败 (${res.status})`)
+    }
+    msg.success(body?.data?.message || '主题包已导入')
+    await load(false)
+  } catch (err: any) {
+    msg.error(err?.message || '导入失败')
+  } finally {
+    uploading.value = false
+  }
+}
+
+async function installAndTry(id: string, version: string) {
+  try {
+    await apiPost('/api/admin/themes/install', { id, version })
+    Object.assign(job, { status: 'running', theme_id: id, version, message: '正在下载主题包…' })
+    stopPoll()
+    pollTimer = window.setInterval(async () => {
+      try {
+        const st = await apiGet<any>('/api/admin/themes/install-status')
+        if (!st) return
+        Object.assign(job, st)
+        if (st.status === 'done') {
+          stopPoll()
+          msg.success(`已安装 ${id}@${version}，正在开启当前浏览器试用…`)
+          await load(false)
+          await startTrial(id, version)
+        } else if (st.status === 'error') {
+          stopPoll()
+          msg.error(st.message || '安装失败')
+        }
+      } catch {}
+    }, 1000)
+  } catch (e: any) {
+    msg.error(e?.message || '启动下载失败')
+  }
+}
+
+async function startTrial(id: string, version: string) {
+  busyKey.value = `trial:${id}@${version}`
+  try {
+    await apiPost('/api/admin/themes/trial', { id, version })
+    msg.success('已开启当前浏览器试用（连接真实数据），正在刷新…')
+    window.setTimeout(() => window.location.reload(), 400)
+  } catch (e: any) {
+    msg.error(e?.message || '开启试用失败')
+  } finally {
+    busyKey.value = ''
+  }
+}
+
+async function stopTrial() {
+  busyKey.value = 'stop-trial'
+  try {
+    await apiDelete('/api/admin/themes/trial')
+    msg.success('已退出主题试用，正在恢复默认前端…')
+    window.setTimeout(() => window.location.reload(), 400)
+  } catch (e: any) {
+    msg.error(e?.message || '退出试用失败')
+  } finally {
+    busyKey.value = ''
+  }
+}
+
+function activateTheme(id: string, version: string) {
+  dialog.warning({
+    title: '设为全站默认主题',
+    content: `确认将全站默认前端切换为 ${id}@${version} 吗？新打开或刷新的访客将立即使用该主题，旧标签页不受影响。`,
+    positiveText: '确认启用',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      busyKey.value = `activate:${id}@${version}`
+      try {
+        await apiPost('/api/admin/themes/activate', { id, version })
+        msg.success('已设为全站默认主题，正在刷新…')
+        window.setTimeout(() => window.location.reload(), 400)
+      } catch (e: any) {
+        msg.error(e?.message || '启用失败')
+      } finally {
+        busyKey.value = ''
+      }
+    },
+  })
+}
+
+async function activateBuiltin() {
+  busyKey.value = 'builtin'
+  try {
+    await apiPost('/api/admin/themes/activate', { builtin: true })
+    msg.success('已恢复内置默认（Vue 3），正在刷新…')
+    window.setTimeout(() => window.location.reload(), 400)
+  } catch (e: any) {
+    msg.error(e?.message || '恢复失败')
+  } finally {
+    busyKey.value = ''
+  }
+}
+
+async function rollbackTheme() {
+  busyKey.value = 'rollback'
+  try {
+    await apiPost('/api/admin/themes/rollback')
+    msg.success('已回滚到上一版本，正在刷新…')
+    window.setTimeout(() => window.location.reload(), 400)
+  } catch (e: any) {
+    msg.error(e?.message || '回滚失败')
+  } finally {
+    busyKey.value = ''
+  }
+}
+
+function deleteTheme(id: string, version: string, name?: string) {
+  dialog.warning({
+    title: '删除主题版本',
+    content: `确认删除已安装的主题版本 ${name || id}（${id}@${version}）吗？删除后需重新导入或下载才能再次使用。`,
+    positiveText: '确认删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      busyKey.value = `del:${id}@${version}`
+      try {
+        await apiDelete(`/api/admin/themes/${encodeURIComponent(id)}/${encodeURIComponent(version)}`)
+        msg.success('已删除主题版本')
+        await load(false)
+      } catch (e: any) {
+        msg.error(e?.message || '删除失败')
+      } finally {
+        busyKey.value = ''
+      }
+    },
+  })
+}
+
+function stopPoll() {
+  if (pollTimer !== null) {
+    window.clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+onMounted(() => void load(false))
+onBeforeUnmount(stopPoll)
+</script>
+
+<style scoped>
+.theme-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+}
+.theme-stat {
+  border: 1px solid rgba(28, 48, 70, 0.1);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.theme-stat-label {
+  font-size: 12px;
+  color: var(--text-3, #6b7280);
+}
+.theme-stat-value {
+  margin-top: 4px;
+  font-weight: 600;
+  font-size: 14px;
+}
+.theme-stat-warn {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #b6413a;
+}
+.theme-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.theme-card {
+  border: 1px solid rgba(28, 48, 70, 0.1);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.theme-card-layout {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.theme-card-main {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.theme-preview {
+  width: 148px;
+  height: 92px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid rgba(28, 48, 70, 0.12);
+  flex-shrink: 0;
+}
+.theme-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+}
+.theme-ver {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--text-3, #6b7280);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.theme-meta {
+  font-size: 12px;
+  color: var(--text-3, #6b7280);
+}
+.theme-desc {
+  margin: 6px 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.theme-sha {
+  font-size: 12px;
+  color: var(--text-3, #6b7280);
+}
+.theme-release-row {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(28, 48, 70, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.theme-notes {
+  font-size: 12px;
+  color: var(--text-2, #4b5563);
+  margin-top: 2px;
+}
+.theme-empty {
+  font-size: 13px;
+  color: var(--text-3, #6b7280);
+  padding: 10px 0;
+}
+</style>

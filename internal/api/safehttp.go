@@ -7,7 +7,11 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/go-chi/chi/v5/middleware"
 )
+
+const themeUploadTimeout = 2 * time.Minute
 
 // isInternalIP reports whether ip is loopback, private, link-local, unspecified,
 // or CGNAT — addresses an admin-supplied fetch URL must not be allowed to reach
@@ -85,13 +89,36 @@ func safeFetchDialContext(lookup func(context.Context, string) ([]net.IPAddr, er
 	}
 }
 
+// requestTimeoutMiddleware applies the standard API request timeout to every
+// route except POST /api/admin/themes/upload, which needs a matching upload
+// budget for 32 MiB ZIP payloads over slow links.
+func requestTimeoutMiddleware(defaultTimeout, uploadTimeout time.Duration) func(http.Handler) http.Handler {
+	defaultMW := middleware.Timeout(defaultTimeout)
+	uploadMW := middleware.Timeout(uploadTimeout)
+	return func(next http.Handler) http.Handler {
+		defNext := defaultMW(next)
+		upNext := uploadMW(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && r.URL.Path == "/api/admin/themes/upload" {
+				upNext.ServeHTTP(w, r)
+				return
+			}
+			defNext.ServeHTTP(w, r)
+		})
+	}
+}
+
 // maxBodyMiddleware wraps every request body in an http.MaxBytesReader so a
 // decode of an oversized body fails cleanly instead of buffering it all.
 func maxBodyMiddleware(n int64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Body != nil {
-				r.Body = http.MaxBytesReader(w, r.Body, n)
+				limit := n
+				if r.Method == http.MethodPost && r.URL.Path == "/api/admin/themes/upload" && limit < 33<<20 {
+					limit = 33 << 20
+				}
+				r.Body = http.MaxBytesReader(w, r.Body, limit)
 			}
 			next.ServeHTTP(w, r)
 		})

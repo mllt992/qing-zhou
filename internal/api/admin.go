@@ -78,6 +78,7 @@ var immutableSettings = map[string]bool{
 	"update_repo":                 true,
 	"upstream_oci_config":         true,
 	"upstream_cloudflare_config":  true,
+	"theme_active_state":          true, // managed atomically via /api/admin/themes/* and /_qz/recovery
 }
 
 // settingEnv maps a setting key to the env var that overrides it (env wins in
