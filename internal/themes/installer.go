@@ -149,9 +149,15 @@ func (m *Manager) InstallFromZIP(zipPath string, opts InstallOptions) (*Installe
 		return nil, err
 	}
 
-	// Existing version check: identical digest is idempotent; differing digest is rejected.
+	// Existing version check: identical digest is idempotent only if the on-disk
+	// installation still has a valid non-empty entry file; otherwise repair it from
+	// the verified staging directory. Differing digest is always rejected.
 	if existing, err := m.loadMetaLocked(targetDir); err == nil {
-		if subtle.ConstantTimeCompare([]byte(existing.SHA256), []byte(digest)) == 1 {
+		if subtle.ConstantTimeCompare([]byte(existing.SHA256), []byte(digest)) != 1 {
+			return nil, fmt.Errorf("%w (%s@%s)", ErrVersionConflict, manifest.ID, manifest.Version)
+		}
+		existingEntryAbs := filepath.Join(targetDir, filepath.FromSlash(existing.Manifest.Entry))
+		if est, statErr := os.Stat(existingEntryAbs); statErr == nil && !est.IsDir() && est.Size() > 0 {
 			if opts.Verified && !existing.Verified {
 				existing.Verified = true
 				_ = writeMetaFile(targetDir, existing)
@@ -159,7 +165,9 @@ func (m *Manager) InstallFromZIP(zipPath string, opts InstallOptions) (*Installe
 			it := metaToInstalled(existing)
 			return &it, nil
 		}
-		return nil, fmt.Errorf("%w (%s@%s)", ErrVersionConflict, manifest.ID, manifest.Version)
+		if existing.Verified {
+			opts.Verified = true
+		}
 	}
 
 	src := opts.Source

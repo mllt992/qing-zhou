@@ -281,47 +281,98 @@ function main() {
   }
 
   if (manifest) {
-    if (manifest.manifestVersion !== 1) errors.push(`manifestVersion must be 1 (got ${manifest.manifestVersion})`)
-    if (manifest.apiContract !== 1) errors.push(`apiContract must be 1 (got ${manifest.apiContract})`)
-    if (!ID_RE.test(manifest.id || '') || RESERVED_IDS.has(manifest.id)) {
-      errors.push(`Invalid theme id "${manifest.id}"`)
+    if (typeof manifest.manifestVersion !== 'number' || !Number.isInteger(manifest.manifestVersion) || manifest.manifestVersion !== 1) {
+      errors.push(`manifestVersion must be integer 1 (got ${JSON.stringify(manifest.manifestVersion)})`)
     }
-    if (!VERSION_RE.test(manifest.version || '') || String(manifest.version).includes('..')) {
-      errors.push(`Invalid theme version "${manifest.version}"`)
+    if (typeof manifest.apiContract !== 'number' || !Number.isInteger(manifest.apiContract) || manifest.apiContract !== 1) {
+      errors.push(`apiContract must be integer 1 (got ${JSON.stringify(manifest.apiContract)})`)
     }
-    const name = String(manifest.name || '').trim()
-    if (!name || [...name].length > 64) errors.push('name must be non-empty and <= 64 characters')
+    if (typeof manifest.id !== 'string' || !ID_RE.test(manifest.id) || RESERVED_IDS.has(manifest.id)) {
+      errors.push(`Invalid theme id ${JSON.stringify(manifest.id)}`)
+    }
+    if (typeof manifest.version !== 'string' || !VERSION_RE.test(manifest.version) || manifest.version.includes('..')) {
+      errors.push(`Invalid theme version ${JSON.stringify(manifest.version)}`)
+    }
+    if (typeof manifest.name !== 'string') {
+      errors.push('name must be a string')
+    } else {
+      const name = manifest.name.trim()
+      if (!name || [...name].length > 64) errors.push('name must be non-empty and <= 64 characters')
+    }
 
-    const pages = Array.isArray(manifest.pages) ? manifest.pages.map((p) => String(p).trim().toLowerCase()) : []
-    for (const req of ['public', 'user', 'admin']) {
-      if (!pages.includes(req)) errors.push(`pages missing required area "${req}"`)
-    }
-
-    const entryPath = manifest.entry ? String(manifest.entry).trim() : 'index.html'
-    if (!entryPath.toLowerCase().endsWith('.html')) {
-      errors.push(`entry must be an .html file (got "${entryPath}")`)
-    } else if (!files.has(entryPath)) {
-      errors.push(`Declared entry "${entryPath}" not found in archive`)
-    } else if (verifiedBodies.has(entryPath)) {
-      const html = verifiedBodies.get(entryPath).toString('utf8')
-      if (/(?:src|href)=["']\/assets\//.test(html)) {
-        const msg = `${entryPath} contains root-absolute "/assets/" references; set Vite base: './' for clean versioned isolation`
-        if (opts.strict) errors.push(msg)
-        else warnings.push(msg)
+    for (const optField of ['author', 'description', 'entry', 'preview', 'minQingzhou']) {
+      if (manifest[optField] !== undefined && typeof manifest[optField] !== 'string') {
+        errors.push(`${optField} must be a string`)
       }
-      const refRegex = /(?:src|href)=["'](?:\.\/)?(assets\/[^"'?#]+)["']/g
-      let m
-      while ((m = refRegex.exec(html)) !== null) {
-        const refPath = normalizeRelPath(m[1])
-        if (!files.has(refPath)) {
-          errors.push(`Referenced asset "${refPath}" in ${entryPath} not found in archive`)
+    }
+
+    if (!Array.isArray(manifest.pages)) {
+      errors.push('pages must be an array of strings')
+    } else {
+      const validPages = new Set(['public', 'user', 'admin'])
+      const seen = new Set()
+      for (const p of manifest.pages) {
+        if (typeof p !== 'string') {
+          errors.push('pages must contain only strings')
+          continue
+        }
+        const norm = p.trim().toLowerCase()
+        if (!validPages.has(norm)) {
+          errors.push(`Unknown page area "${p}" in pages`)
+          continue
+        }
+        seen.add(norm)
+      }
+      for (const req of ['public', 'user', 'admin']) {
+        if (!seen.has(req)) errors.push(`pages missing required area "${req}"`)
+      }
+    }
+
+    if (manifest.entry === undefined || typeof manifest.entry === 'string') {
+      const rawEntry = (manifest.entry ?? '').trim() || 'index.html'
+      let entryPath = ''
+      try {
+        entryPath = normalizeRelPath(rawEntry)
+      } catch (err) {
+        errors.push(`Invalid entry path: ${err.message}`)
+      }
+      if (entryPath) {
+        if (!entryPath.toLowerCase().endsWith('.html')) {
+          errors.push(`entry must be an .html file (got "${entryPath}")`)
+        } else if (!files.has(entryPath)) {
+          errors.push(`Declared entry "${entryPath}" not found in archive`)
+        } else if (verifiedBodies.has(entryPath)) {
+          const entryBuf = verifiedBodies.get(entryPath)
+          if (entryBuf.length === 0) {
+            errors.push(`Declared entry "${entryPath}" must not be empty`)
+          } else {
+            const html = entryBuf.toString('utf8')
+            if (/(?:src|href)=["']\/assets\//.test(html)) {
+              const msg = `${entryPath} contains root-absolute "/assets/" references; set Vite base: './' for clean versioned isolation`
+              if (opts.strict) errors.push(msg)
+              else warnings.push(msg)
+            }
+            const refRegex = /(?:src|href)=["'](?:\.\/)?(assets\/[^"'?#]+)["']/g
+            let m
+            while ((m = refRegex.exec(html)) !== null) {
+              const refPath = normalizeRelPath(m[1])
+              if (!files.has(refPath)) {
+                errors.push(`Referenced asset "${refPath}" in ${entryPath} not found in archive`)
+              }
+            }
+          }
         }
       }
     }
 
-    if (manifest.preview) {
-      const prevPath = String(manifest.preview).trim()
-      if (!files.has(prevPath)) {
+    if (typeof manifest.preview === 'string' && manifest.preview !== '') {
+      let prevPath = ''
+      try {
+        prevPath = normalizeRelPath(manifest.preview)
+      } catch (err) {
+        errors.push(`Invalid preview path: ${err.message}`)
+      }
+      if (prevPath && !files.has(prevPath)) {
         errors.push(`Declared preview "${prevPath}" not found in archive`)
       }
     }

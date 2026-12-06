@@ -470,3 +470,37 @@ func TestPrepareEntryHTMLReplacesExistingBaseTag(t *testing.T) {
 		t.Fatalf("expected single versioned <base> tag, got %s", got)
 	}
 }
+
+func TestIdempotentReinstallRepairsBrokenEntry(t *testing.T) {
+	dir := t.TempDir()
+	mgr := NewManager(dir, "", nil)
+	bundle, _ := buildTestZIP(t, map[string]string{
+		"theme.json": validManifestJSON("repairable", "1.0.0", 1),
+		"index.html": "<html>healthy</html>",
+	}, nil)
+	if _, err := mgr.InstallFromZIP(bundle, InstallOptions{Source: "catalog", Verified: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	themeDir, err := mgr.ThemeDir("repairable", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(themeDir, "index.html")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Get("repairable", "1.0.0"); !errors.Is(err, ErrThemeNotFound) {
+		t.Fatalf("expected ErrThemeNotFound with missing entry, got %v", err)
+	}
+
+	repaired, err := mgr.InstallFromZIP(bundle, InstallOptions{Source: "upload", Verified: false})
+	if err != nil {
+		t.Fatalf("reinstall repair failed: %v", err)
+	}
+	if !repaired.Verified {
+		t.Fatalf("expected repair of verified identical digest to preserve Verified=true")
+	}
+	if _, err := mgr.Get("repairable", "1.0.0"); err != nil {
+		t.Fatalf("expected repaired installation to be readable via Manager.Get, got %v", err)
+	}
+}

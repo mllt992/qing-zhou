@@ -75,32 +75,59 @@ function normalizeRelPath(rel) {
 
 function validateManifest(m) {
   if (!m || typeof m !== 'object' || Array.isArray(m)) throw new Error('theme.json must be a JSON object')
-  if (m.manifestVersion !== 1) throw new Error(`manifestVersion must be 1 (got ${m.manifestVersion})`)
-  if (m.apiContract !== 1) throw new Error(`apiContract must be 1 (got ${m.apiContract})`)
-  if (!ID_RE.test(m.id || '') || RESERVED_IDS.has(m.id)) {
-    throw new Error(`Invalid theme id: "${m.id}"`)
+  if (typeof m.manifestVersion !== 'number' || !Number.isInteger(m.manifestVersion) || m.manifestVersion !== 1) {
+    throw new Error(`manifestVersion must be integer 1 (got ${JSON.stringify(m.manifestVersion)})`)
   }
-  if (!VERSION_RE.test(m.version || '') || m.version.includes('..')) {
-    throw new Error(`Invalid theme version: "${m.version}"`)
+  if (typeof m.apiContract !== 'number' || !Number.isInteger(m.apiContract) || m.apiContract !== 1) {
+    throw new Error(`apiContract must be integer 1 (got ${JSON.stringify(m.apiContract)})`)
   }
-  const name = String(m.name || '').trim()
+  if (typeof m.id !== 'string' || !ID_RE.test(m.id) || RESERVED_IDS.has(m.id)) {
+    throw new Error(`Invalid theme id: ${JSON.stringify(m.id)}`)
+  }
+  if (typeof m.version !== 'string' || !VERSION_RE.test(m.version) || m.version.includes('..')) {
+    throw new Error(`Invalid theme version: ${JSON.stringify(m.version)}`)
+  }
+  if (typeof m.name !== 'string') throw new Error('name must be a string')
+  const name = m.name.trim()
   if (!name || [...name].length > 64) throw new Error('name must be non-empty and <= 64 characters')
-  const entry = normalizeRelPath(String(m.entry || 'index.html').trim())
+
+  for (const optField of ['author', 'description', 'entry', 'preview', 'minQingzhou']) {
+    if (m[optField] !== undefined && typeof m[optField] !== 'string') {
+      throw new Error(`${optField} must be a string`)
+    }
+  }
+
+  const rawEntry = (m.entry ?? '').trim() || 'index.html'
+  const entry = normalizeRelPath(rawEntry)
   if (!entry.toLowerCase().endsWith('.html')) throw new Error(`entry must end with .html: "${entry}"`)
-  if (m.preview) normalizeRelPath(String(m.preview))
-  const pages = Array.isArray(m.pages) ? m.pages.map((p) => String(p).trim().toLowerCase()) : []
+
+  let preview = m.preview
+  if (preview) preview = normalizeRelPath(preview)
+
+  if (!Array.isArray(m.pages)) throw new Error('pages must be an array of strings')
+  const validPages = new Set(['public', 'user', 'admin'])
+  const seen = new Set()
+  for (const p of m.pages) {
+    if (typeof p !== 'string') throw new Error('pages must contain only strings')
+    const norm = p.trim().toLowerCase()
+    if (!validPages.has(norm)) throw new Error(`Unknown page area in pages: "${p}"`)
+    seen.add(norm)
+  }
   for (const req of ['public', 'user', 'admin']) {
-    if (!pages.includes(req)) {
+    if (!seen.has(req)) {
       throw new Error(`pages must include public, user, and admin (missing "${req}")`)
     }
   }
-  return {
+
+  const out = {
     ...m,
     name,
-    author: String(m.author || '未知作者').trim() || '未知作者',
+    author: (m.author || '').trim() || '未知作者',
     entry,
     pages: ['public', 'user', 'admin'],
   }
+  if (preview !== undefined) out.preview = preview
+  return out
 }
 
 function walkFiles(rootDir, curDir = rootDir, out = []) {
@@ -238,6 +265,9 @@ function main() {
 
   if (!fileMap.has(manifest.entry)) {
     throw new Error(`Entry HTML "${manifest.entry}" not found inside ${distDir}`)
+  }
+  if (fileMap.get(manifest.entry).length === 0) {
+    throw new Error(`Entry HTML "${manifest.entry}" must not be empty`)
   }
   if (manifest.preview && !fileMap.has(manifest.preview)) {
     throw new Error(`Declared preview "${manifest.preview}" not found inside bundle`)
