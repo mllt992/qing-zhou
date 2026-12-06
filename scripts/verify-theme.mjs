@@ -269,7 +269,12 @@ function main() {
     errors.push('Missing required root manifest "theme.json"')
   } else if (manifestBody) {
     try {
-      manifest = JSON.parse(manifestBody.toString('utf8'))
+      const parsed = JSON.parse(manifestBody.toString('utf8'))
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        errors.push('theme.json must be a JSON object')
+      } else {
+        manifest = parsed
+      }
     } catch (err) {
       errors.push(`Failed to parse theme.json: ${err.message}`)
     }

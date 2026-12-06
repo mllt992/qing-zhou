@@ -13,9 +13,9 @@ import (
 )
 
 var (
-	headOpenRe     = regexp.MustCompile(`(?i)<head[^>]*>`)
-	existingBaseRe = regexp.MustCompile(`(?i)<base\s`)
-	rootAssetAttr  = regexp.MustCompile(`(?i)(href|src)=(["'])/(assets/|qingzhou-mark\.svg)`)
+	headOpenRe        = regexp.MustCompile(`(?i)<head[^>]*>`)
+	existingBaseTagRe = regexp.MustCompile(`(?i)<base\b[^>]*>`)
+	rootAssetAttr     = regexp.MustCompile(`(?i)(href|src)=(["'])/(assets/|qingzhou-mark\.svg)`)
 )
 
 // RuntimeThemeInfo is injected as window.__QZ_THEME__ inside served external theme HTML.
@@ -180,17 +180,18 @@ func PrepareEntryHTML(raw []byte, info RuntimeThemeInfo) []byte {
 	// Rewrite root-absolute /assets/... and /qingzhou-mark.svg so standard Vite builds
 	// also resolve through <base href="/_qz/themes/<id>/<version>/">.
 	out := rootAssetAttr.ReplaceAll(raw, []byte(`${1}=${2}${3}`))
+	// Strip any existing <base ...> element so relative URLs always resolve inside
+	// the versioned /_qz/themes/<id>/<version>/ namespace instead of /assets/.
+	out = existingBaseTagRe.ReplaceAll(out, nil)
 
 	metaJSON, _ := json.Marshal(info)
 	// Prevent </script> breakout inside inline JSON script tag.
 	metaJSON = bytes.ReplaceAll(metaJSON, []byte("</"), []byte(`<\/`))
 
 	var inject bytes.Buffer
-	if !existingBaseRe.Match(out) {
-		inject.WriteString(`<base href="`)
-		inject.WriteString(info.AssetBase)
-		inject.WriteString(`">`)
-	}
+	inject.WriteString(`<base href="`)
+	inject.WriteString(info.AssetBase)
+	inject.WriteString(`">`)
 	inject.WriteString(`<script>window.__QZ_THEME__=`)
 	inject.Write(metaJSON)
 	inject.WriteString(`;</script>`)

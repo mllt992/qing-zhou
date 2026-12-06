@@ -453,3 +453,20 @@ func TestAtomicMetaUpdateNoReadFallback(t *testing.T) {
 		t.Fatalf("concurrent Manager.Get saw torn metadata: %v", err)
 	}
 }
+
+func TestPrepareEntryHTMLReplacesExistingBaseTag(t *testing.T) {
+	raw := []byte(`<!doctype html><html><head><base href="./"><script type="module" src="./assets/main.js"></script></head><body>ok</body></html>`)
+	got := string(PrepareEntryHTML(raw, RuntimeThemeInfo{
+		ID:          "demo",
+		Version:     "1.2.3",
+		Name:        "Demo",
+		AssetBase:   "/_qz/themes/demo/1.2.3/",
+		RecoveryURL: RecoveryPath,
+	}))
+	if strings.Contains(got, `<base href="./">`) {
+		t.Fatalf("expected original relative <base> tag to be removed, got %s", got)
+	}
+	if strings.Count(got, "<base ") != 1 || !strings.Contains(got, `<base href="/_qz/themes/demo/1.2.3/">`) {
+		t.Fatalf("expected single versioned <base> tag, got %s", got)
+	}
+}

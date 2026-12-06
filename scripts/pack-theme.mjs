@@ -74,7 +74,7 @@ function normalizeRelPath(rel) {
 }
 
 function validateManifest(m) {
-  if (!m || typeof m !== 'object') throw new Error('theme.json must be a JSON object')
+  if (!m || typeof m !== 'object' || Array.isArray(m)) throw new Error('theme.json must be a JSON object')
   if (m.manifestVersion !== 1) throw new Error(`manifestVersion must be 1 (got ${m.manifestVersion})`)
   if (m.apiContract !== 1) throw new Error(`apiContract must be 1 (got ${m.apiContract})`)
   if (!ID_RE.test(m.id || '') || RESERVED_IDS.has(m.id)) {

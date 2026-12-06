@@ -107,12 +107,12 @@ export default defineConfig({
 ### 路由模式
 
 - 必须使用 **Hash 路由**（如 `HashRouter` / `createWebHashHistory`），确保任意前端路由刷新都落回后端 `/` 入口，且与 `/api/*`、`/sub/*`、`/_qz/*` 零冲突。
-- OAuth2 回调落地地址为 `/#/oauth2/callback`（后端重定向至 `#/oauth2/callback` 并携带 `HttpOnly` 短期 cookie，前端调用 `POST /api/auth/oauth2/exchange` 换取会话令牌）。
+- OAuth2 流程通过 `POST /api/auth/oauth2/start` 发起，后端处理回调并下发 `HttpOnly` 会话 Cookie 后重定向至 `/#/oauth2/callback`，前端在该页面清理旧本地令牌并调用 `GET /api/auth/me`（`credentials: 'include'`）恢复登录态。
 
 ### 认证与接口约定
 
 - 公开配置：`GET /api/config`
-- 登录/注册/当前用户：`/api/auth/*`、`GET /api/user/me`
+- 登录/注册/当前用户：`/api/auth/*`、`GET /api/auth/me`、`POST /api/auth/logout`
 - 鉴权请求头：`Authorization: Bearer <token>`（令牌存放在 `localStorage['qz_token']`）
 - 响应格式：标准接口返回 `{ code: 0, data: ..., msg: "..." }`（部分端点直接返回原始 JSON，请兼容）
 
