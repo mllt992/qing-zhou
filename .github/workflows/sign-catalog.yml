@@ -1,0 +1,152 @@
+name: Sign catalog
+
+# Signs themes/catalog.json with the existing release key and, when the
+# detached signature changed, commits themes/catalog.json.sig back to main.
+#
+# Runs on a push to main that touches themes/catalog.json, and on
+# workflow_dispatch. The path filter does not include themes/catalog.json.sig,
+# so the signature commit cannot start this workflow again. Pushes made with
+# the default GITHUB_TOKEN also do not trigger on: push workflows; the path
+# filter is what keeps a later token change from looping.
+#
+# The private key is secrets.RELEASE_SIGNING_KEY. Do not print it, do not pass
+# it on the command line, and do not generate a replacement — installed panels
+# trust the current public key (themes.CatalogPublicKey).
+#
+# The first signature is not created by merging the workflow itself, because
+# that merge does not change themes/catalog.json. Run this workflow once from
+# the Actions tab (workflow_dispatch, branch main). After that, catalog edits
+# on main are signed automatically.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - themes/catalog.json
+  workflow_dispatch:
+
+# contents: write — commit themes/catalog.json.sig to main.
+# actions: write — dispatch ci.yml. A GITHUB_TOKEN push does not trigger
+# on: push, so the signature commit would otherwise have no CI run.
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: sign-catalog-main
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: true
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+
+      - name: Sign, verify, and commit
+        id: sign
+        env:
+          QZ_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          # Never trace: QZ_SIGNING_KEY must not show up in the log.
+          set +x
+          unset QZ_CATALOG_SIG_POLICY QZ_CATALOG_SIG_EVENT QZ_CATALOG_JSON_CHANGED QZ_CATALOG_SIG_CHANGED || true
+
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            files=""
+            listed=0
+            if [ -n "${BEFORE}" ] && [ "${BEFORE}" != "0000000000000000000000000000000000000000" ]; then
+              if files="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${BEFORE}...${GITHUB_SHA}" --jq '.files[].filename')"; then
+                listed=1
+              else
+                echo "Could not list files in this push. The path filter already requires themes/catalog.json, so signing continues."
+              fi
+            fi
+            # An empty listing is not proof the catalog was untouched. Only skip
+            # when GitHub named the changed files and themes/catalog.json is
+            # absent, which is the .sig-only commit this path filter already
+            # excludes. Skipping a real catalog edit would leave it unsigned.
+            if [ "${listed}" = "1" ] && [ -n "${files}" ] && ! printf '%s\n' "${files}" | grep -qx 'themes/catalog.json'; then
+              echo "This push does not change themes/catalog.json. Skipping so a themes/catalog.json.sig commit cannot retrigger signing."
+              exit 0
+            fi
+          fi
+
+          if [ -z "${QZ_SIGNING_KEY}" ]; then
+            echo "::warning title=Catalog signing skipped::RELEASE_SIGNING_KEY is not set, so themes/catalog.json was not signed. Add the existing release signing key. Do not generate a new key; installed panels trust the current public key."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Do not `return` non-zero from this function. With `set -e`, bash exits
+          # the whole shell on a non-zero return even if the caller used `set +e`.
+          # A failing command aborts the step (nothing is committed). "unchanged"
+          # is a normal return 0 plus SIGN_RESULT.
+          sign_and_commit() {
+            echo "Signing themes/catalog.json"
+            bash scripts/sign-catalog.sh
+            if [ ! -s themes/catalog.json.sig ]; then
+              echo "::error::scripts/sign-catalog.sh did not write themes/catalog.json.sig"
+              exit 1
+            fi
+            # Strict check: QZ_CATALOG_SIG_POLICY is unset, so a bad signature fails
+            # and this step does not commit it.
+            go test ./internal/themes -count=1 -v -run '^TestCommittedCatalogSignature$'
+            git add -- themes/catalog.json.sig
+            if git diff --cached --quiet -- themes/catalog.json.sig; then
+              SIGN_RESULT=unchanged
+              return 0
+            fi
+            git commit \
+              -m "chore: 自动签名 themes/catalog.json" \
+              -m "由 Sign catalog 工作流使用现有发行签名密钥生成脱离签名。私钥不在此提交中。"
+            SIGN_RESULT=committed
+          }
+
+          SIGN_RESULT=committed
+          sign_and_commit
+          if [ "${SIGN_RESULT}" = "unchanged" ]; then
+            echo "themes/catalog.json.sig already matches themes/catalog.json; nothing to commit."
+            exit 0
+          fi
+
+          for attempt in 1 2 3; do
+            if git push origin HEAD:main; then
+              echo "pushed=true" >> "${GITHUB_OUTPUT}"
+              echo "Pushed $(git rev-parse --short HEAD)"
+              exit 0
+            fi
+            echo "Push to main was rejected (attempt ${attempt}). Resetting to origin/main and signing again."
+            git fetch origin main
+            git reset --hard origin/main
+            SIGN_RESULT=committed
+            sign_and_commit
+            if [ "${SIGN_RESULT}" = "unchanged" ]; then
+              echo "themes/catalog.json.sig already matches after updating main; nothing to commit."
+              exit 0
+            fi
+          done
+          echo "::error::Could not push themes/catalog.json.sig to main. If branch protection blocks github-actions[bot], allow this workflow to push to main."
+          exit 1
+
+      - name: Run CI on the signature commit
+        if: steps.sign.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # A push authenticated as GITHUB_TOKEN does not trigger on: push.
+          # workflow_dispatch does, and ci.yml already accepts it.
+          gh workflow run ci.yml --ref main
+          echo "Dispatched ci.yml on main so the signature commit is tested."

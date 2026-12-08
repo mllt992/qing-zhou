@@ -1,7 +1,10 @@
 // Command sign generates the release signing key and signs release assets.
 //
-// Only whoever publishes releases needs this. Using or building 轻舟 does not:
-// a source build has no key compiled in and therefore requires no signature.
+// Only whoever publishes releases needs this. Using or building 轻舟 does not
+// require the private key. Source builds embed the official catalog public key
+// (themes.CatalogPublicKey) so they can verify themes/catalog.json.sig, and
+// -X overrides that default. They do not embed updater.ReleasePublicKey, so
+// in-panel updates do not require a signature until the release workflow injects one.
 //
 // One-time, on your own machine (NOT in CI):
 //
@@ -23,9 +26,10 @@
 //
 //	QZ_SIGNING_KEY=<private> go run ./tools/sign themes/catalog.json
 //
-// Release binaries that are built with RELEASE_PUBLIC_KEY also embed that key
-// as qingzhou/internal/themes.CatalogPublicKey and will only treat
-// themes/catalog.json as verified when themes/catalog.json.sig matches.
+// themes.CatalogPublicKey defaults to the official public key. Release builds
+// that set RELEASE_PUBLIC_KEY override it with -X. The catalog is treated as
+// verified only when themes/catalog.json.sig matches that key. .github/workflows/sign-catalog.yml
+// produces the signature on main; this command is the manual alternative.
 package main
 
 import (

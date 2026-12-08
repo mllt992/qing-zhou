@@ -386,7 +386,9 @@ func TestMarkVerifiedAndCatalogCache(t *testing.T) {
 		t.Fatalf("initial GetCatalog failed: %+v %v", cat1, err)
 	}
 	cat2, err := mgr.GetCatalog(t.Context(), srv.Client(), false)
-	if err != nil || len(cat2.Themes) != 1 || hits != 1 {
+	// The compiled catalog key also fetches the detached signature on the first
+	// request. That pair is cached, so the second GetCatalog must not add a hit.
+	if err != nil || len(cat2.Themes) != 1 || hits != 2 {
 		t.Fatalf("expected cached catalog hit (hits=%d), got %+v %v", hits, cat2, err)
 	}
 	if cached := mgr.CachedCatalog(); len(cached.Themes) != 1 || cached.Themes[0].ID != "cached-theme" {

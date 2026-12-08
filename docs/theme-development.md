@@ -181,7 +181,7 @@ node scripts/verify-theme.mjs ./dist/my-theme-1.0.0.zip --strict
 2. 在轻舟后台上传该 ZIP 并开启「仅我试用」，验证访客/无痕窗口仍显示原主题；
 3. 核验公开页、登录/OAuth2、用户订阅与管理后台核心页面无控制台报错、无资源 404；
 4. 切换全站默认后，确认旧页面标签页仍可正常懒加载，且可通过后台回滚与 `/_qz/recovery` 恢复至内置 Vue 主题；
-5. 向 `themes/catalog.json` 提交 PR，填写稳定的 Release `downloadUrl` 与精确 `sha256` 摘要。
+5. 向 `themes/catalog.json` 提交 PR，填写稳定的 Release `downloadUrl` 与精确 `sha256` 摘要。不要在 PR 里提交新的 `themes/catalog.json.sig`：私钥只在 CI 的 `RELEASE_SIGNING_KEY` 里，合并到 `main` 后会自动签名。
 
 ---
 
@@ -201,21 +201,45 @@ X-Frame-Options: DENY
 
 ## 6. 目录签名
 
-官方目录的可信来源不是「SHA-256 写在 JSON 里」（那份 JSON 与下载地址来自同一处，攻击者可以一起改），而是编进发行二进制的 ed25519 公钥，外加仓库里的脱离签名 `themes/catalog.json.sig`。
+官方目录的可信来源不是「SHA-256 写在 JSON 里」（那份 JSON 与下载地址来自同一处，攻击者可以一起改），而是 ed25519 公钥，外加仓库里的脱离签名 `themes/catalog.json.sig`。
+
+公钥是公开的，源码里 `themes.CatalogPublicKey` 的默认值就是它（与 v0.3.0 起的发行公钥相同：`6aZJh1fIBSQKxBiCOFIyTRn/9yVvWOuKXZ88o6KLzWs=`）。因此 fork 的 PR 和普通 `go build` 都能核对签名，不需要 Actions secret。发行工作流在配置了 `RELEASE_PUBLIC_KEY` 时仍会用 `-X qingzhou/internal/themes.CatalogPublicKey=...` 覆盖这个默认值。不要轮换密钥：已经装好的面板信任现在这把公钥。
+
+在线更新用的是另一个变量 `updater.ReleasePublicKey`。它在源码里保持为空，只有 `release.yml` 在 secret 存在时注入。升级校验一旦有公钥就是失败即拒绝；目录校验没有公钥或没有 `.sig` 时只是「未验证」。把同一把公钥做成升级校验的默认值会让未签名的源码构建、Docker 镜像和未配置 secret 的 fork 无法安装升级包，所以没有那样做。
+
+签名由 CI 自动完成，用的是现有的 `RELEASE_SIGNING_KEY`（和发版同一把私钥，只放在 GitHub secret 里）：
+
+- 推到 `main` 且改了 `themes/catalog.json` 时，`.github/workflows/sign-catalog.yml` 会签名、用公钥核对，并在 `themes/catalog.json.sig` 有变化时以 `github-actions[bot]` 提交回 `main`。
+- 只改 `.sig` 的提交不会再次触发该工作流，避免循环。
+- 仓库里第一次出现这个工作流时，合并提交本身不改 `themes/catalog.json`，需要在 Actions 里对 `main` 手动运行一次 **Sign catalog**。之后改目录会自动签名。
+- secret 不存在时工作流会跳过并写明原因，不会打印密钥，也不会生成新密钥。
+
+贡献者没有私钥。改 `themes/catalog.json` 的 PR **不要**附带新的 `.sig`。CI（`TestCommittedCatalogSignature`）的约定：
+
+| 情况 | 结果 |
+| --- | --- |
+| 没有 `.sig`，这次改动也没动它 | 通过 |
+| 签名能对上当前 JSON | 通过 |
+| PR 改了 `themes/catalog.json.sig`，但和 JSON 对不上（包括同时改了目录又提交了错误签名，或删掉 `.sig`） | 失败 |
+| PR 没改 `.sig`（只改了目录，或 main 上签名还没补上） | 警告后通过，合并后由上面的工作流补签 |
+| 推到 `main`，且这次改了目录，或这次没改 `.sig` | 警告后通过。这是补签落地前的窗口；secret 缺失时后续提交也不会一直红 |
+| 推到 `main`，且只改了 `.sig` 但校验失败 | 失败 |
+
+手工签名是可选替代，私钥不要入库、不要写进日志：
 
 ```bash
-# 在维护者自己的机器上，私钥来自与发版相同的 QZ_SIGNING_KEY，不要提交私钥
 QZ_SIGNING_KEY=<base64 私钥> bash scripts/sign-catalog.sh
-git add themes/catalog.json themes/catalog.json.sig
+# 等价于
+QZ_SIGNING_KEY=<base64 私钥> go run ./tools/sign themes/catalog.json
 ```
 
-签名覆盖 `themes/catalog.json` 的原始字节。**改了 `themes/catalog.json` 就必须在同一次提交里重新签名**（`git add themes/catalog.json themes/catalog.json.sig`）。CI 在 `.sig` 存在时会用发行公钥核对它是否仍覆盖当前 JSON（环境变量 `RELEASE_PUBLIC_KEY` 或 `QZ_CATALOG_PUBLIC_KEY`，否则用编译进二进制的公钥）。仓库里还没有 `.sig` 时这项检查直接通过。未签名、签名错误，或通过 `QZ_THEME_CATALOG_URL` 指向别处的目录，都可以显示和下载，但安装结果一律是「未验证来源」，试用和启用需要 `confirm: true`。官方地址上的签名如果存在但校验失败，面板会丢弃该目录并回退内置目录。
+签名覆盖 `themes/catalog.json` 的原始字节。未签名、签名错误，或通过 `QZ_THEME_CATALOG_URL` 指向别处的目录，都可以显示和下载，但安装结果一律是「未验证来源」，试用和启用需要 `confirm: true`。官方地址上的签名如果存在但校验失败，面板会丢弃该目录并回退内置目录。
 
 官方地址的比较忽略大小写（仅协议和主机）、路径末尾的 `/`、默认端口 `:443`，以及查询字符串和片段。路径本身区分大小写。这样 `HTTPS://Raw.GitHubusercontent.com/.../catalog.json/?cache=1` 仍是官方目录，换成别的主机则不是。
 
 拉取目录和主题包时会使用环境变量 `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY`。直连仍然拒绝回环、私网、链路本地和 CGNAT 地址；若目标应走代理，则连接你配置的代理地址（包括本机或局域网代理），方便在需要代理才能访问 GitHub 的网络里安装主题。
 
-源码构建没有编译公钥时，任何目录都不会被当成已验证。已经在用内置 Vue、没有安装主题的实例不受影响。
+源码构建和 Docker 镜像使用上面的默认目录公钥，官方目录在 `.sig` 有效时算已验证。把 `CatalogPublicKey` 用 `-X` 设成空字符串后，任何目录都不会被当成已验证。已经在用内置 Vue、没有安装主题的实例不受影响。
 
 ## 7. 应急恢复 (`/_qz/recovery`)
 

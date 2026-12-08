@@ -32,6 +32,15 @@ import (
 //
 // Once non-empty this is fail-closed: a release with no signature asset, or one
 // that doesn't verify, is refused rather than falling back to the digest alone.
+//
+// This stays empty even though themes.CatalogPublicKey defaults to the same
+// public key. Catalog checks are fail-open when the signature is absent (the
+// catalog is simply unsigned). Update checks are fail-closed as soon as a key
+// is compiled in. release.yml injects this variable only when
+// RELEASE_PUBLIC_KEY is set, and otherwise publishes unsigned assets on
+// purpose — forks, and this repo before the secret existed. Docker images and
+// `go build` do not pass this -X flag. A compiled-in default would make those
+// unsigned assets uninstallable. -X still overrides whatever value is here.
 var ReleasePublicKey = ""
 
 // signatureAssetName is the asset holding the detached signature for name.

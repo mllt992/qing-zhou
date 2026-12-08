@@ -35,21 +35,34 @@ const (
 	ThirdPartyTrustWarning = "主题包是第三方前端代码，会在管理员的浏览器里以完整管理权限运行：它可以读取登录状态并调用全部管理接口。请只从你信任的来源安装。离线上传，以及来自未签名或自定义目录的主题，在「试用」和「设为全站默认」之前必须再次确认。"
 )
 
+// officialCatalogPublicKey is the ed25519 public key that signs the official
+// theme catalog. It is public: the same value is the RELEASE_PUBLIC_KEY secret
+// and the key embedded in the v0.3.0–v0.3.3 release binaries. Installed panels
+// already trust it. Do not rotate it.
+//
+// The catalog key has a source default so CI — including fork pull requests,
+// which cannot read Actions secrets — and ordinary `go build` / Docker images
+// can verify themes/catalog.json.sig. The release-asset key does not: see
+// updater.ReleasePublicKey. -X overrides this default either way.
+const officialCatalogPublicKey = "6aZJh1fIBSQKxBiCOFIyTRn/9yVvWOuKXZ88o6KLzWs="
+
 // CatalogPublicKey is the base64-encoded ed25519 public key that signs
-// themes/catalog.json. Empty in source builds and in release binaries that
-// were not given a key: an empty key never treats a catalog as verified.
-// Official releases inject it the same way as the updater key:
+// themes/catalog.json. It defaults to officialCatalogPublicKey. Release builds
+// still override it when RELEASE_PUBLIC_KEY is set:
 //
 //	go build -ldflags "-X qingzhou/internal/themes.CatalogPublicKey=<base64>"
 //
-// The private key stays with the maintainer (QZ_SIGNING_KEY / the release
-// signing secret). Do not commit it. Sign the catalog with:
+// An empty value (that -X flag with an empty string, or OverrideCatalogPublicKey(""))
+// never treats a catalog as verified. The private key stays in the
+// RELEASE_SIGNING_KEY secret. Do not commit it and do not print it.
+// .github/workflows/sign-catalog.yml signs the catalog on main. Maintainers who
+// have the key can also run:
 //
-//	QZ_SIGNING_KEY=<private> go run ./tools/sign themes/catalog.json
+//	QZ_SIGNING_KEY=<private> bash scripts/sign-catalog.sh
 //
 // which writes themes/catalog.json.sig. Unsigned or invalid catalogs stay usable
 // for operators who accept the extra confirmation, but they are not "verified".
-var CatalogPublicKey = ""
+var CatalogPublicKey = officialCatalogPublicKey
 
 var (
 	catalogKeyMu               sync.RWMutex

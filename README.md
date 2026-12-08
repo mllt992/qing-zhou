@@ -252,7 +252,7 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
 
 不设 `QZ_WEB_DIR` 时使用内嵌前端资源，**单文件即可部署**。注意 `frontend/dist` 是在 `go build` 时被内嵌的——改了前端只重编 Go 是没用的，要先 `vite build`。
 
-自己编译出来的二进制不校验发布签名（见下），无需任何额外配置。
+自己编译出来的二进制不校验升级包签名（见下「发布签名」），无需配置私钥。主题目录公钥已经写在源码里，能核对官方 `themes/catalog.json.sig`。
 
 ### 四、最小可用部署（单机把面板 + 落地一起跑，手动版）
 
@@ -348,15 +348,17 @@ systemctl daemon-reload && systemctl enable --now qingzhou
 
 「系统设置 → 外观主题」可以安装另一套前端。**主题包是第三方前端代码，会在管理员的浏览器里以完整管理权限运行：它可以读取登录状态并调用全部管理接口。请只从你信任的来源安装。** 离线上传，以及来自未签名或自定义目录（`QZ_THEME_CATALOG_URL`）的主题，在「试用」和「设为全站默认」之前必须再次确认；服务端会拒绝没有 `confirm: true` 的请求。
 
-官方目录是 `themes/catalog.json`，旁边的 `themes/catalog.json.sig` 是脱离签名。只有同时满足「请求的是内置官方地址」和「签名通过编进二进制的 ed25519 公钥」时，目录条目才算已验证。源码直接 `go build` 时没有公钥，目录一律不算已验证，面板行为与「未装主题」时相同。签名用与发版相同的工具（私钥不要入库、不要进日志）：
+官方目录是 `themes/catalog.json`，旁边的 `themes/catalog.json.sig` 是脱离签名。只有同时满足「请求的是内置官方地址」和「签名通过 ed25519 公钥」时，目录条目才算已验证。这把公钥是公开的，`themes.CatalogPublicKey` 的默认值就是它（`6aZJh1fIBSQKxBiCOFIyTRn/9yVvWOuKXZ88o6KLzWs=`，与 v0.3.0 起的发行公钥相同）。`go build -ldflags "-X qingzhou/internal/themes.CatalogPublicKey=..."` 仍然可以覆盖；`release.yml` 在配置了 `RELEASE_PUBLIC_KEY` 时会这样做。不要轮换密钥，已经装好的面板信任它。
+
+目录签名由 CI 用现有的 `RELEASE_SIGNING_KEY` 自动完成：推到 `main` 且改了 `themes/catalog.json` 时，`.github/workflows/sign-catalog.yml` 签名、核对，并在 `.sig` 有变化时提交回 `main`。贡献者没有私钥，PR 里不要提交新的 `.sig`。PR 若改了 `.sig` 但和 JSON 对不上，CI 失败；只改目录则警告后通过，合并后自动补签。推到 `main` 后、自动签名落地前的短暂不一致不会把 CI 打红。没有 `.sig` 时检查直接通过。约定的细节见 [主题开发指南](docs/theme-development.md)。
+
+手工签名（可选；私钥不要入库、不要进日志）：
 
 ```bash
 QZ_SIGNING_KEY=<私钥> go run ./tools/sign themes/catalog.json
 # 或
 QZ_SIGNING_KEY=<私钥> bash scripts/sign-catalog.sh
 ```
-
-发版工作流在配置了 `RELEASE_PUBLIC_KEY` 时会把同一把公钥编进 `qingzhou/internal/themes.CatalogPublicKey`。改 `themes/catalog.json` 时要在同一次提交里重新生成 `themes/catalog.json.sig`；文件不存在时 CI 不要求签名，文件存在但和 JSON 对不上时 CI 失败。
 
 拉取官方目录和主题包会遵守 `HTTPS_PROXY`、`HTTP_PROXY` 和 `NO_PROXY`。直连时仍拒绝内网地址；配置了代理时，连接的是你自己的代理（可以在本机或局域网），以便在需要代理的网络访问 GitHub。
 
@@ -429,18 +431,19 @@ go vet ./...     # 静态检查通过
 只能证明下载没损坏，不能证明是本项目发的——有了签名，即使发布渠道被攻破也推不动
 恶意版本。
 
-**普通使用者和贡献者不用管这一节**：`go build` 出来的二进制没有公钥，就不校验签名，
-和以前完全一样。
+**普通使用者和贡献者不用管这一节**。`go build` 出来的二进制没有升级包公钥（`updater.ReleasePublicKey` 默认为空），就不校验升级包签名，和以前一样。主题目录公钥是另一件事，源码里就有默认值，见上文「外观主题」。没有把目录公钥的默认值照搬到升级校验：升级校验一旦编进公钥，缺少 `.sig` 的包会被拒绝，而 `release.yml` 在没有 secret 时会故意发布未签名产物。`-X` 仍然可以覆盖这两个变量。
 
-自己 fork 后要发版，一次性配置：
+本仓库的 `RELEASE_SIGNING_KEY` 已经配好。不要重新生成：已安装面板信任公钥 `6aZJh1fIBSQKxBiCOFIyTRn/9yVvWOuKXZ88o6KLzWs=`。
+
+自己 fork、而且尚未配置密钥时，才需要生成一对：
 
 ```bash
 go run ./tools/sign -genkey     # 在自己机器上生成，私钥不要进 CI
 ```
 
 把私钥存为仓库 Actions secret `RELEASE_SIGNING_KEY`，公钥存为 `RELEASE_PUBLIC_KEY`。
-`.github/workflows/release.yml` 会自动把公钥编进二进制、给产物签名并上传 `.sig`。
-两个 secret 都不配时 workflow 照常发布，只是产物不带签名。
+`.github/workflows/release.yml` 会自动把公钥编进二进制、给产物签名并上传 `.sig`，并覆盖源码里的目录公钥默认值。
+两个 secret 都不配时 workflow 照常发布，升级包不带签名，面板也不校验升级包。主题目录仍用源码里的官方公钥，除非 fork 自己设置了 `RELEASE_PUBLIC_KEY`。
 
 ---
 
