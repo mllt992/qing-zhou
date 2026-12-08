@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Config holds runtime configuration. Everything has a sensible default so the
@@ -43,9 +44,9 @@ func Load() *Config {
 		// QZ_LISTEN explicitly — the one-click installer writes it either way, and
 		// on upgrade it pins the old behaviour rather than letting this default
 		// widen the reach of an install that is already running.
-		ListenAddr:      env("QZ_LISTEN", "0.0.0.0:8081"),
-		DBPath:          dbPath,
-		AdminUsername:   env("QZ_ADMIN_USER", "mllt992"),
+		ListenAddr:    env("QZ_LISTEN", "0.0.0.0:8081"),
+		DBPath:        dbPath,
+		AdminUsername: env("QZ_ADMIN_USER", "mllt992"),
 		// Empty means: generate a random password on first-run seed and log it.
 		AdminPassword:   os.Getenv("QZ_ADMIN_PASS"),
 		SSHKeyDir:       env("QZ_SSH_KEY_DIR", defaultSiblingDir(dbPath, "ssh-keys")),
@@ -60,6 +61,19 @@ func defaultSiblingDir(dbPath, name string) string {
 		return name
 	}
 	return filepath.Join(dir, name)
+}
+
+// BuiltinThemeForced reports whether QZ_THEME=builtin (also "vue" or
+// "builtin-vue") is set. That forces the embedded Vue frontend and ignores
+// both the active theme and QZ_WEB_DIR, so an OIDC-only admin can recover a
+// broken theme without a local password.
+func BuiltinThemeForced() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("QZ_THEME"))) {
+	case "builtin", "builtin-vue", "vue":
+		return true
+	default:
+		return false
+	}
 }
 
 func env(key, def string) string {

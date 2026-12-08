@@ -36,9 +36,9 @@ func makeThemeZipBytes(t *testing.T, id, ver, marker string) ([]byte, string) {
 		Pages:           []string{"public", "user", "admin"},
 	})
 	files := map[string][]byte{
-		"theme.json":          manifest,
-		"index.html":          []byte(`<!doctype html><html><head><title>` + marker + `</title><script type="module" src="./assets/main.js"></script></head><body>` + marker + `</body></html>`),
-		"assets/main.js":      []byte(`console.log("` + marker + `");`),
+		"theme.json":     manifest,
+		"index.html":     []byte(`<!doctype html><html><head><title>` + marker + `</title><script type="module" src="./assets/main.js"></script></head><body>` + marker + `</body></html>`),
+		"assets/main.js": []byte(`console.log("` + marker + `");`),
 	}
 	for name, data := range files {
 		w, err := zw.Create(name)
@@ -216,9 +216,20 @@ func TestThemeAdminAPILifecycleTrialAndRecovery(t *testing.T) {
 		t.Fatalf("remote install did not finish: %+v", app.themes.InstallStatus())
 	}
 
-	// 5. Start admin browser trial for 1.0.0 -> Browser A sees React, Browser B sees builtin.
+	// 5. The mock catalog is a custom URL, so the install is unverified and trial/activate
+	// require an explicit confirm flag. Missing confirm is rejected before any cookie is set.
+	recNoConfirm := httptest.NewRecorder()
+	reqNoConfirm := httptest.NewRequest(http.MethodPost, "/api/admin/themes/trial", strings.NewReader(`{"id":"official-react","version":"1.0.0"}`))
+	reqNoConfirm.Header.Set("Authorization", "Bearer "+adminTok)
+	reqNoConfirm.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(recNoConfirm, reqNoConfirm)
+	if recNoConfirm.Code != http.StatusBadRequest || !strings.Contains(recNoConfirm.Body.String(), "confirm=true") {
+		t.Fatalf("unverified trial without confirm: %d %s", recNoConfirm.Code, recNoConfirm.Body.String())
+	}
+
+	// Start admin browser trial for 1.0.0 -> Browser A sees React, Browser B sees builtin.
 	recTrial := httptest.NewRecorder()
-	reqTrial := httptest.NewRequest(http.MethodPost, "/api/admin/themes/trial", strings.NewReader(`{"id":"official-react","version":"1.0.0"}`))
+	reqTrial := httptest.NewRequest(http.MethodPost, "/api/admin/themes/trial", strings.NewReader(`{"id":"official-react","version":"1.0.0","confirm":true}`))
 	reqTrial.Header.Set("Authorization", "Bearer "+adminTok)
 	reqTrial.Header.Set("Content-Type", "application/json")
 	router.ServeHTTP(recTrial, reqTrial)
@@ -252,7 +263,7 @@ func TestThemeAdminAPILifecycleTrialAndRecovery(t *testing.T) {
 	// 6. Activate 1.0.0 -> activate 1.0.1 -> deleting protected 1.0.0 (previous) returns 409.
 	for _, ver := range []string{"1.0.0", "1.0.1"} {
 		recAct := httptest.NewRecorder()
-		reqAct := httptest.NewRequest(http.MethodPost, "/api/admin/themes/activate", strings.NewReader(`{"id":"official-react","version":"`+ver+`"}`))
+		reqAct := httptest.NewRequest(http.MethodPost, "/api/admin/themes/activate", strings.NewReader(`{"id":"official-react","version":"`+ver+`","confirm":true}`))
 		reqAct.Header.Set("Authorization", "Bearer "+adminTok)
 		reqAct.Header.Set("Content-Type", "application/json")
 		router.ServeHTTP(recAct, reqAct)

@@ -12,6 +12,8 @@ import (
 	"os"
 	"path"
 	"strings"
+
+	"qingzhou/internal/config"
 )
 
 //go:embed all:dist
@@ -19,8 +21,12 @@ var distFS embed.FS
 
 // assetFS returns the frontend filesystem.
 func assetFS() fs.FS {
-	if dir := os.Getenv("QZ_WEB_DIR"); dir != "" {
-		return os.DirFS(dir)
+	// QZ_THEME=builtin is the emergency switch back to the embedded UI. It must
+	// win over QZ_WEB_DIR, which would otherwise keep serving the broken files.
+	if !config.BuiltinThemeForced() {
+		if dir := os.Getenv("QZ_WEB_DIR"); dir != "" {
+			return os.DirFS(dir)
+		}
 	}
 	sub, err := fs.Sub(distFS, "dist")
 	if err != nil {

@@ -3,7 +3,10 @@
     <n-message-provider>
       <n-dialog-provider>
         <div v-if="trialTheme" class="qz-trial-bar">
-          <span>正在试用主题 <b>{{ trialTheme.name || trialTheme.id }}@{{ trialTheme.version }}</b>（连接真实业务数据，仅当前浏览器生效）</span>
+          <span>
+            正在试用主题 <b>{{ trialTheme.name || trialTheme.id }}@{{ trialTheme.version }}</b>（连接真实业务数据，仅当前浏览器生效）。
+            <template v-if="!trialTheme.verified">该主题未经官方目录签名校验，是以管理员完整权限运行的第三方代码，请确认来源可信。</template>
+          </span>
           <div class="qz-trial-actions">
             <button type="button" class="qz-trial-primary" :disabled="trialBusy" @click="activateTrial">设为全站默认</button>
             <button type="button" :disabled="trialBusy" @click="exitTrial">退出试用</button>
@@ -39,9 +42,19 @@ async function exitTrial() {
 
 async function activateTrial() {
   if (!trialTheme) return
+  // Unverified themes need a second, explicit confirmation. The server rejects
+  // the activate call unless confirm is true; this dialog is that confirmation.
+  if (!trialTheme.verified) {
+    const accepted = window.confirm('该主题未经官方目录签名校验。主题包会以管理员完整权限运行，只应启用来源可信的主题。确定设为全站默认？')
+    if (!accepted) return
+  }
   trialBusy.value = true
   try {
-    await apiPost('/api/admin/themes/activate', { id: trialTheme.id, version: trialTheme.version })
+    await apiPost('/api/admin/themes/activate', {
+      id: trialTheme.id,
+      version: trialTheme.version,
+      confirm: !trialTheme.verified,
+    })
     window.location.reload()
   } catch {
     trialBusy.value = false

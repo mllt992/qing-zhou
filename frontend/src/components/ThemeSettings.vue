@@ -1,13 +1,22 @@
 <template>
   <div class="theme-settings">
+    <n-alert v-if="state.theme_forced_builtin" type="warning" :show-icon="true" style="margin-bottom: 14px">
+      环境变量 <code>QZ_THEME=builtin</code> 正在强制使用内置 Vue，已安装主题和浏览器试用都不会对外展示。确认恢复正常后可去掉该变量并重启。
+    </n-alert>
+
     <n-alert v-if="state.web_dir_override" type="warning" :show-icon="true" style="margin-bottom: 14px">
       检测到环境变量 <code>QZ_WEB_DIR</code> 正在生效：当前前端由外部目录直接接管，主题切换与试用暂不生效。如需启用主题包系统，请移除 <code>QZ_WEB_DIR</code> 后重启轻舟。
     </n-alert>
 
-    <n-alert type="info" :show-icon="true" style="margin-bottom: 14px">
-      主题包为完整静态前端资源，安装后可先在当前浏览器「试用」（连接真实数据，其他访客不受影响），确认业务正常后再设为全站默认。如新主题异常白屏，可随时访问独立恢复页
+    <n-alert type="warning" :show-icon="true" style="margin-bottom: 14px">
+      {{ state.trust_warning }}
+      如新主题白屏，可访问独立恢复页
       <a :href="state.recovery_url || '/_qz/recovery'" target="_blank" rel="noopener"><code>{{ state.recovery_url || '/_qz/recovery' }}</code></a>
-      验证管理员身份并恢复内置 Vue。
+      。没有本地密码的 OIDC 管理员请在服务器设置 <code>QZ_THEME=builtin</code> 后重启，或执行 <code>qingzhou theme reset</code>。
+    </n-alert>
+
+    <n-alert v-if="unverifiedCatalog" type="warning" :show-icon="true" style="margin-bottom: 14px">
+      当前主题目录未通过官方签名校验（{{ catalogTrustLabel }}）。从该目录安装的主题视为未验证来源，试用和设为全站默认前需要再次确认。
     </n-alert>
 
     <n-card size="small" title="当前主题状态" style="margin-bottom: 14px">
@@ -69,8 +78,8 @@
                   <span class="theme-ver">{{ item.id }}@{{ item.version }}</span>
                   <n-tag v-if="isRef(state.active, item)" size="small" type="success" style="margin-left: 6px">全站默认</n-tag>
                   <n-tag v-if="isTrial(item)" size="small" type="warning" style="margin-left: 6px">试用中</n-tag>
-                  <n-tag v-if="item.verified" size="small" type="info" style="margin-left: 6px">官方摘要已校验</n-tag>
-                  <n-tag v-else size="small" style="margin-left: 6px">离线导入</n-tag>
+                  <n-tag v-if="item.verified" size="small" type="info" style="margin-left: 6px">官方签名已校验</n-tag>
+                  <n-tag v-else size="small" type="warning" style="margin-left: 6px">未验证来源</n-tag>
                 </div>
                 <div class="theme-meta">作者：{{ item.author }} · 契约 v{{ item.apiContract }} · {{ formatSize(item.total_bytes) }}</div>
               </div>
@@ -175,11 +184,16 @@ const busyKey = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
 let pollTimer: number | null = null
 
+const trustWarning = '主题包是第三方前端代码，会在管理员的浏览器里以完整管理权限运行：它可以读取登录状态并调用全部管理接口。请只从你信任的来源安装。离线上传，以及来自未签名或自定义目录的主题，在「试用」和「设为全站默认」之前必须再次确认。'
+
 const state = reactive<{
   active: ThemeRef
   previous: ThemeRef
   active_missing: boolean
   web_dir_override: boolean
+  theme_forced_builtin: boolean
+  trust_warning: string
+  catalog_trust: string
   trial: { id: string; version: string; exp: number } | null
   installed: any[]
   catalog: { themes?: any[] }
@@ -190,6 +204,9 @@ const state = reactive<{
   previous: { id: '', version: '' },
   active_missing: false,
   web_dir_override: false,
+  theme_forced_builtin: false,
+  trust_warning: trustWarning,
+  catalog_trust: 'builtin',
   trial: null,
   installed: [],
   catalog: { themes: [] },
@@ -202,6 +219,15 @@ const job = reactive<{ status: string; theme_id?: string; version?: string; mess
 })
 
 const catalogThemes = computed(() => state.catalog?.themes || [])
+const unverifiedCatalog = computed(() => ['unsigned', 'invalid', 'custom'].includes(state.catalog_trust))
+const catalogTrustLabel = computed(() => {
+  switch (state.catalog_trust) {
+    case 'unsigned': return '官方目录未签名'
+    case 'invalid': return '官方目录签名无效'
+    case 'custom': return '自定义目录，不视为已验证'
+    default: return state.catalog_trust
+  }
+})
 const canRollback = computed(() => !refsEqual(state.active, state.previous))
 const trialRemainText = computed(() => {
   if (!state.trial?.exp) return ''
@@ -250,6 +276,9 @@ async function load(withCatalog = false) {
       state.previous = data.previous || { id: '', version: '' }
       state.active_missing = Boolean(data.active_missing)
       state.web_dir_override = Boolean(data.web_dir_override)
+      state.theme_forced_builtin = Boolean(data.theme_forced_builtin)
+      state.trust_warning = data.trust_warning || trustWarning
+      state.catalog_trust = data.catalog_trust || 'builtin'
       state.trial = data.trial || null
       state.installed = Array.isArray(data.installed) ? data.installed : []
       state.catalog = data.catalog || { themes: [] }
@@ -324,10 +353,40 @@ async function installAndTry(id: string, version: string) {
   }
 }
 
+function installedTheme(id: string, version: string) {
+  return state.installed.find((item) => item.id === id && item.version === version)
+}
+
+function confirmUnverified(action: string) {
+  return new Promise<boolean>((resolve) => {
+    let settled = false
+    const finish = (ok: boolean) => {
+      if (settled) return
+      settled = true
+      resolve(ok)
+    }
+    dialog.warning({
+      title: '再次确认未验证主题',
+      content: `该主题未通过官方目录签名校验。主题包是第三方代码，会在浏览器中以管理员完整权限运行。请只对你信任的来源执行「${action}」。确定继续？`,
+      positiveText: '我信任来源，继续',
+      negativeText: '取消',
+      onPositiveClick: () => finish(true),
+      onNegativeClick: () => finish(false),
+      onClose: () => finish(false),
+    })
+  })
+}
+
 async function startTrial(id: string, version: string) {
+  const installed = installedTheme(id, version)
+  const unverified = !installed?.verified
+  if (unverified) {
+    const accepted = await confirmUnverified('试用')
+    if (!accepted) return
+  }
   busyKey.value = `trial:${id}@${version}`
   try {
-    await apiPost('/api/admin/themes/trial', { id, version })
+    await apiPost('/api/admin/themes/trial', { id, version, confirm: unverified })
     msg.success('已开启当前浏览器试用（连接真实数据），正在刷新…')
     window.setTimeout(() => window.location.reload(), 400)
   } catch (e: any) {
@@ -351,15 +410,21 @@ async function stopTrial() {
 }
 
 function activateTheme(id: string, version: string) {
+  const installed = installedTheme(id, version)
+  const unverified = !installed?.verified
   dialog.warning({
     title: '设为全站默认主题',
     content: `确认将全站默认前端切换为 ${id}@${version} 吗？新打开或刷新的访客将立即使用该主题，旧标签页不受影响。`,
     positiveText: '确认启用',
     negativeText: '取消',
     onPositiveClick: async () => {
+      if (unverified) {
+        const accepted = await confirmUnverified('设为全站默认')
+        if (!accepted) return
+      }
       busyKey.value = `activate:${id}@${version}`
       try {
-        await apiPost('/api/admin/themes/activate', { id, version })
+        await apiPost('/api/admin/themes/activate', { id, version, confirm: unverified })
         msg.success('已设为全站默认主题，正在刷新…')
         window.setTimeout(() => window.location.reload(), 400)
       } catch (e: any) {

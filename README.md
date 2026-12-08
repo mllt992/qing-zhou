@@ -321,7 +321,10 @@ systemctl daemon-reload && systemctl enable --now qingzhou
 | `QZ_PUBLIC_BASE` | 设置页/请求推断 | 面板对外地址（订阅链接、探针安装、邮件链接、sing-box 安装命令），如 `https://node.example.com`。也可在「系统设置 → 面板访问地址」填；本变量优先，且设了之后设置页对应字段变只读 |
 | `QZ_TRUSTED_PROXIES` | 空（仅信回环） | 受信任反代的 IP / CIDR，逗号分隔。**反代不在本机时必须设**，否则转发头被忽略，限流与链接生成会拿到反代的 IP |
 | `QZ_PROBE_DIR` | `cmd/probe/dist` | 探针二进制目录，面板据此提供下载与「一键安装」。二进制部署须设为绝对目录（放入 `probe-linux-amd64/arm64`），否则探针安装 404。`install.sh`、面板「在线更新」、以及新版本启动时都会把该目录对齐到当前 release，避免只升面板、一键安装仍下发旧探针 |
-| `QZ_WEB_DIR` | 空 | 设为 `frontend/dist` 从磁盘读前端；生产留空用内嵌资源 |
+| `QZ_WEB_DIR` | 空 | 设为 `frontend/dist` 从磁盘读前端；生产留空用内嵌资源。`QZ_THEME=builtin` 时本变量被忽略 |
+| `QZ_THEMES_DIR` | 数据库同级 `themes/` | 已安装前端主题包目录 |
+| `QZ_THEME_CATALOG_URL` | 官方 `themes/catalog.json` | 改用其他 HTTPS 主题目录。自定义目录**不会**被当成已签名的官方目录，安装后试用和设为全站默认都要再次确认 |
+| `QZ_THEME` | 空 | 设为 `builtin` 时强制使用内嵌 Vue，忽略已安装主题、浏览器试用和 `QZ_WEB_DIR`。主题白屏且管理员没有本地密码时用它恢复 |
 | `QZ_ADMIN_USER` | `mllt992` | 初始管理员用户名（仅首次 seed 生效）。**一键脚本安装时会问，默认写入 `admin`** |
 | `QZ_ADMIN_PASS` | 随机生成 | 初始管理员密码；留空则随机生成并打印到日志 |
 | `QZ_SECRET_KEY` | 数据目录 `secret.key`（没有则自动生成） | **加密库内敏感配置的主密钥**。留空时读数据库同目录的 `secret.key`，没有就生成 32 字节并写入（0600）。显式设置的环境变量优先于该文件。**一旦使用勿再更换**，否则已加密内容无法解密；启动时会对照库内密钥指纹，不匹配则拒绝启动 |
@@ -340,6 +343,31 @@ systemctl daemon-reload && systemctl enable --now qingzhou
 | `QZ_SMTP_HOST` / `PORT` / `USER` / `PASS` / `FROM` / `FROM_NAME` / `SECURITY` | — | SMTP 配置（也可在面板「设置」页填，密码加密存储） |
 
 > 完整示例见 [`deploy/qingzhou.env.example`](deploy/qingzhou.env.example)。
+
+### 外观主题
+
+「系统设置 → 外观主题」可以安装另一套前端。**主题包是第三方前端代码，会在管理员的浏览器里以完整管理权限运行：它可以读取登录状态并调用全部管理接口。请只从你信任的来源安装。** 离线上传，以及来自未签名或自定义目录（`QZ_THEME_CATALOG_URL`）的主题，在「试用」和「设为全站默认」之前必须再次确认；服务端会拒绝没有 `confirm: true` 的请求。
+
+官方目录是 `themes/catalog.json`，旁边的 `themes/catalog.json.sig` 是脱离签名。只有同时满足「请求的是内置官方地址」和「签名通过编进二进制的 ed25519 公钥」时，目录条目才算已验证。源码直接 `go build` 时没有公钥，目录一律不算已验证，面板行为与「未装主题」时相同。签名用与发版相同的工具（私钥不要入库、不要进日志）：
+
+```bash
+QZ_SIGNING_KEY=<私钥> go run ./tools/sign themes/catalog.json
+# 或
+QZ_SIGNING_KEY=<私钥> bash scripts/sign-catalog.sh
+```
+
+发版工作流在配置了 `RELEASE_PUBLIC_KEY` 时会把同一把公钥编进 `qingzhou/internal/themes.CatalogPublicKey`。改 `themes/catalog.json` 时要在同一次提交里重新生成 `themes/catalog.json.sig`；文件不存在时 CI 不要求签名，文件存在但和 JSON 对不上时 CI 失败。
+
+拉取官方目录和主题包会遵守 `HTTPS_PROXY`、`HTTP_PROXY` 和 `NO_PROXY`。直连时仍拒绝内网地址；配置了代理时，连接的是你自己的代理（可以在本机或局域网），以便在需要代理的网络访问 GitHub。
+
+主题把当前标签页换成自己的页面。若页面白屏：
+
+- 有本地密码：打开 `/_qz/recovery`，验证管理员后退出试用、回滚或恢复内置 Vue。
+- 只有 OIDC、没有本地密码（库里的密码占位是 `!oauth2`）：这个页面验证不了。在服务器上设 `QZ_THEME=builtin` 后重启，或执行 `qingzhou theme reset`（不需要管理员密码）把全站主题清回内置 Vue。
+
+浏览器试用写在 HttpOnly Cookie `qz_theme_trial` 里，并绑定当时的管理员登录会话。退出登录、会话被吊销、账号被封禁或降级后，试用立即失效。
+
+开发约定（试用条、CSP、`window.__QZ_THEME__`）见 [主题开发指南](docs/theme-development.md)。
 
 ---
 

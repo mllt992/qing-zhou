@@ -72,9 +72,22 @@ func deleteRebindTokensForSession(tx *sql.Tx, userID int64, jti string) error {
 
 // SessionValid reports whether a session for jti still exists (not revoked).
 func (s *Store) SessionValid(jti string) bool {
-	var n int
-	_ = s.db.QueryRow(`SELECT 1 FROM sessions WHERE jti=?`, jti).Scan(&n)
-	return n == 1
+	_, ok := s.SessionOwner(jti)
+	return ok
+}
+
+// SessionOwner returns the user id bound to jti. ok is false when the session
+// was revoked, expired from the table, or never existed.
+func (s *Store) SessionOwner(jti string) (int64, bool) {
+	if s == nil || jti == "" {
+		return 0, false
+	}
+	var uid int64
+	err := s.db.QueryRow(`SELECT user_id FROM sessions WHERE jti=?`, jti).Scan(&uid)
+	if err != nil {
+		return 0, false
+	}
+	return uid, true
 }
 
 // TouchSession bumps last_seen at most once per minute.

@@ -19,10 +19,11 @@ const (
 
 // TrialSelection is the verified payload inside a signed admin trial cookie.
 type TrialSelection struct {
-	ID      string `json:"id"`
-	Version string `json:"version"`
-	UserID  int64  `json:"uid"`
-	Exp     int64  `json:"exp"`
+	ID        string `json:"id"`
+	Version   string `json:"version"`
+	UserID    int64  `json:"uid"`
+	SessionID string `json:"sid,omitempty"`
+	Exp       int64  `json:"exp"`
 }
 
 // Ref returns the ThemeRef selected by this trial cookie.
@@ -95,15 +96,19 @@ func ParseTrialCookie(secret []byte, r *http.Request) *TrialSelection {
 }
 
 // SetTrialCookie signs and attaches TrialCookieName to w.
-func SetTrialCookie(w http.ResponseWriter, secret []byte, ref ThemeRef, userID int64, ttl time.Duration, secure bool) (*TrialSelection, error) {
+// sessionID is the admin login session (JWT jti) that started the trial. The
+// HTTP handler refuses the cookie once that session is gone or the user is no
+// longer an active admin.
+func SetTrialCookie(w http.ResponseWriter, secret []byte, ref ThemeRef, userID int64, sessionID string, ttl time.Duration, secure bool) (*TrialSelection, error) {
 	if ttl <= 0 {
 		ttl = DefaultTrialTTL
 	}
 	sel := TrialSelection{
-		ID:      ref.ID,
-		Version: ref.Version,
-		UserID:  userID,
-		Exp:     time.Now().Add(ttl).Unix(),
+		ID:        ref.ID,
+		Version:   ref.Version,
+		UserID:    userID,
+		SessionID: strings.TrimSpace(sessionID),
+		Exp:       time.Now().Add(ttl).Unix(),
 	}
 	val, err := SignTrial(secret, sel)
 	if err != nil {
@@ -119,6 +124,13 @@ func SetTrialCookie(w http.ResponseWriter, secret []byte, ref ThemeRef, userID i
 		SameSite: http.SameSiteLaxMode,
 	})
 	return &sel, nil
+}
+
+// Public returns a copy safe to put in an admin JSON response. The session id
+// stays inside the cookie and is not echoed back to the page.
+func (t TrialSelection) Public() TrialSelection {
+	t.SessionID = ""
+	return t
 }
 
 // ClearTrialCookie immediately expires TrialCookieName in the caller's browser.

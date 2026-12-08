@@ -130,7 +130,24 @@ export default defineConfig({
 - `POST /api/admin/themes/rollback` — 回滚到上一个主题或内置默认 Vue 主题
 - `DELETE /api/admin/themes/{id}/{version}` — 删除未启用且非回滚目标的已安装版本
 
-当 `window.__QZ_THEME__?.trial === true` 时，建议在页面顶部展示醒目的试用条，提供「退出试用」「设为全站默认」与「应急恢复 (`/_qz/recovery`)」按钮。
+### 信任与二次确认
+
+主题包是第三方代码，运行在管理员浏览器中，并与面板同源。它能读取 `localStorage['qz_token']`、携带登录 Cookie 调用全部 `/api/admin/*`。只发布和安装你信任的包。
+
+- 离线上传，以及未通过官方目录签名校验的目录（含 `QZ_THEME_CATALOG_URL`），在试用和设为全站默认时，请求体必须带 `"confirm": true`。没有该字段时服务端直接拒绝。
+- 已验证（官方地址 + `catalog.json.sig` 校验通过）的主题不需要这个字段。
+
+### 试用条与应急入口（外部主题必须实现）
+
+当 `window.__QZ_THEME__?.trial === true` 时，主题必须在页面顶部展示醒目的试用条，并提供：
+
+1. **退出试用**：`DELETE /api/admin/themes/trial`（Cookie `qz_theme_trial` 会被清掉），然后整页刷新。
+2. **设为全站默认**：`POST /api/admin/themes/activate`，body 为 `{ "id", "version", "confirm": true }`。`confirm` 在 `window.__QZ_THEME__.verified === false` 时必填；已签名主题可以不带。
+3. **应急恢复**：链接到 `window.__QZ_THEME__.recoveryUrl`（固定为 `/_qz/recovery`）。
+
+内置 Vue 在「试用的主题文件缺失」或 `QZ_THEME=builtin` 且浏览器仍带着试用 Cookie 时，会把同一份 `window.__QZ_THEME__` 注入自己的 HTML，因此自带同样的试用条。外部主题替换了整页，必须自己实现上述三条，否则管理员只能靠 `/_qz/recovery` 或服务器上的 `QZ_THEME=builtin` / `qingzhou theme reset` 退出。
+
+试用 Cookie 绑定开启试用时的管理员会话。退出登录后 Cookie 会被清除，旧 Cookie 即使被重放也不会再生效。
 
 ### 全量 31 个路由清单
 
@@ -168,7 +185,39 @@ node scripts/verify-theme.mjs ./dist/my-theme-1.0.0.zip --strict
 
 ---
 
-## 5. 应急恢复 (`/_qz/recovery`)
+## 5. 内容安全策略
+
+外部主题的入口 HTML 和 `/_qz/themes/...` 资源响应带有：
+
+```text
+Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+X-Content-Type-Options: nosniff
+X-Frame-Options: DENY
+```
+
+`connect-src 'self'` 允许主题调用同源 `/api`。不要依赖外部 CDN、远程字体或第三方统计脚本，这些请求会被浏览器拦住。`frame-ancestors 'none'` 禁止别的网站把主题嵌进 iframe。
+
+这不能阻止主题读取 `localStorage['qz_token']` 后用顶层导航把令牌带到别的网站。登录令牌目前同时放在 HttpOnly Cookie 和 `localStorage` 里，后者是给现有前端和 `apiContract: 1` 用的。把令牌完全移出 JavaScript 是后续独立改动，不在本约定内。
+
+## 6. 目录签名
+
+官方目录的可信来源不是「SHA-256 写在 JSON 里」（那份 JSON 与下载地址来自同一处，攻击者可以一起改），而是编进发行二进制的 ed25519 公钥，外加仓库里的脱离签名 `themes/catalog.json.sig`。
+
+```bash
+# 在维护者自己的机器上，私钥来自与发版相同的 QZ_SIGNING_KEY，不要提交私钥
+QZ_SIGNING_KEY=<base64 私钥> bash scripts/sign-catalog.sh
+git add themes/catalog.json themes/catalog.json.sig
+```
+
+签名覆盖 `themes/catalog.json` 的原始字节。**改了 `themes/catalog.json` 就必须在同一次提交里重新签名**（`git add themes/catalog.json themes/catalog.json.sig`）。CI 在 `.sig` 存在时会用发行公钥核对它是否仍覆盖当前 JSON（环境变量 `RELEASE_PUBLIC_KEY` 或 `QZ_CATALOG_PUBLIC_KEY`，否则用编译进二进制的公钥）。仓库里还没有 `.sig` 时这项检查直接通过。未签名、签名错误，或通过 `QZ_THEME_CATALOG_URL` 指向别处的目录，都可以显示和下载，但安装结果一律是「未验证来源」，试用和启用需要 `confirm: true`。官方地址上的签名如果存在但校验失败，面板会丢弃该目录并回退内置目录。
+
+官方地址的比较忽略大小写（仅协议和主机）、路径末尾的 `/`、默认端口 `:443`，以及查询字符串和片段。路径本身区分大小写。这样 `HTTPS://Raw.GitHubusercontent.com/.../catalog.json/?cache=1` 仍是官方目录，换成别的主机则不是。
+
+拉取目录和主题包时会使用环境变量 `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY`。直连仍然拒绝回环、私网、链路本地和 CGNAT 地址；若目标应走代理，则连接你配置的代理地址（包括本机或局域网代理），方便在需要代理才能访问 GitHub 的网络里安装主题。
+
+源码构建没有编译公钥时，任何目录都不会被当成已验证。已经在用内置 Vue、没有安装主题的实例不受影响。
+
+## 7. 应急恢复 (`/_qz/recovery`)
 
 即使某个第三方主题出现白屏、JS 崩溃或缺少主题管理入口，管理员始终可以直接在浏览器访问：
 
@@ -177,3 +226,16 @@ https://你的面板域名/_qz/recovery
 ```
 
 该页面由 Go 服务端直接渲染，零外部资源依赖；输入管理员账号密码即可一键「退出试用」「回滚上一版本」或「恢复默认内置 Vue 主题」。
+
+只使用 OIDC、数据库里密码为 `!oauth2` 的管理员没有本地密码，这个页面无法验证身份。此时在服务器上：
+
+```bash
+# 立刻强制内置 Vue（同时忽略 QZ_WEB_DIR），重启后生效
+# 在 qingzhou.env 中加入：
+QZ_THEME=builtin
+
+# 或者清除已保存的全站主题（不需要管理员密码）
+qingzhou theme reset
+```
+
+确认面板恢复后可以去掉 `QZ_THEME`，再重启。
