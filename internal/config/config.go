@@ -18,6 +18,12 @@ type Config struct {
 	// Docker, <install dir>/ssh-keys for the one-click script — rather than
 	// needing its own mount before the feature works at all.
 	SSHKeyDir string
+	// ThemesDir holds downloaded/uploaded frontend theme bundles in the same
+	// persistent volume beside the SQLite database (/data/themes under Docker).
+	ThemesDir string
+	// ThemeCatalogURL optionally overrides the official theme catalog JSON URL
+	// (host-controlled only via QZ_THEME_CATALOG_URL).
+	ThemeCatalogURL string
 }
 
 // LegacyComposeKey is the public example that older Compose files shipped.
@@ -28,6 +34,7 @@ const LegacyComposeKey = "please-change-me-openssl-rand-hex-32"
 const SecretKeyFileName = "secret.key"
 
 func Load() *Config {
+	dbPath := env("QZ_DB", "qingzhou.db")
 	return &Config{
 		// Reachable by default. A loopback default reads as the safer choice, but
 		// this is a panel whose whole job is to be opened from somewhere else: it
@@ -36,21 +43,23 @@ func Load() *Config {
 		// QZ_LISTEN explicitly — the one-click installer writes it either way, and
 		// on upgrade it pins the old behaviour rather than letting this default
 		// widen the reach of an install that is already running.
-		ListenAddr:    env("QZ_LISTEN", "0.0.0.0:8081"),
-		DBPath:        env("QZ_DB", "qingzhou.db"),
-		AdminUsername: env("QZ_ADMIN_USER", "mllt992"),
+		ListenAddr:      env("QZ_LISTEN", "0.0.0.0:8081"),
+		DBPath:          dbPath,
+		AdminUsername:   env("QZ_ADMIN_USER", "mllt992"),
 		// Empty means: generate a random password on first-run seed and log it.
-		AdminPassword: os.Getenv("QZ_ADMIN_PASS"),
-		SSHKeyDir:     env("QZ_SSH_KEY_DIR", defaultSSHKeyDir(env("QZ_DB", "qingzhou.db"))),
+		AdminPassword:   os.Getenv("QZ_ADMIN_PASS"),
+		SSHKeyDir:       env("QZ_SSH_KEY_DIR", defaultSiblingDir(dbPath, "ssh-keys")),
+		ThemesDir:       env("QZ_THEMES_DIR", defaultSiblingDir(dbPath, "themes")),
+		ThemeCatalogURL: os.Getenv("QZ_THEME_CATALOG_URL"),
 	}
 }
 
-func defaultSSHKeyDir(dbPath string) string {
+func defaultSiblingDir(dbPath, name string) string {
 	dir := filepath.Dir(dbPath)
 	if dir == "" || dir == "." {
-		return "ssh-keys"
+		return name
 	}
-	return filepath.Join(dir, "ssh-keys")
+	return filepath.Join(dir, name)
 }
 
 func env(key, def string) string {

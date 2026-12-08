@@ -43,6 +43,7 @@
       </n-alert>
     <AdminOnboarding v-if="activeSectionId === 'settings-onboarding'" id="settings-onboarding" class="settings-section" />
     <OAuth2Settings v-show="activeSectionId === 'settings-oauth'" />
+    <ThemeSettings v-if="activeSectionId === 'settings-themes'" id="settings-themes" class="settings-section" />
     <n-spin :show="loading">
       <n-card v-show="activeSectionId === 'settings-basic'" id="settings-basic" class="settings-section" size="small">
         <n-form label-placement="top">
@@ -703,6 +704,7 @@
 <script setup lang="ts">
 import OAuth2Settings from '@/components/OAuth2Settings.vue'
 import AdminOnboarding from '@/components/AdminOnboarding.vue'
+import ThemeSettings from '@/components/ThemeSettings.vue'
 import { ref, reactive, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { NAlert, NCard, NCheckbox, NForm, NFormItem, NInput, NInputGroup, NInputNumber, NSelect, NSwitch, NButton, NSpace, NSpin, useDialog, useMessage } from 'naive-ui'
@@ -725,6 +727,7 @@ const settingsGroups: SettingsGroup[] = [
     { id: 'settings-basic', label: '基本设置', note: '注册与积分', description: '配置站点信息、注册规则和新用户默认权益。', keywords: '站点名称 描述 注册 邮箱验证 积分 流量 免费节点 凭据' },
     { id: 'settings-access', label: '访问地址', note: '面板与节点', description: '设置面板公开地址、节点连接地址和安装命令。', keywords: '域名 public base 节点 IP sing-box 安装 命令' },
     { id: 'settings-home', label: '首页设置', note: '入口展示', description: '选择访客首页显示监控大屏或自定义页面。', keywords: '首页 监控 自定义 URL 机器健康 控制台' },
+    { id: 'settings-themes', label: '外观主题', note: '主题包与试用', description: '下载、离线导入、浏览器试用或切换全站前端主题包（如 React / 社区主题）。此分区单独操作。', keywords: '主题 theme React Vue 皮肤 导入 ZIP 试用 回滚' },
     { id: 'settings-help', label: '帮助中心', note: '内置或外部', description: '选择用户使用站内帮助文档或跳转到外部文档站点。', keywords: '帮助 文档 内置 外部 URL 跳转' },
   ] },
   { label: '用户与计费', sections: [

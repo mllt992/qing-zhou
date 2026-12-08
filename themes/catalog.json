@@ -1,0 +1,29 @@
+{
+  "catalogVersion": 1,
+  "updatedAt": "2026-12-05T00:00:00Z",
+  "themes": [
+    {
+      "id": "official-react",
+      "name": "轻舟 React (HeroUI)",
+      "author": "轻舟项目 / PR #150",
+      "description": "基于 React 19 + HeroUI v3 + Tailwind CSS v4 + ECharts 的现代 Bento 风格全量主题，支持 Mouve / Glass 双质感、日夜模式与自定义主色。",
+      "homepage": "https://github.com/mllt992/qing-zhou/pull/150",
+      "pages": [
+        "public",
+        "user",
+        "admin"
+      ],
+      "releases": [
+        {
+          "version": "1.0.0",
+          "apiContract": 1,
+          "manifestVersion": 1,
+          "minQingzhou": "v0.3.2",
+          "notes": "首个官方 React 主题包：完整覆盖 31 个公开、用户与管理页面；修复非弹窗页输入框 100% 宽度，支持离线导入 ZIP 与版本隔离。",
+          "downloadUrl": "",
+          "sha256": ""
+        }
+      ]
+    }
+  ]
+}
