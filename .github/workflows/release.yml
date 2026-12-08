@@ -102,6 +102,7 @@ jobs:
           LDFLAGS="-s -w -X qingzhou/internal/version.Version=${TAG}"
           if [ -n "$PUBKEY" ]; then
             LDFLAGS="$LDFLAGS -X qingzhou/internal/updater.ReleasePublicKey=${PUBKEY}"
+            LDFLAGS="$LDFLAGS -X qingzhou/internal/themes.CatalogPublicKey=${PUBKEY}"
           fi
           for arch in amd64 arm64; do
             echo "== panel linux/$arch =="

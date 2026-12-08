@@ -89,10 +89,10 @@ func TestInstallValidationAndSecurity(t *testing.T) {
 
 	// 1. Valid ZIP install + idempotent reinstall + conflict rejection.
 	zip1, sha1 := buildTestZIP(t, map[string]string{
-		"theme.json":          validManifestJSON("official-react", "1.0.0", 1),
-		"index.html":          `<!doctype html><html><head><title>React</title><script type="module" src="/assets/app-123.js"></script></head><body>ok</body></html>`,
-		"assets/app-123.js":   `console.log("react-1.0.0");`,
-		"preview.webp":        "fake-webp",
+		"theme.json":        validManifestJSON("official-react", "1.0.0", 1),
+		"index.html":        `<!doctype html><html><head><title>React</title><script type="module" src="/assets/app-123.js"></script></head><body>ok</body></html>`,
+		"assets/app-123.js": `console.log("react-1.0.0");`,
+		"preview.webp":      "fake-webp",
 	}, nil)
 
 	it, err := mgr.InstallFromZIP(zip1, InstallOptions{ExpectedSHA256: sha1, Source: "catalog", Verified: true})
@@ -125,9 +125,9 @@ func TestInstallValidationAndSecurity(t *testing.T) {
 
 	// ZipSlip path traversal rejected.
 	zipSlip, _ := buildTestZIP(t, map[string]string{
-		"theme.json":   validManifestJSON("bad-slip", "1.0.0", 1),
-		"index.html":   `<html></html>`,
-		"../evil.txt":  `pwned`,
+		"theme.json":  validManifestJSON("bad-slip", "1.0.0", 1),
+		"index.html":  `<html></html>`,
+		"../evil.txt": `pwned`,
 	}, nil)
 	if _, err := mgr.InstallFromZIP(zipSlip, InstallOptions{}); err == nil {
 		t.Fatalf("expected ZipSlip error")
@@ -220,7 +220,7 @@ func TestCatalogMismatchPreservesInstallation(t *testing.T) {
 	}))
 	defer srv.Close()
 	for _, ref := range []ThemeRef{{ID: "other", Version: "1.0"}, {ID: "installed", Version: "2.0"}} {
-		mgr.runRemoteInstall(ref.ID, ref.Version, CatalogRelease{DownloadURL: srv.URL, SHA256: digest}, srv.Client())
+		mgr.runRemoteInstall(ref.ID, ref.Version, CatalogRelease{DownloadURL: srv.URL, SHA256: digest}, srv.Client(), false)
 		if job := mgr.InstallStatus(); job.Status != "error" || !strings.Contains(job.Message, "不一致") {
 			t.Fatalf("expected identity mismatch for %+v, got %+v", ref, job)
 		}
@@ -251,7 +251,7 @@ func TestHandlerTrialIsolationVersionedAssetsAndFallback(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("BUILTIN_VUE"))
 	})
-	h := NewHTTPHandler(builtin, mgr, stStore, secret)
+	h := NewHTTPHandler(builtin, mgr, stStore, secret, nil)
 
 	// 1. Default site visitor receives built-in Vue.
 	rec := httptest.NewRecorder()
@@ -262,7 +262,7 @@ func TestHandlerTrialIsolationVersionedAssetsAndFallback(t *testing.T) {
 
 	// 2. Admin browser with signed trial cookie receives React HTML with <base> and Vary: Cookie.
 	cookieRec := httptest.NewRecorder()
-	if _, err := SetTrialCookie(cookieRec, secret, ThemeRef{ID: "official-react", Version: "1.0.0"}, 1, time.Hour, false); err != nil {
+	if _, err := SetTrialCookie(cookieRec, secret, ThemeRef{ID: "official-react", Version: "1.0.0"}, 1, "sess-test", time.Hour, false); err != nil {
 		t.Fatal(err)
 	}
 	trialCookie := cookieRec.Result().Cookies()[0]

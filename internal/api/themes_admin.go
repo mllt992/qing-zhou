@@ -12,6 +12,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"qingzhou/internal/config"
+	"qingzhou/internal/safehttp"
 	"qingzhou/internal/themes"
 )
 
@@ -27,15 +29,39 @@ func (a *API) themeCatalogHTTPClient() *http.Client {
 	if a.themeHTTPClient != nil {
 		return a.themeHTTPClient
 	}
-	return &http.Client{Timeout: 15 * time.Second}
+	return safehttp.NewClient(15 * time.Second)
 }
 
 func (a *API) themeDownloadHTTPClient() *http.Client {
 	if a.themeHTTPClient != nil {
 		return a.themeHTTPClient
 	}
-	return &http.Client{Timeout: 3 * time.Minute}
+	return safehttp.NewClient(3 * time.Minute)
 }
+
+// themeTrialAllowed reports whether a signed trial cookie still belongs to a
+// live admin session. Logout, revocation, demotion, and a banned account all
+// drop the trial even if the cookie has not expired.
+func (a *API) themeTrialAllowed(sel *themes.TrialSelection) bool {
+	if a == nil || a.st == nil || sel == nil || sel.UserID <= 0 || strings.TrimSpace(sel.SessionID) == "" {
+		return false
+	}
+	owner, ok := a.st.SessionOwner(sel.SessionID)
+	if !ok || owner != sel.UserID {
+		return false
+	}
+	u, err := a.st.UserByID(sel.UserID)
+	if err != nil || u == nil || u.Role != "admin" || u.Status != "active" {
+		return false
+	}
+	return true
+}
+
+func themeNeedsConfirm(it *themes.InstalledTheme) bool {
+	return it != nil && !it.Verified
+}
+
+const unverifiedThemeConfirmMsg = "该主题未通过官方目录签名校验（离线上传，或来自未签名/自定义目录）。主题包是在浏览器中以管理员完整权限运行的第三方代码，请只确认你信任的来源。确认后请在请求中设置 confirm=true 再次提交。"
 
 func (a *API) handleAdminThemesList(w http.ResponseWriter, r *http.Request) {
 	if !a.ensureThemesEnabled(w) {
@@ -48,9 +74,9 @@ func (a *API) handleAdminThemesList(w http.ResponseWriter, r *http.Request) {
 	}
 	st := a.themeState.Load()
 	var trial any
-	if sel := themes.ParseTrialCookie(a.secret, r); sel != nil {
+	if sel := themes.ParseTrialCookie(a.secret, r); sel != nil && a.themeTrialAllowed(sel) {
 		if _, err := a.themes.Get(sel.ID, sel.Version); err == nil {
-			trial = sel
+			trial = sel.Public()
 		}
 	}
 
@@ -79,18 +105,22 @@ func (a *API) handleAdminThemesList(w http.ResponseWriter, r *http.Request) {
 			"name":        "内置默认（Vue 3）",
 			"description": "随轻舟二进制内嵌的经典默认界面，无需外部文件，始终可用作安全回退。",
 		},
-		"active":           st.Active,
-		"previous":         st.Previous,
-		"active_missing":   activeMissing,
-		"web_dir_override": strings.TrimSpace(os.Getenv("QZ_WEB_DIR")) != "",
-		"trial":            trial,
-		"installed":        installed,
-		"catalog":          cat,
-		"catalog_error":    catErr,
-		"install_job":      a.themes.InstallStatus(),
-		"themes_dir":       a.themes.Dir(),
-		"recovery_url":     themes.RecoveryPath,
-		"api_contract":     themes.SupportedAPIContract,
+		"active":               st.Active,
+		"previous":             st.Previous,
+		"active_missing":       activeMissing,
+		"web_dir_override":     strings.TrimSpace(os.Getenv("QZ_WEB_DIR")) != "" && !config.BuiltinThemeForced(),
+		"theme_forced_builtin": config.BuiltinThemeForced(),
+		"trust_warning":        themes.ThirdPartyTrustWarning,
+		"catalog_trust":        cat.Trust,
+		"catalog_signature":    cat.Signature,
+		"trial":                trial,
+		"installed":            installed,
+		"catalog":              cat,
+		"catalog_error":        catErr,
+		"install_job":          a.themes.InstallStatus(),
+		"themes_dir":           a.themes.Dir(),
+		"recovery_url":         themes.RecoveryPath,
+		"api_contract":         themes.SupportedAPIContract,
 	})
 }
 
@@ -106,8 +136,11 @@ func (a *API) handleAdminThemesCatalog(w http.ResponseWriter, r *http.Request) {
 		catErr = err.Error()
 	}
 	ok(w, J{
-		"catalog":       cat,
-		"catalog_error": catErr,
+		"catalog":           cat,
+		"catalog_error":     catErr,
+		"catalog_trust":     cat.Trust,
+		"catalog_signature": cat.Signature,
+		"trust_warning":     themes.ThirdPartyTrustWarning,
 	})
 }
 
@@ -170,7 +203,7 @@ func (a *API) handleAdminThemeUpload(w http.ResponseWriter, r *http.Request) {
 	// waiting on external GitHub requests or re-extract the ZIP twice.
 	catalogVerified := false
 	cat := a.themes.CachedCatalog()
-	if cat.MatchesDigest(installed.ID, installed.Version, installed.SHA256) {
+	if cat.AllowsVerifiedInstall() && cat.MatchesDigest(installed.ID, installed.Version, installed.SHA256) {
 		if updated, err := a.themes.MarkVerified(installed.ID, installed.Version, installed.SHA256); err == nil {
 			installed = updated
 			catalogVerified = true
@@ -217,11 +250,11 @@ func (a *API) handleAdminThemeInstall(w http.ResponseWriter, r *http.Request) {
 	cat, _ := a.themes.GetCatalog(ctx, a.themeCatalogHTTPClient(), false)
 	_, rel := cat.FindRelease(req.ID, req.Version)
 	if rel == nil {
-		fail(w, http.StatusNotFound, "官方目录中未找到指定主题版本")
+		fail(w, http.StatusNotFound, "主题目录中未找到指定主题版本")
 		return
 	}
 
-	if err := a.themes.StartRemoteInstall(req.ID, req.Version, *rel, a.themeDownloadHTTPClient()); err != nil {
+	if err := a.themes.StartRemoteInstall(req.ID, req.Version, *rel, a.themeDownloadHTTPClient(), cat.AllowsVerifiedInstall()); err != nil {
 		code := http.StatusBadRequest
 		if strings.Contains(err.Error(), "正在下载") {
 			code = http.StatusConflict
@@ -246,6 +279,7 @@ func (a *API) handleAdminThemeStartTrial(w http.ResponseWriter, r *http.Request)
 	var req struct {
 		ID      string `json:"id"`
 		Version string `json:"version"`
+		Confirm bool   `json:"confirm"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, "请求格式错误")
@@ -256,13 +290,23 @@ func (a *API) handleAdminThemeStartTrial(w http.ResponseWriter, r *http.Request)
 		fail(w, http.StatusNotFound, "指定主题版本未安装或文件不完整")
 		return
 	}
+	if themeNeedsConfirm(it) && !req.Confirm {
+		fail(w, http.StatusBadRequest, unverifiedThemeConfirmMsg)
+		return
+	}
 	uid, _ := r.Context().Value(ctxUserID).(int64)
-	sel, err := themes.SetTrialCookie(w, a.secret, themes.ThemeRef{ID: it.ID, Version: it.Version}, uid, themes.DefaultTrialTTL, a.isHTTPS(r))
+	jti, _ := r.Context().Value(ctxJti).(string)
+	if uid == 0 || strings.TrimSpace(jti) == "" {
+		fail(w, http.StatusForbidden, "试用主题需要管理员浏览器登录会话，不能使用 API Token 开启")
+		return
+	}
+	sel, err := themes.SetTrialCookie(w, a.secret, themes.ThemeRef{ID: it.ID, Version: it.Version}, uid, jti, themes.DefaultTrialTTL, a.isHTTPS(r))
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "签发试用 Cookie 失败")
 		return
 	}
-	ok(w, J{"trial": sel, "theme": it})
+	pub := sel.Public()
+	ok(w, J{"trial": &pub, "theme": it})
 }
 
 func (a *API) handleAdminThemeStopTrial(w http.ResponseWriter, r *http.Request) {
@@ -278,6 +322,7 @@ func (a *API) handleAdminThemeActivate(w http.ResponseWriter, r *http.Request) {
 		Builtin bool   `json:"builtin"`
 		ID      string `json:"id"`
 		Version string `json:"version"`
+		Confirm bool   `json:"confirm"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, "请求格式错误")
@@ -287,6 +332,15 @@ func (a *API) handleAdminThemeActivate(w http.ResponseWriter, r *http.Request) {
 	var target themes.ThemeRef
 	if !req.Builtin && strings.TrimSpace(req.ID) != "" && req.ID != themes.BuiltinID {
 		target = themes.ThemeRef{ID: strings.TrimSpace(req.ID), Version: strings.TrimSpace(req.Version)}
+		it, err := a.themes.Get(target.ID, target.Version)
+		if err != nil {
+			fail(w, http.StatusNotFound, "指定主题版本未安装或文件不完整，无法启用")
+			return
+		}
+		if themeNeedsConfirm(it) && !req.Confirm {
+			fail(w, http.StatusBadRequest, unverifiedThemeConfirmMsg)
+			return
+		}
 	}
 
 	next, err := a.themeState.Activate(target, a.themes)

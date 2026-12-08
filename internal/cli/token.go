@@ -28,6 +28,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "token":
 		return runToken(args[1:], stdout, stderr)
+	case "theme":
+		return runTheme(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
 		printUsage(stdout)
 		return 0
@@ -43,7 +45,9 @@ func printUsage(w io.Writer) {
   qingzhou                      直接启动面板服务（默认）
   qingzhou token create [flags] 在本机签发 API / MCP 令牌
   qingzhou token list [flags]   列出已有 API / MCP 令牌
-  qingzhou token revoke <id>    吊销指定 ID 的令牌`)
+  qingzhou token revoke <id>    吊销指定 ID 的令牌
+  qingzhou theme reset          清除全站主题，恢复内置 Vue（无需管理员密码）
+  qingzhou theme status         查看当前全站主题`)
 }
 
 func runToken(args []string, stdout, stderr io.Writer) int {

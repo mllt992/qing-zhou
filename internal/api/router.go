@@ -58,7 +58,7 @@ type API struct {
 
 	sbctl *sbctl.Controller // native sing-box orchestrator; nil if not enabled
 	// complianceRun overrides how 合规检测 lists sockets on a machine (tests).
-	complianceRun func(ctx context.Context, serverID int64, cmd string) (string, error)
+	complianceRun   func(ctx context.Context, serverID int64, cmd string) (string, error)
 	updater         *updater.Manager // GitHub-release self-updater
 	remoteBackup    *backup.Manager
 	themes          *themes.Manager
@@ -618,7 +618,7 @@ func (a *API) Router() http.Handler {
 	r.Handle("/mcp", a.mcpHTTPHandler())
 
 	// Embedded SPA + pluggable versioned theme bundles (must be last).
-	r.Handle("/*", themes.NewHTTPHandler(frontend.Handler(), a.themes, a.themeState, a.secret))
+	r.Handle("/*", themes.NewHTTPHandler(frontend.Handler(), a.themes, a.themeState, a.secret, a.themeTrialAllowed))
 
 	return r
 }

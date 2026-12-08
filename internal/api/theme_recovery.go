@@ -19,6 +19,10 @@ func (a *API) handleThemeRecoveryPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store, must-revalidate")
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 
 	trialLabel := "未开启"
 	if sel := themes.ParseTrialCookie(a.secret, r); sel != nil {
@@ -62,6 +66,10 @@ func (a *API) handleThemeRecoveryAction(w http.ResponseWriter, r *http.Request) 
 	if u == nil {
 		auth.DummyCompare(req.Password)
 		fail(w, http.StatusUnauthorized, "管理员用户名或密码错误")
+		return
+	}
+	if u.PasswordHash == "!oauth2" {
+		fail(w, http.StatusUnauthorized, "该管理员没有本地密码（仅 OIDC 登录），无法在此页验证。请在服务器设置环境变量 QZ_THEME=builtin 后重启，或执行 qingzhou theme reset 恢复内置前端。")
 		return
 	}
 	if !auth.CheckPassword(u.PasswordHash, req.Password) {
@@ -134,7 +142,7 @@ button:disabled{opacity:.55;cursor:not-allowed}
 a{color:#2563eb;text-decoration:none}</style></head>
 <body><div class="card">
 <h1>主题紧急恢复</h1>
-<p class="sub">此页面由轻舟后端独立内嵌，不依赖当前主题脚本。若主题异常或白屏，可验证管理员身份后直接回退。</p>
+<p class="sub">此页面由轻舟后端独立内嵌，不依赖当前主题脚本。若主题异常或白屏，可验证管理员身份后直接回退。仅使用 OIDC、没有本地密码的管理员无法在此输入密码，请在服务器上设置 <b>QZ_THEME=builtin</b> 后重启，或执行 <b>qingzhou theme reset</b> 清除全站主题。</p>
 <div class="meta">
 <div>当前浏览器试用状态：<b>%s</b></div>
 <div>提示：验证管理员身份后可执行退出试用、回滚或恢复内置默认前端。</div>

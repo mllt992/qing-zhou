@@ -11,6 +11,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"qingzhou/internal/safehttp"
 )
 
 const (
@@ -23,6 +25,11 @@ type Catalog struct {
 	CatalogVersion int            `json:"catalogVersion"`
 	UpdatedAt      string         `json:"updatedAt,omitempty"`
 	Themes         []CatalogTheme `json:"themes"`
+	// Trust is decided by this process after the body is fetched. It is not
+	// read from the JSON, so a catalog cannot claim to be signed.
+	Trust string `json:"-"`
+	// Signature is "valid", "invalid", "missing", "no-key", or "builtin".
+	Signature string `json:"-"`
 }
 
 // CatalogTheme describes one theme family in the official catalog.
@@ -65,6 +72,8 @@ type InstallJobStatus struct {
 func DefaultCatalog() Catalog {
 	return Catalog{
 		CatalogVersion: 1,
+		Trust:          TrustBuiltin,
+		Signature:      "builtin",
 		Themes: []CatalogTheme{
 			{
 				ID:          "official-react",
@@ -89,18 +98,18 @@ func DefaultCatalog() Catalog {
 	}
 }
 
-// FetchCatalog retrieves the official catalog JSON from QZ_THEME_CATALOG_URL or DefaultCatalogURL.
+// FetchCatalog retrieves the catalog JSON from QZ_THEME_CATALOG_URL or DefaultCatalogURL.
 // If remote fetching fails (e.g. offline environment), it returns DefaultCatalog() along with the error.
+// A catalog is trusted (AllowsVerifiedInstall) only when it is the official URL and
+// its raw bytes match a detached ed25519 signature for the compiled public key.
+// Custom, unsigned, and invalid catalogs are never treated as verified.
 func (m *Manager) FetchCatalog(ctx context.Context, client *http.Client) (Catalog, error) {
-	rawURL := m.catalogURL
-	if rawURL == "" {
-		rawURL = DefaultCatalogURL
-	}
+	rawURL := m.resolvedCatalogURL()
 	if err := validateCatalogURL(rawURL); err != nil {
 		return DefaultCatalog(), err
 	}
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = safehttp.NewClient(15 * time.Second)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -115,13 +124,27 @@ func (m *Manager) FetchCatalog(ctx context.Context, client *http.Client) (Catalo
 	if resp.StatusCode != http.StatusOK {
 		return DefaultCatalog(), fmt.Errorf("获取主题目录返回 HTTP %d（已回退内置目录）", resp.StatusCode)
 	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20+1))
+	if err != nil {
+		return DefaultCatalog(), fmt.Errorf("读取主题目录失败（已回退内置目录）: %w", err)
+	}
+	if len(body) > 2<<20 {
+		return DefaultCatalog(), errors.New("主题目录超过 2MB 上限（已回退内置目录）")
+	}
+	trust, signature, reject := m.classifyCatalogTrust(ctx, client, rawURL, body)
+	if reject != nil {
+		return DefaultCatalog(), fmt.Errorf("官方主题目录签名无效，已拒绝使用该目录: %w", reject)
+	}
 	var cat Catalog
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&cat); err != nil {
+	if err := json.Unmarshal(body, &cat); err != nil {
 		return DefaultCatalog(), fmt.Errorf("解析主题目录失败（已回退内置目录）: %w", err)
 	}
 	if cat.CatalogVersion != 1 || len(cat.Themes) == 0 {
 		return DefaultCatalog(), errors.New("主题目录格式无效或为空（已回退内置目录）")
 	}
+	// Trust is assigned after decode so a "trust":"signed" field in the JSON cannot stick.
+	cat.Trust = trust
+	cat.Signature = signature
 	m.catMu.Lock()
 	cp := cat
 	m.catCache = &cp
@@ -194,9 +217,11 @@ func (m *Manager) setJob(fn func(*InstallJobStatus)) {
 	m.job.UpdatedAt = time.Now().Unix()
 }
 
-// StartRemoteInstall downloads a release from the trusted catalog in the background,
-// verifies its SHA-256 digest, and installs it atomically.
-func (m *Manager) StartRemoteInstall(themeID, version string, rel CatalogRelease, client *http.Client) error {
+// StartRemoteInstall downloads a release from the catalog in the background,
+// checks its SHA-256 digest, and installs it atomically.
+// verified is true only when the catalog itself passed official signature checks;
+// a matching digest inside an unsigned or custom catalog does not count.
+func (m *Manager) StartRemoteInstall(themeID, version string, rel CatalogRelease, client *http.Client, verified bool) error {
 	if err := ValidateID(themeID); err != nil {
 		return err
 	}
@@ -232,13 +257,13 @@ func (m *Manager) StartRemoteInstall(themeID, version string, rel CatalogRelease
 	}
 	m.jobMu.Unlock()
 
-	go m.runRemoteInstall(themeID, version, rel, client)
+	go m.runRemoteInstall(themeID, version, rel, client, verified)
 	return nil
 }
 
-func (m *Manager) runRemoteInstall(themeID, version string, rel CatalogRelease, client *http.Client) {
+func (m *Manager) runRemoteInstall(themeID, version string, rel CatalogRelease, client *http.Client, verified bool) {
 	if client == nil {
-		client = &http.Client{Timeout: 3 * time.Minute}
+		client = safehttp.NewClient(3 * time.Minute)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -290,7 +315,7 @@ func (m *Manager) runRemoteInstall(themeID, version string, rel CatalogRelease, 
 		ExpectedSHA256: rel.SHA256,
 		ExpectedTheme:  &ThemeRef{ID: themeID, Version: version},
 		Source:         "catalog",
-		Verified:       true,
+		Verified:       verified,
 	})
 	if err != nil {
 		m.failJob(err.Error())
@@ -326,12 +351,11 @@ func (m *Manager) doCatalogRequest(client *http.Client, req *http.Request) (*htt
 	if err := validateCatalogURL(req.URL.String()); err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "qingzhou-theme-manager")
-	if m.tokenFn != nil && isGitHubHost(req.URL.Hostname()) {
-		if tok := strings.TrimSpace(m.tokenFn()); tok != "" {
-			req.Header.Set("Authorization", "Bearer "+tok)
-		}
+	if client == nil {
+		client = safehttp.NewClient(15 * time.Second)
 	}
+	req.Header.Set("User-Agent", "qingzhou-theme-manager")
+	applyCatalogAuth(req, m.catalogToken())
 	guarded := *client
 	guarded.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		if client.CheckRedirect != nil {
@@ -344,15 +368,37 @@ func (m *Manager) doCatalogRequest(client *http.Client, req *http.Request) (*htt
 		if err := validateCatalogURL(next.URL.String()); err != nil {
 			return err
 		}
-		if !isGitHubHost(next.URL.Hostname()) {
-			next.Header.Del("Authorization")
-		}
+		// Re-evaluate the token on every hop. raw.githubusercontent.com and other
+		// content hosts must not receive update_github_token.
+		applyCatalogAuth(next, m.catalogToken())
 		return nil
 	}
 	return guarded.Do(req)
 }
 
-func isGitHubHost(host string) bool {
+func (m *Manager) catalogToken() string {
+	if m == nil || m.tokenFn == nil {
+		return ""
+	}
+	return strings.TrimSpace(m.tokenFn())
+}
+
+// applyCatalogAuth attaches the GitHub token only to the API hosts that need it
+// for rate limits. Release asset and raw-content hosts authenticate by URL, and
+// a token sent there would be exposed to a much wider set of responses.
+func applyCatalogAuth(req *http.Request, token string) {
+	if req == nil || req.URL == nil {
+		return
+	}
+	if token != "" && isGitHubAPIHost(req.URL.Hostname()) {
+		req.Header.Set("Authorization", "Bearer "+token)
+		return
+	}
+	req.Header.Del("Authorization")
+}
+
+func isGitHubAPIHost(host string) bool {
 	h := strings.ToLower(strings.TrimSpace(host))
-	return h == "github.com" || h == "api.github.com" || h == "raw.githubusercontent.com" || strings.HasSuffix(h, ".githubusercontent.com")
+	h = strings.TrimSuffix(h, ".")
+	return h == "github.com" || h == "www.github.com" || h == "api.github.com"
 }

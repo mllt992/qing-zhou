@@ -17,6 +17,15 @@
 //	QZ_SIGNING_KEY=<private> go run ./tools/sign qingzhou-linux-amd64
 //
 // writes qingzhou-linux-amd64.sig next to it.
+//
+// The same command signs the theme catalog. The signature is public and is
+// committed next to the catalog; the private key is not:
+//
+//	QZ_SIGNING_KEY=<private> go run ./tools/sign themes/catalog.json
+//
+// Release binaries that are built with RELEASE_PUBLIC_KEY also embed that key
+// as qingzhou/internal/themes.CatalogPublicKey and will only treat
+// themes/catalog.json as verified when themes/catalog.json.sig matches.
 package main
 
 import (

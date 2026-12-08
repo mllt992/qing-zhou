@@ -2,13 +2,14 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"net/http"
 	"net/url"
 	"time"
 
 	"github.com/go-chi/chi/v5/middleware"
+
+	"qingzhou/internal/safehttp"
 )
 
 const themeUploadTimeout = 2 * time.Minute
@@ -17,15 +18,7 @@ const themeUploadTimeout = 2 * time.Minute
 // or CGNAT — addresses an admin-supplied fetch URL must not be allowed to reach
 // (SSRF: cloud metadata endpoints, localhost admin ports, LAN services).
 func isInternalIP(ip net.IP) bool {
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() ||
-		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
-		return true
-	}
-	// 100.64.0.0/10 (CGNAT) — not covered by IsPrivate.
-	if v4 := ip.To4(); v4 != nil && v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
-		return true
-	}
-	return false
+	return safehttp.IsInternalIP(ip)
 }
 
 // safeFetchClient returns an http.Client that verifies TLS and refuses to
@@ -51,42 +44,7 @@ func safeFetchClient() *http.Client {
 // Resolve exactly once, validate every answer, then dial only vetted IPs. No
 // environment proxy is used: it would move DNS and SSRF enforcement elsewhere.
 func safeFetchDialContext(lookup func(context.Context, string) ([]net.IPAddr, error), dial func(context.Context, string, string) (net.Conn, error)) func(context.Context, string, string) (net.Conn, error) {
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		// Transport may keep a dial alive for reuse after a request is canceled.
-		// Bound DNS and all fallback addresses together, not just each TCP dial.
-		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		host, port, err := net.SplitHostPort(addr)
-		if err != nil {
-			return nil, err
-		}
-		ips, err := lookup(ctx, host)
-		if err != nil {
-			return nil, err
-		}
-		if len(ips) == 0 {
-			return nil, fmt.Errorf("主机没有可用地址")
-		}
-		for _, ip := range ips {
-			if isInternalIP(ip.IP) {
-				return nil, fmt.Errorf("拒绝连接到内网地址 %s", ip.IP)
-			}
-		}
-		// Dial a vetted IP directly to avoid a re-resolve (rebinding) window;
-		// TLS ServerName still verifies against the original hostname.
-		var lastErr error
-		for _, ip := range ips {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			conn, err := dial(ctx, network, net.JoinHostPort(ip.IP.String(), port))
-			if err == nil {
-				return conn, nil
-			}
-			lastErr = err
-		}
-		return nil, lastErr
-	}
+	return safehttp.DialContext(lookup, dial)
 }
 
 // requestTimeoutMiddleware applies the standard API request timeout to every

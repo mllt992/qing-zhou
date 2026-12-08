@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"qingzhou/internal/config"
 )
 
 var (
@@ -24,14 +26,43 @@ type RuntimeThemeInfo struct {
 	Version     string `json:"version"`
 	Name        string `json:"name"`
 	Trial       bool   `json:"trial"`
+	Verified    bool   `json:"verified"`
 	RecoveryURL string `json:"recoveryUrl"`
 	AssetBase   string `json:"assetBase"`
 }
 
+// themeDocumentCSP lets a normal theme call same-origin /api (connect-src 'self')
+// while refusing remote scripts, remote fetches, plugins, and framing.
+// 'unsafe-inline' covers the injected window.__QZ_THEME__ bootstrap and typical
+// SPA inline boot code. It does not allow connect/img/form to other origins, so
+// a theme cannot quietly POST the session token off-site. Top-level navigation
+// can still carry a token that JavaScript can read from localStorage; that
+// residual risk is documented with the theme contract.
+const themeDocumentCSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+
+func setThemeIsolationHeaders(w http.ResponseWriter) {
+	h := w.Header()
+	h.Set("Content-Security-Policy", themeDocumentCSP)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "same-origin")
+	h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+}
+
 // NewHTTPHandler wraps the built-in SPA handler with versioned theme bundle serving,
 // signed admin trial cookie routing, and automatic fallback to built-in Vue.
-func NewHTTPHandler(builtin http.Handler, mgr *Manager, state *StateStore, trialSecret []byte) http.Handler {
+// trialAllowed, when non-nil, must accept the cookie (live admin user and session)
+// before a trial theme is served. A nil gate keeps signature-only checks for tests
+// that do not have a user store; the HTTP server always passes a gate.
+func NewHTTPHandler(builtin http.Handler, mgr *Manager, state *StateStore, trialSecret []byte, trialAllowed func(*TrialSelection) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// QZ_THEME=builtin wins over QZ_WEB_DIR and any installed theme so an
+		// operator can get the embedded Vue UI back without a local password.
+		if config.BuiltinThemeForced() {
+			serveBuiltin(w, r, builtin, trialNotice(mgr, trialSecret, r, trialAllowed))
+			return
+		}
+
 		// Preserve QZ_WEB_DIR for local development and operator hot-swap overrides.
 		if os.Getenv("QZ_WEB_DIR") != "" {
 			builtin.ServeHTTP(w, r)
@@ -55,12 +86,15 @@ func NewHTTPHandler(builtin http.Handler, mgr *Manager, state *StateStore, trial
 		// 2. Resolve effective theme: valid trial cookie -> site default -> built-in Vue.
 		var chosen *InstalledTheme
 		isTrial := false
+		var brokenTrial *RuntimeThemeInfo
 
 		if mgr != nil {
-			if sel := ParseTrialCookie(trialSecret, r); sel != nil {
+			if sel := acceptedTrial(trialSecret, r, trialAllowed); sel != nil {
 				if it, err := mgr.Get(sel.ID, sel.Version); err == nil {
 					chosen = it
 					isTrial = true
+				} else {
+					brokenTrial = trialInfoFromSelection(sel, nil)
 				}
 			}
 			if chosen == nil && state != nil {
@@ -76,8 +110,7 @@ func NewHTTPHandler(builtin http.Handler, mgr *Manager, state *StateStore, trial
 		if chosen == nil {
 			// Built-in Vue fallback. Mark Vary: Cookie on HTML entry so proxies never
 			// serve cached Vue HTML to an admin browser carrying a trial cookie.
-			w.Header().Add("Vary", "Cookie")
-			builtin.ServeHTTP(w, r)
+			serveBuiltin(w, r, builtin, brokenTrial)
 			return
 		}
 
@@ -85,6 +118,82 @@ func NewHTTPHandler(builtin http.Handler, mgr *Manager, state *StateStore, trial
 		serveInstalledTheme(w, r, mgr, chosen, isTrial, builtin)
 	})
 }
+
+func acceptedTrial(secret []byte, r *http.Request, trialAllowed func(*TrialSelection) bool) *TrialSelection {
+	sel := ParseTrialCookie(secret, r)
+	if sel == nil {
+		return nil
+	}
+	if trialAllowed != nil && !trialAllowed(sel) {
+		return nil
+	}
+	return sel
+}
+
+func trialNotice(mgr *Manager, secret []byte, r *http.Request, trialAllowed func(*TrialSelection) bool) *RuntimeThemeInfo {
+	sel := acceptedTrial(secret, r, trialAllowed)
+	if sel == nil {
+		return nil
+	}
+	var it *InstalledTheme
+	if mgr != nil {
+		it, _ = mgr.Get(sel.ID, sel.Version)
+	}
+	return trialInfoFromSelection(sel, it)
+}
+
+func trialInfoFromSelection(sel *TrialSelection, it *InstalledTheme) *RuntimeThemeInfo {
+	if sel == nil {
+		return nil
+	}
+	info := RuntimeThemeInfo{
+		ID:          sel.ID,
+		Version:     sel.Version,
+		Trial:       true,
+		RecoveryURL: RecoveryPath,
+	}
+	if it != nil {
+		info.Name = it.Name
+		info.Verified = it.Verified
+		info.AssetBase = ThemeRef{ID: it.ID, Version: it.Version}.AssetBasePath()
+	}
+	return &info
+}
+
+// serveBuiltin serves the embedded (or test) frontend. When info is set, HTML
+// responses gain window.__QZ_THEME__ so the built-in trial banner can run even
+// though the external theme itself is not being served.
+func serveBuiltin(w http.ResponseWriter, r *http.Request, builtin http.Handler, info *RuntimeThemeInfo) {
+	w.Header().Add("Vary", "Cookie")
+	if info == nil {
+		builtin.ServeHTTP(w, r)
+		return
+	}
+	bw := &bufferWriter{ResponseWriter: w, code: http.StatusOK}
+	builtin.ServeHTTP(bw, r)
+	body := bw.buf.Bytes()
+	if injected := InjectTrialNotice(body, *info); injected != nil {
+		// The embedded file server may have set Content-Length for the original
+		// document. Drop it so the injected trial script is not truncated.
+		w.Header().Del("Content-Length")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(bw.code)
+		_, _ = w.Write(injected)
+		return
+	}
+	w.WriteHeader(bw.code)
+	_, _ = w.Write(body)
+}
+
+type bufferWriter struct {
+	http.ResponseWriter
+	code int
+	buf  bytes.Buffer
+}
+
+func (b *bufferWriter) WriteHeader(code int) { b.code = code }
+
+func (b *bufferWriter) Write(p []byte) (int, error) { return b.buf.Write(p) }
 
 func serveVersionedAsset(w http.ResponseWriter, r *http.Request, mgr *Manager, tail string) {
 	if mgr == nil {
@@ -118,6 +227,7 @@ func serveVersionedAsset(w http.ResponseWriter, r *http.Request, mgr *Manager, t
 		return
 	}
 
+	setThemeIsolationHeaders(w)
 	if strings.HasPrefix(cleanRel, "assets/") {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	} else {
@@ -142,6 +252,7 @@ func serveInstalledTheme(w http.ResponseWriter, r *http.Request, mgr *Manager, i
 	if reqRel != "" && reqRel != "index.html" && reqRel != it.Entry {
 		if cleanRel, err := ValidateRelPath(reqRel); err == nil && !isForbiddenAsset(cleanRel) {
 			if st, err := fs.Stat(sub, cleanRel); err == nil && !st.IsDir() {
+				setThemeIsolationHeaders(w)
 				w.Header().Set("Cache-Control", "no-store, must-revalidate")
 				r2 := r.Clone(r.Context())
 				r2.URL.Path = "/" + cleanRel
@@ -163,10 +274,12 @@ func serveInstalledTheme(w http.ResponseWriter, r *http.Request, mgr *Manager, i
 		Version:     it.Version,
 		Name:        it.Name,
 		Trial:       isTrial,
+		Verified:    it.Verified,
 		RecoveryURL: RecoveryPath,
 		AssetBase:   ref.AssetBasePath(),
 	})
 
+	setThemeIsolationHeaders(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store, must-revalidate")
 	w.Header().Add("Vary", "Cookie")
@@ -205,6 +318,28 @@ func PrepareEntryHTML(raw []byte, info RuntimeThemeInfo) []byte {
 		return buf.Bytes()
 	}
 	return append(inject.Bytes(), out...)
+}
+
+// InjectTrialNotice inserts window.__QZ_THEME__ into an HTML document without
+// adding a <base> tag (the built-in Vue app must keep resolving /assets from /).
+// Non-HTML bodies are returned unchanged so callers can detect "not HTML" with a nil result.
+func InjectTrialNotice(raw []byte, info RuntimeThemeInfo) []byte {
+	if len(raw) == 0 || !bytes.Contains(bytes.ToLower(raw), []byte("<head")) {
+		return nil
+	}
+	metaJSON, _ := json.Marshal(info)
+	metaJSON = bytes.ReplaceAll(metaJSON, []byte("</"), []byte(`<\/`))
+	snippet := append([]byte(`<script>window.__QZ_THEME__=`), metaJSON...)
+	snippet = append(snippet, []byte(`;</script>`)...)
+	if loc := headOpenRe.FindIndex(raw); loc != nil {
+		var buf bytes.Buffer
+		buf.Grow(len(raw) + len(snippet))
+		buf.Write(raw[:loc[1]])
+		buf.Write(snippet)
+		buf.Write(raw[loc[1]:])
+		return buf.Bytes()
+	}
+	return nil
 }
 
 func isForbiddenAsset(cleanRel string) bool {

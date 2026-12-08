@@ -11,6 +11,7 @@ import (
 	"qingzhou/internal/auth"
 	"qingzhou/internal/idgen"
 	"qingzhou/internal/store"
+	"qingzhou/internal/themes"
 	"qingzhou/internal/version"
 )
 
@@ -207,6 +208,9 @@ func (a *API) handleLogout(w http.ResponseWriter, r *http.Request) {
 		HttpOnly: true,
 		MaxAge:   -1,
 	})
+	// Drop the theme trial with the session. Replaying the old cookie fails
+	// closed because the session id inside it no longer exists.
+	themes.ClearTrialCookie(w, a.isHTTPS(r))
 	ok(w, nil)
 }
 
