@@ -35,10 +35,76 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      # themes/catalog.json.sig, when present, must still match catalog.json.
-      # No signature file is success. See TestCommittedCatalogSignature.
+      # Theme catalog signature. The public key is compiled into
+      # themes.CatalogPublicKey, so this step does not read Actions secrets and
+      # fork pull requests can run it.
+      #
+      # ci.yml is the only place that sets QZ_CATALOG_SIG_POLICY=ci. The sign
+      # workflow leaves it unset and therefore fails closed.
+      #
+      #   - pull_request that changes themes/catalog.json.sig (a new signature,
+      #     or deleting it) must verify. Changing catalog.json and committing a
+      #     mismatching .sig fails.
+      #   - pull_request that leaves the .sig untouched warns and passes.
+      #     Contributors do not have the signing key; main signs after merge.
+      #   - push warns and passes when catalog.json changed (the window before
+      #     sign-catalog.yml commits) or when this push did not change the .sig
+      #     (so a missing secret cannot leave every later main push red).
+      #   - push that only changes the .sig and does not verify fails.
+      # See TestCommittedCatalogSignature.
+      - name: Catalog signature diff
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          json_changed=0
+          sig_changed=0
+          files=""
+          case "${GITHUB_EVENT_NAME}" in
+            pull_request)
+              if [ -z "${PR_NUMBER}" ]; then
+                echo "::error::pull_request event has no pull request number; refusing to guess which catalog files changed"
+                exit 1
+              fi
+              if ! files="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --jq '.[].filename')"; then
+                echo "::error::Unable to list pull request files. Refusing to skip catalog signature verification."
+                exit 1
+              fi
+              ;;
+            push)
+              if [ -z "${BEFORE}" ] || [ "${BEFORE}" = "0000000000000000000000000000000000000000" ]; then
+                if ! files="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}" --jq '.files[].filename')"; then
+                  echo "::error::Unable to list files in this push. Refusing to skip catalog signature verification."
+                  exit 1
+                fi
+              else
+                if ! files="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${BEFORE}...${GITHUB_SHA}" --jq '.files[].filename')"; then
+                  echo "::error::Unable to list files in this push. Refusing to skip catalog signature verification."
+                  exit 1
+                fi
+              fi
+              ;;
+          esac
+          echo "Catalog signature policy files:"
+          printf '%s\n' "${files}"
+          if printf '%s\n' "${files}" | grep -qx 'themes/catalog.json'; then
+            json_changed=1
+          fi
+          if printf '%s\n' "${files}" | grep -qx 'themes/catalog.json.sig'; then
+            sig_changed=1
+          fi
+          {
+            echo "QZ_CATALOG_SIG_POLICY=ci"
+            echo "QZ_CATALOG_SIG_EVENT=${GITHUB_EVENT_NAME}"
+            echo "QZ_CATALOG_JSON_CHANGED=${json_changed}"
+            echo "QZ_CATALOG_SIG_CHANGED=${sig_changed}"
+          } >> "${GITHUB_ENV}"
+          echo "event=${GITHUB_EVENT_NAME} json_changed=${json_changed} sig_changed=${sig_changed}"
+
       - name: Theme catalog signature
-        run: go test ./internal/themes -count=1 -run '^TestCommittedCatalogSignature$'
+        run: go test ./internal/themes -count=1 -v -run '^TestCommittedCatalogSignature$'
 
       - name: Test (race)
         # Retain the full SQLite-backed lifecycle suite and the 81-pair protocol

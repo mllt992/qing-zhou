@@ -1,8 +1,14 @@
 #!/bin/sh
-# Sign themes/catalog.json with the maintainer's ed25519 key.
-# The private key is read from QZ_SIGNING_KEY (base64, same value as release
-# signing). Never commit it, never pass it as a process argument, and never
-# echo it. This writes themes/catalog.json.sig, which is safe to commit.
+# Sign themes/catalog.json with the release ed25519 key.
+# .github/workflows/sign-catalog.yml runs this on main. Anyone who has the
+# key can run it locally; CI verification does not need the private key.
+#
+# The private key is read from QZ_SIGNING_KEY (base64, same value as the
+# RELEASE_SIGNING_KEY secret). Never commit it, never pass it as a process
+# argument, and never echo it. This writes themes/catalog.json.sig, which is
+# safe to commit.
+# Disable xtrace first so a parent `set -x` cannot print the key.
+set +x
 set -eu
 cd "$(dirname "$0")/.."
 if [ -z "${QZ_SIGNING_KEY:-}" ]; then

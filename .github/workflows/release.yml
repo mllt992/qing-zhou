@@ -101,6 +101,13 @@ jobs:
           mkdir -p out
           LDFLAGS="-s -w -X qingzhou/internal/version.Version=${TAG}"
           if [ -n "$PUBKEY" ]; then
+            # -X overrides the source defaults. CatalogPublicKey already
+            # defaults to the official public key, so CI, fork PRs, source
+            # builds, and Docker images can verify themes/catalog.json.sig
+            # without this secret. ReleasePublicKey stays empty unless it is
+            # injected here: a source build must not require update signatures,
+            # and a fork without these secrets must still be able to install
+            # the unsigned assets this job publishes when PUBKEY is unset.
             LDFLAGS="$LDFLAGS -X qingzhou/internal/updater.ReleasePublicKey=${PUBKEY}"
             LDFLAGS="$LDFLAGS -X qingzhou/internal/themes.CatalogPublicKey=${PUBKEY}"
           fi
