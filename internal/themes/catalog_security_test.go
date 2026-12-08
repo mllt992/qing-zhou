@@ -186,6 +186,40 @@ func TestCatalogTokenOnlyOnGitHubAPI(t *testing.T) {
 	rawResp.Body.Close()
 }
 
+func TestOfficialCatalogURLNormalization(t *testing.T) {
+	base := DefaultCatalogURL
+	upperHost := "HTTPS://RAW.GITHUBUSERCONTENT.COM/mllt992/qing-zhou/main/themes/catalog.json"
+	withPort := "https://raw.githubusercontent.com:443/mllt992/qing-zhou/main/themes/catalog.json"
+	withSlash := base + "/"
+	withQuery := base + "?cache=1#frag"
+
+	mgr := NewManager(t.TempDir(), "", nil)
+	for _, raw := range []string{base, upperHost, withPort, withSlash, withQuery} {
+		if !mgr.isOfficialCatalog(raw) {
+			t.Fatalf("default catalog %q should be official (normalized %q)", raw, normalizeCatalogURL(raw))
+		}
+	}
+	if mgr.isOfficialCatalog("https://raw.githubusercontent.com/mllt992/qing-zhou/main/themes/Catalog.json") {
+		t.Fatal("path case is significant and must not match the official catalog")
+	}
+	if mgr.isOfficialCatalog("https://example.com/themes/catalog.json") {
+		t.Fatal("other host must not be official")
+	}
+
+	variant := upperHost + "/?x=1"
+	configured := NewManager(t.TempDir(), variant, nil)
+	if !configured.isOfficialCatalog(base) {
+		t.Fatalf("configured %q should still be the official catalog", variant)
+	}
+	custom := NewManager(t.TempDir(), "https://example.com/themes/catalog.json?x=1", nil)
+	if custom.isOfficialCatalog("https://example.com/themes/catalog.json") {
+		t.Fatal("custom host stays unverified after query and case normalization")
+	}
+	if normalizeCatalogURL(withQuery) != normalizeCatalogURL(base) {
+		t.Fatalf("query string changed identity: %s vs %s", normalizeCatalogURL(withQuery), normalizeCatalogURL(base))
+	}
+}
+
 func TestCatalogFetchBlocksPrivateAddress(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("catalog fetch reached %s", r.Host)

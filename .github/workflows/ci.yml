@@ -35,6 +35,11 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      # themes/catalog.json.sig, when present, must still match catalog.json.
+      # No signature file is success. See TestCommittedCatalogSignature.
+      - name: Theme catalog signature
+        run: go test ./internal/themes -count=1 -run '^TestCommittedCatalogSignature$'
+
       - name: Test (race)
         # Retain the full SQLite-backed lifecycle suite and the 81-pair protocol
         # matrix under race instrumentation; neither is replaced by core checks.

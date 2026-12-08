@@ -8,7 +8,11 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
+
+	"golang.org/x/net/http/httpproxy"
 )
 
 // IsInternalIP reports whether ip is loopback, private, link-local, unspecified,
@@ -68,24 +72,103 @@ func DialContext(lookup func(context.Context, string) ([]net.IPAddr, error), dia
 	}
 }
 
-// NewClient is an HTTP client that refuses internal addresses and does not
-// honor HTTP_PROXY. timeout covers the whole request, including the body.
+// NewClient is an HTTP client for theme catalog and download fetches.
+// Direct connections refuse internal addresses. HTTP_PROXY / HTTPS_PROXY /
+// NO_PROXY are honored: when a proxy is configured for the target, the dial
+// goes to that proxy (including a proxy on localhost or a LAN address the
+// operator set) and the private-address block stays on direct dials.
+// timeout covers the whole request, including the body.
 func NewClient(timeout time.Duration) *http.Client {
 	if timeout <= 0 {
 		timeout = 20 * time.Second
 	}
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	safeDial := DialContext(net.DefaultResolver.LookupIPAddr, dialer.DialContext)
 	return &http.Client{
 		Timeout: timeout,
 		Transport: &http.Transport{
-			Proxy:                 nil,
+			Proxy:                 proxyFromEnvironment,
 			MaxIdleConns:          32,
 			MaxIdleConnsPerHost:   2,
 			MaxConnsPerHost:       4,
 			IdleConnTimeout:       90 * time.Second,
 			TLSHandshakeTimeout:   5 * time.Second,
 			ResponseHeaderTimeout: 10 * time.Second,
-			DialContext:           DialContext(net.DefaultResolver.LookupIPAddr, dialer.DialContext),
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if isConfiguredProxyAddr(addr) {
+					return dialer.DialContext(ctx, network, addr)
+				}
+				return safeDial(ctx, network, addr)
+			},
 		},
 	}
+}
+
+// proxyFromEnvironment matches net/http.ProxyFromEnvironment but reads the
+// environment on every call. The standard helper caches the first lookup for
+// the life of the process, which would ignore a proxy configured before start
+// only if tests (or a supervisor) change the variables later; production still
+// sees the variables that were set when the process started.
+func proxyFromEnvironment(req *http.Request) (*url.URL, error) {
+	if req == nil || req.URL == nil {
+		return nil, nil
+	}
+	return httpproxy.FromEnvironment().ProxyFunc()(req.URL)
+}
+
+// isConfiguredProxyAddr reports whether addr is the HTTP or HTTPS proxy from
+// the environment. Those dials are the operator's proxy, not the catalog host,
+// so a loopback or LAN proxy is allowed. Direct dials keep the private-address block.
+func isConfiguredProxyAddr(addr string) bool {
+	cfg := httpproxy.FromEnvironment()
+	for _, raw := range []string{cfg.HTTPProxy, cfg.HTTPSProxy} {
+		u, err := parseProxyURL(raw)
+		if err != nil || u == nil {
+			continue
+		}
+		if sameHostPort(addr, proxyCanonicalAddr(u)) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseProxyURL(raw string) (*url.URL, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		u, err = url.Parse("http://" + raw)
+		if err != nil || u.Host == "" {
+			return nil, err
+		}
+	}
+	return u, nil
+}
+
+func proxyCanonicalAddr(u *url.URL) string {
+	host := u.Hostname()
+	port := u.Port()
+	if port == "" {
+		switch strings.ToLower(u.Scheme) {
+		case "https":
+			port = "443"
+		case "socks5", "socks5h":
+			port = "1080"
+		default:
+			port = "80"
+		}
+	}
+	return net.JoinHostPort(host, port)
+}
+
+func sameHostPort(a, b string) bool {
+	ah, ap, errA := net.SplitHostPort(a)
+	bh, bp, errB := net.SplitHostPort(b)
+	if errA != nil || errB != nil {
+		return strings.EqualFold(a, b)
+	}
+	return strings.EqualFold(ah, bh) && ap == bp
 }

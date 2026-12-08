@@ -209,7 +209,11 @@ QZ_SIGNING_KEY=<base64 私钥> bash scripts/sign-catalog.sh
 git add themes/catalog.json themes/catalog.json.sig
 ```
 
-签名覆盖 `themes/catalog.json` 的原始字节。未签名、签名错误，或通过 `QZ_THEME_CATALOG_URL` 指向别处的目录，都可以显示和下载，但安装结果一律是「未验证来源」，试用和启用需要 `confirm: true`。官方地址上的签名如果存在但校验失败，面板会丢弃该目录并回退内置目录。
+签名覆盖 `themes/catalog.json` 的原始字节。**改了 `themes/catalog.json` 就必须在同一次提交里重新签名**（`git add themes/catalog.json themes/catalog.json.sig`）。CI 在 `.sig` 存在时会用发行公钥核对它是否仍覆盖当前 JSON（环境变量 `RELEASE_PUBLIC_KEY` 或 `QZ_CATALOG_PUBLIC_KEY`，否则用编译进二进制的公钥）。仓库里还没有 `.sig` 时这项检查直接通过。未签名、签名错误，或通过 `QZ_THEME_CATALOG_URL` 指向别处的目录，都可以显示和下载，但安装结果一律是「未验证来源」，试用和启用需要 `confirm: true`。官方地址上的签名如果存在但校验失败，面板会丢弃该目录并回退内置目录。
+
+官方地址的比较忽略大小写（仅协议和主机）、路径末尾的 `/`、默认端口 `:443`，以及查询字符串和片段。路径本身区分大小写。这样 `HTTPS://Raw.GitHubusercontent.com/.../catalog.json/?cache=1` 仍是官方目录，换成别的主机则不是。
+
+拉取目录和主题包时会使用环境变量 `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY`。直连仍然拒绝回环、私网、链路本地和 CGNAT 地址；若目标应走代理，则连接你配置的代理地址（包括本机或局域网代理），方便在需要代理才能访问 GitHub 的网络里安装主题。
 
 源码构建没有编译公钥时，任何目录都不会被当成已验证。已经在用内置 Vue、没有安装主题的实例不受影响。
 

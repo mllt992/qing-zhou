@@ -356,7 +356,9 @@ QZ_SIGNING_KEY=<私钥> go run ./tools/sign themes/catalog.json
 QZ_SIGNING_KEY=<私钥> bash scripts/sign-catalog.sh
 ```
 
-发版工作流在配置了 `RELEASE_PUBLIC_KEY` 时会把同一把公钥编进 `qingzhou/internal/themes.CatalogPublicKey`。
+发版工作流在配置了 `RELEASE_PUBLIC_KEY` 时会把同一把公钥编进 `qingzhou/internal/themes.CatalogPublicKey`。改 `themes/catalog.json` 时要在同一次提交里重新生成 `themes/catalog.json.sig`；文件不存在时 CI 不要求签名，文件存在但和 JSON 对不上时 CI 失败。
+
+拉取官方目录和主题包会遵守 `HTTPS_PROXY`、`HTTP_PROXY` 和 `NO_PROXY`。直连时仍拒绝内网地址；配置了代理时，连接的是你自己的代理（可以在本机或局域网），以便在需要代理的网络访问 GitHub。
 
 主题把当前标签页换成自己的页面。若页面白屏：
 

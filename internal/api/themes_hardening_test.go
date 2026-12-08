@@ -265,3 +265,46 @@ func TestSignedOfficialCatalogSkipsConfirm(t *testing.T) {
 		t.Fatal("admin payload missing the trust warning")
 	}
 }
+
+func TestThemeRollbackAdminAPIAndRecoveryPage(t *testing.T) {
+	app, router, adminTok, _, adminPass, _ := newThemeTestAPI(t)
+	v1, _ := makeThemeZipBytes(t, "offline-theme", "1.0.0", "THEME_V1")
+	uploadThemeZip(t, router, adminTok, v1, "offline-theme-1.0.0.zip")
+
+	activated := postTheme(t, router, adminTok, "/api/admin/themes/activate", `{"id":"offline-theme","version":"1.0.0","confirm":true}`)
+	if activated.Code != http.StatusOK || app.themeState.Load().Active.Version != "1.0.0" {
+		t.Fatalf("activate v1: %d %s state=%+v", activated.Code, activated.Body.String(), app.themeState.Load())
+	}
+	if !strings.Contains(themePage(router, nil), "THEME_V1") {
+		t.Fatal("site should be serving the activated theme")
+	}
+
+	rolled := postTheme(t, router, adminTok, "/api/admin/themes/rollback", `{}`)
+	if rolled.Code != http.StatusOK {
+		t.Fatalf("admin rollback: %d %s", rolled.Code, rolled.Body.String())
+	}
+	if !app.themeState.Load().Active.IsBuiltin() || app.themeState.Load().Previous.Version != "1.0.0" {
+		t.Fatalf("admin rollback should restore builtin and remember v1, got %+v", app.themeState.Load())
+	}
+	if strings.Contains(themePage(router, nil), "THEME_V1") {
+		t.Fatal("builtin page must not contain the rolled-back theme")
+	}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, themes.RecoveryPath+"/action", jsonBody(t, map[string]string{
+		"username": "admin",
+		"password": adminPass,
+		"action":   "rollback",
+	}))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "已回滚") {
+		t.Fatalf("recovery rollback: %d %s", rec.Code, rec.Body.String())
+	}
+	if app.themeState.Load().Active.ID != "offline-theme" || app.themeState.Load().Active.Version != "1.0.0" {
+		t.Fatalf("recovery rollback should return to v1, got %+v", app.themeState.Load())
+	}
+	if !strings.Contains(themePage(router, nil), "THEME_V1") {
+		t.Fatal("after recovery rollback the site should serve v1 again")
+	}
+}

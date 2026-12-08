@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -131,8 +132,37 @@ func (m *Manager) isOfficialCatalog(raw string) bool {
 		normalizeCatalogURL(raw) == normalizeCatalogURL(m.resolvedCatalogURL())
 }
 
+// normalizeCatalogURL canonicalizes a catalog URL for the official-vs-custom check.
+// Scheme and host are case-insensitive, an explicit :443/:80 is dropped, a trailing
+// slash on the path is ignored, and query string plus fragment are not part of the
+// identity (a cache-buster must not turn the official catalog into a custom one).
+// The path itself stays case-sensitive.
 func normalizeCatalogURL(raw string) string {
-	return strings.TrimRight(strings.TrimSpace(raw), "/")
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return strings.TrimRight(raw, "/")
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") {
+		port = ""
+	}
+	if port == "" {
+		u.Host = host
+	} else {
+		u.Host = net.JoinHostPort(host, port)
+	}
+	u.User = nil
+	if u.Path != "/" {
+		u.Path = strings.TrimRight(u.Path, "/")
+	}
+	u.RawPath = ""
+	u.RawQuery = ""
+	u.Fragment = ""
+	u.RawFragment = ""
+	return u.String()
 }
 
 func catalogSignatureURL(raw string) (string, error) {
