@@ -48,15 +48,19 @@ const officialCatalogPublicKey = "6aZJh1fIBSQKxBiCOFIyTRn/9yVvWOuKXZ88o6KLzWs="
 
 // CatalogPublicKey is the base64-encoded ed25519 public key that signs
 // themes/catalog.json. It defaults to officialCatalogPublicKey. Release builds
-// still override it when RELEASE_PUBLIC_KEY is set:
+// keep that default. RELEASE_PUBLIC_KEY overrides only updater.ReleasePublicKey.
+// A fork that wants its own catalog key sets THEME_CATALOG_PUBLIC_KEY, which
+// release.yml injects with:
 //
 //	go build -ldflags "-X qingzhou/internal/themes.CatalogPublicKey=<base64>"
 //
-// An empty value (that -X flag with an empty string, or OverrideCatalogPublicKey(""))
+// and then requires themes/catalog.json.sig to verify with that key. An empty
+// value (that -X flag with an empty string, or OverrideCatalogPublicKey(""))
 // never treats a catalog as verified. The private key stays in the
 // RELEASE_SIGNING_KEY secret. Do not commit it and do not print it.
-// .github/workflows/sign-catalog.yml signs the catalog on main. Maintainers who
-// have the key can also run:
+// .github/workflows/sign-catalog.yml signs the catalog on main with a signer
+// pinned to a reviewed commit. The private key is not in the environment of
+// the step that runs repository tests. Maintainers who have the key can also run:
 //
 //	QZ_SIGNING_KEY=<private> bash scripts/sign-catalog.sh
 //

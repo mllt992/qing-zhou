@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"log"
 	"net/http"
 	"strings"
 
@@ -46,6 +47,11 @@ func (a *API) handleThemeRecoveryAction(w http.ResponseWriter, r *http.Request) 
 		Password string `json:"password"`
 		Action   string `json:"action"` // "exit_trial" | "rollback" | "restore_builtin"
 	}
+	result := "bad_request"
+	defer func() {
+		log.Printf("audit: theme_recovery user=%q ip=%s action=%s result=%s", req.Username, clientIP(r), req.Action, result)
+	}()
+
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, "请求格式错误")
 		return
@@ -60,57 +66,72 @@ func (a *API) handleThemeRecoveryAction(w http.ResponseWriter, r *http.Request) 
 
 	u, err := a.st.UserByUsername(req.Username)
 	if err != nil {
+		result = "error"
 		fail(w, http.StatusInternalServerError, "服务器错误")
 		return
 	}
 	if u == nil {
+		result = "unauthorized"
 		auth.DummyCompare(req.Password)
 		fail(w, http.StatusUnauthorized, "管理员用户名或密码错误")
 		return
 	}
 	if u.PasswordHash == "!oauth2" {
-		fail(w, http.StatusUnauthorized, "该管理员没有本地密码（仅 OIDC 登录），无法在此页验证。请在服务器设置环境变量 QZ_THEME=builtin 后重启，或执行 qingzhou theme reset 恢复内置前端。")
+		// Same response as a wrong password. The recovery page already explains
+		// that OIDC-only admins must use QZ_THEME=builtin or qingzhou theme reset.
+		result = "oidc_no_local_password"
+		fail(w, http.StatusUnauthorized, "管理员用户名或密码错误")
 		return
 	}
 	if !auth.CheckPassword(u.PasswordHash, req.Password) {
+		result = "unauthorized"
 		fail(w, http.StatusUnauthorized, "管理员用户名或密码错误")
 		return
 	}
 	if u.Status == "banned" || u.Role != "admin" {
+		result = "forbidden"
 		fail(w, http.StatusForbidden, "仅管理员账号可执行主题恢复操作")
 		return
 	}
 
 	switch req.Action {
 	case "exit_trial":
+		result = "ok"
 		themes.ClearTrialCookie(w, a.isHTTPS(r))
 		ok(w, J{"message": "已退出当前浏览器主题试用，即将返回站点默认前端。"})
 	case "rollback":
 		if a.themeState == nil {
+			result = "unavailable"
 			fail(w, http.StatusServiceUnavailable, "主题状态未初始化")
 			return
 		}
 		next, err := a.themeState.Rollback(a.themes)
 		if errors.Is(err, themes.ErrThemeNotFound) {
+			result = "conflict"
 			fail(w, http.StatusConflict, "上一版本文件已缺失，请选择「恢复内置默认 Vue」。")
 			return
 		}
 		if err != nil {
+			result = "error"
 			fail(w, http.StatusInternalServerError, "回滚失败")
 			return
 		}
+		result = "ok"
 		themes.ClearTrialCookie(w, a.isHTTPS(r))
 		ok(w, J{"message": "已回滚至上一版本主题。", "active": next.Active, "previous": next.Previous})
 	case "restore_builtin":
 		if a.themeState == nil {
+			result = "unavailable"
 			fail(w, http.StatusServiceUnavailable, "主题状态未初始化")
 			return
 		}
 		next, err := a.themeState.RestoreBuiltin()
 		if err != nil {
+			result = "error"
 			fail(w, http.StatusInternalServerError, "恢复内置前端失败")
 			return
 		}
+		result = "ok"
 		themes.ClearTrialCookie(w, a.isHTTPS(r))
 		ok(w, J{"message": "已恢复全站默认前端为内置 Vue，并清除浏览器试用状态。", "active": next.Active, "previous": next.Previous})
 	default:
@@ -142,7 +163,7 @@ button:disabled{opacity:.55;cursor:not-allowed}
 a{color:#2563eb;text-decoration:none}</style></head>
 <body><div class="card">
 <h1>主题紧急恢复</h1>
-<p class="sub">此页面由轻舟后端独立内嵌，不依赖当前主题脚本。若主题异常或白屏，可验证管理员身份后直接回退。仅使用 OIDC、没有本地密码的管理员无法在此输入密码，请在服务器上设置 <b>QZ_THEME=builtin</b> 后重启，或执行 <b>qingzhou theme reset</b> 清除全站主题。</p>
+<p class="sub">此页面由轻舟后端独立内嵌，不依赖当前主题脚本。若主题异常或白屏，可验证管理员身份后直接回退。仅使用 OIDC、没有本地密码的管理员无法在此输入密码，请在服务器上设置 <b>QZ_THEME=builtin</b> 后重启，或执行 <b>qingzhou theme reset</b> 清除全站主题（对正在运行的面板立即生效，并清掉回滚目标）。</p>
 <div class="meta">
 <div>当前浏览器试用状态：<b>%s</b></div>
 <div>提示：验证管理员身份后可执行退出试用、回滚或恢复内置默认前端。</div>

@@ -3,7 +3,9 @@ package themes
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path"
@@ -11,14 +13,12 @@ import (
 	"regexp"
 	"strings"
 
+	"golang.org/x/net/html"
+
 	"qingzhou/internal/config"
 )
 
-var (
-	headOpenRe        = regexp.MustCompile(`(?i)<head[^>]*>`)
-	existingBaseTagRe = regexp.MustCompile(`(?i)<base\b[^>]*>`)
-	rootAssetAttr     = regexp.MustCompile(`(?i)(href|src)=(["'])/(assets/|qingzhou-mark\.svg)`)
-)
+var rootAssetAttr = regexp.MustCompile(`(?i)(href|src)=(["'])/(assets/|qingzhou-mark\.svg)`)
 
 // RuntimeThemeInfo is injected as window.__QZ_THEME__ inside served external theme HTML.
 type RuntimeThemeInfo struct {
@@ -29,6 +29,10 @@ type RuntimeThemeInfo struct {
 	Verified    bool   `json:"verified"`
 	RecoveryURL string `json:"recoveryUrl"`
 	AssetBase   string `json:"assetBase"`
+	// TrialExp is the unix expiry of an admin trial. External themes reload
+	// the page shortly after this instant so an expired cookie cannot keep
+	// the trial UI on screen.
+	TrialExp int64 `json:"trialExp,omitempty"`
 }
 
 // themeDocumentCSP lets a normal theme call same-origin /api (connect-src 'self')
@@ -86,6 +90,7 @@ func NewHTTPHandler(builtin http.Handler, mgr *Manager, state *StateStore, trial
 		// 2. Resolve effective theme: valid trial cookie -> site default -> built-in Vue.
 		var chosen *InstalledTheme
 		isTrial := false
+		var trialExp int64
 		var brokenTrial *RuntimeThemeInfo
 
 		if mgr != nil {
@@ -93,13 +98,16 @@ func NewHTTPHandler(builtin http.Handler, mgr *Manager, state *StateStore, trial
 				if it, err := mgr.Get(sel.ID, sel.Version); err == nil {
 					chosen = it
 					isTrial = true
+					trialExp = sel.Exp
 				} else {
 					brokenTrial = trialInfoFromSelection(sel, nil)
 				}
 			}
 			if chosen == nil && state != nil {
-				st := state.Load()
-				if !st.Active.IsBuiltin() {
+				st, err := state.Load()
+				if err != nil {
+					log.Printf("theme: 读取全站主题状态失败，回退内置前端: %v", err)
+				} else if !st.Active.IsBuiltin() {
 					if it, err := mgr.Get(st.Active.ID, st.Active.Version); err == nil {
 						chosen = it
 					}
@@ -115,7 +123,7 @@ func NewHTTPHandler(builtin http.Handler, mgr *Manager, state *StateStore, trial
 		}
 
 		// 3. Serve from chosen installed theme.
-		serveInstalledTheme(w, r, mgr, chosen, isTrial, builtin)
+		serveInstalledTheme(w, r, mgr, chosen, isTrial, trialExp, builtin)
 	})
 }
 
@@ -151,6 +159,7 @@ func trialInfoFromSelection(sel *TrialSelection, it *InstalledTheme) *RuntimeThe
 		Version:     sel.Version,
 		Trial:       true,
 		RecoveryURL: RecoveryPath,
+		TrialExp:    sel.Exp,
 	}
 	if it != nil {
 		info.Name = it.Name
@@ -234,12 +243,10 @@ func serveVersionedAsset(w http.ResponseWriter, r *http.Request, mgr *Manager, t
 		w.Header().Set("Cache-Control", "public, max-age=300")
 	}
 
-	r2 := r.Clone(r.Context())
-	r2.URL.Path = "/" + cleanRel
-	http.FileServer(http.FS(sub)).ServeHTTP(w, r2)
+	serveThemeFile(w, r, dir, cleanRel, st)
 }
 
-func serveInstalledTheme(w http.ResponseWriter, r *http.Request, mgr *Manager, it *InstalledTheme, isTrial bool, fallback http.Handler) {
+func serveInstalledTheme(w http.ResponseWriter, r *http.Request, mgr *Manager, it *InstalledTheme, isTrial bool, trialExp int64, fallback http.Handler) {
 	dir, err := mgr.ThemeDir(it.ID, it.Version)
 	if err != nil {
 		fallback.ServeHTTP(w, r)
@@ -254,9 +261,7 @@ func serveInstalledTheme(w http.ResponseWriter, r *http.Request, mgr *Manager, i
 			if st, err := fs.Stat(sub, cleanRel); err == nil && !st.IsDir() {
 				setThemeIsolationHeaders(w)
 				w.Header().Set("Cache-Control", "no-store, must-revalidate")
-				r2 := r.Clone(r.Context())
-				r2.URL.Path = "/" + cleanRel
-				http.FileServer(http.FS(sub)).ServeHTTP(w, r2)
+				serveThemeFile(w, r, dir, cleanRel, st)
 				return
 			}
 		}
@@ -277,6 +282,7 @@ func serveInstalledTheme(w http.ResponseWriter, r *http.Request, mgr *Manager, i
 		Verified:    it.Verified,
 		RecoveryURL: RecoveryPath,
 		AssetBase:   ref.AssetBasePath(),
+		TrialExp:    trialExp,
 	})
 
 	setThemeIsolationHeaders(w)
@@ -293,9 +299,6 @@ func PrepareEntryHTML(raw []byte, info RuntimeThemeInfo) []byte {
 	// Rewrite root-absolute /assets/... and /qingzhou-mark.svg so standard Vite builds
 	// also resolve through <base href="/_qz/themes/<id>/<version>/">.
 	out := rootAssetAttr.ReplaceAll(raw, []byte(`${1}=${2}${3}`))
-	// Strip any existing <base ...> element so relative URLs always resolve inside
-	// the versioned /_qz/themes/<id>/<version>/ namespace instead of /assets/.
-	out = existingBaseTagRe.ReplaceAll(out, nil)
 
 	metaJSON, _ := json.Marshal(info)
 	// Prevent </script> breakout inside inline JSON script tag.
@@ -309,37 +312,85 @@ func PrepareEntryHTML(raw []byte, info RuntimeThemeInfo) []byte {
 	inject.Write(metaJSON)
 	inject.WriteString(`;</script>`)
 
-	if loc := headOpenRe.FindIndex(out); loc != nil {
-		var buf bytes.Buffer
-		buf.Grow(len(out) + inject.Len())
-		buf.Write(out[:loc[1]])
-		buf.Write(inject.Bytes())
-		buf.Write(out[loc[1]:])
-		return buf.Bytes()
+	rewritten, sawHead := rewriteHTMLHead(out, inject.Bytes(), true)
+	if !sawHead {
+		if rewritten == nil {
+			rewritten = out
+		}
+		return append(append([]byte{}, inject.Bytes()...), rewritten...)
 	}
-	return append(inject.Bytes(), out...)
+	return rewritten
 }
 
 // InjectTrialNotice inserts window.__QZ_THEME__ into an HTML document without
 // adding a <base> tag (the built-in Vue app must keep resolving /assets from /).
-// Non-HTML bodies are returned unchanged so callers can detect "not HTML" with a nil result.
+// Non-HTML bodies, and documents with no real head element, are returned as nil
+// so callers can detect "not HTML". A <header> tag is not a head element.
 func InjectTrialNotice(raw []byte, info RuntimeThemeInfo) []byte {
-	if len(raw) == 0 || !bytes.Contains(bytes.ToLower(raw), []byte("<head")) {
+	if len(raw) == 0 {
 		return nil
 	}
 	metaJSON, _ := json.Marshal(info)
 	metaJSON = bytes.ReplaceAll(metaJSON, []byte("</"), []byte(`<\/`))
 	snippet := append([]byte(`<script>window.__QZ_THEME__=`), metaJSON...)
 	snippet = append(snippet, []byte(`;</script>`)...)
-	if loc := headOpenRe.FindIndex(raw); loc != nil {
-		var buf bytes.Buffer
-		buf.Grow(len(raw) + len(snippet))
-		buf.Write(raw[:loc[1]])
-		buf.Write(snippet)
-		buf.Write(raw[loc[1]:])
-		return buf.Bytes()
+	rewritten, sawHead := rewriteHTMLHead(raw, snippet, false)
+	if !sawHead {
+		return nil
 	}
-	return nil
+	return rewritten
+}
+
+// rewriteHTMLHead inserts inject immediately after the first real <head> start
+// tag. When stripBase is set, real <base> elements are removed; text inside
+// script or style is left untouched. sawHead is false when the document has
+// no head element. <header> is not a head element.
+func rewriteHTMLHead(raw, inject []byte, stripBase bool) ([]byte, bool) {
+	z := html.NewTokenizer(bytes.NewReader(raw))
+	var out bytes.Buffer
+	out.Grow(len(raw) + len(inject))
+	sawHead := false
+	for {
+		tt := z.Next()
+		if tt == html.ErrorToken {
+			if err := z.Err(); err != nil && !errorsIsEOF(err) {
+				return nil, false
+			}
+			break
+		}
+		tok := z.Token()
+		rawTok := z.Raw()
+		if !sawHead && (tt == html.StartTagToken || tt == html.SelfClosingTagToken) && tok.Data == "head" {
+			sawHead = true
+			out.Write(rawTok)
+			out.Write(inject)
+			continue
+		}
+		if stripBase && (tt == html.StartTagToken || tt == html.SelfClosingTagToken) && tok.Data == "base" {
+			continue
+		}
+		out.Write(rawTok)
+	}
+	if !sawHead {
+		return out.Bytes(), false
+	}
+	return out.Bytes(), true
+}
+
+func errorsIsEOF(err error) bool {
+	return err == io.EOF
+}
+
+func serveThemeFile(w http.ResponseWriter, r *http.Request, dir, cleanRel string, info fs.FileInfo) {
+	f, err := os.Open(filepath.Join(dir, filepath.FromSlash(cleanRel)))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	// ServeContent does not redirect /index.html the way FileServer does.
+	// That redirect becomes a 404 under the versioned /_qz/themes prefix.
+	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
 }
 
 func isForbiddenAsset(cleanRel string) bool {

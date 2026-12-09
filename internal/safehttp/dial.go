@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -15,19 +16,44 @@ import (
 	"golang.org/x/net/http/httpproxy"
 )
 
-// IsInternalIP reports whether ip is loopback, private, link-local, unspecified,
-// or CGNAT — addresses an admin-supplied fetch URL must not be allowed to reach.
+// specialUse lists IANA ranges that are not globally routable destinations and
+// are not already covered by IsPrivate / IsLoopback / IsLinkLocal. Documentation
+// ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32) stay
+// out: this helper also decides whether an address is a usable public node
+// host, and the panel uses those ranges as ordinary public stand-ins.
+var specialUse = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("255.255.255.255/32"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001:10::/28"),
+	netip.MustParsePrefix("2001:20::/28"),
+}
+
+// IsInternalIP reports whether ip is loopback, private, link-local, multicast,
+// unspecified, or another non-routable special-purpose address an admin-supplied
+// fetch URL must not be allowed to reach. Documentation ranges are not included.
 func IsInternalIP(ip net.IP) bool {
 	if ip == nil {
 		return true
 	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() ||
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsMulticast() ||
 		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
 		return true
 	}
-	// 100.64.0.0/10 (CGNAT) — not covered by IsPrivate.
-	if v4 := ip.To4(); v4 != nil && v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
 		return true
+	}
+	addr = addr.Unmap()
+	for _, prefix := range specialUse {
+		if prefix.Contains(addr) {
+			return true
+		}
 	}
 	return false
 }

@@ -17,6 +17,15 @@ import (
 	"qingzhou/internal/themes"
 )
 
+func themeState(t *testing.T, st *themes.StateStore) themes.ActiveState {
+	t.Helper()
+	cur, err := st.Load()
+	if err != nil {
+		t.Fatalf("load theme state: %v", err)
+	}
+	return cur
+}
+
 func uploadThemeZip(t *testing.T, router http.Handler, token string, zipBytes []byte, name string) {
 	t.Helper()
 	var mp bytes.Buffer
@@ -155,7 +164,7 @@ func TestUnverifiedThemeConfirmTrialLogoutAndForceBuiltin(t *testing.T) {
 	adminTok = env.Data.Token
 
 	activated := postTheme(t, router, adminTok, "/api/admin/themes/activate", `{"id":"offline-theme","version":"1.0.0","confirm":true}`)
-	if activated.Code != http.StatusOK || app.themeState.Load().Active.ID != "offline-theme" {
+	if activated.Code != http.StatusOK || themeState(t, app.themeState).Active.ID != "offline-theme" {
 		t.Fatalf("activate: %d %s", activated.Code, activated.Body.String())
 	}
 	t.Setenv("QZ_THEME", "builtin")
@@ -178,8 +187,8 @@ func TestUnverifiedThemeConfirmTrialLogoutAndForceBuiltin(t *testing.T) {
 	}))
 	reqOIDC.Header.Set("Content-Type", "application/json")
 	router.ServeHTTP(recOIDC, reqOIDC)
-	if recOIDC.Code != http.StatusUnauthorized || !strings.Contains(recOIDC.Body.String(), "QZ_THEME=builtin") || !strings.Contains(recOIDC.Body.String(), "qingzhou theme reset") {
-		t.Fatalf("oidc recovery: %d %s", recOIDC.Code, recOIDC.Body.String())
+	if recOIDC.Code != http.StatusUnauthorized || !strings.Contains(recOIDC.Body.String(), "管理员用户名或密码错误") || strings.Contains(recOIDC.Body.String(), "OIDC") || strings.Contains(recOIDC.Body.String(), "qingzhou theme reset") {
+		t.Fatalf("oidc recovery must not reveal the account type: %d %s", recOIDC.Code, recOIDC.Body.String())
 	}
 	page := httptest.NewRecorder()
 	router.ServeHTTP(page, httptest.NewRequest(http.MethodGet, themes.RecoveryPath, nil))
@@ -187,7 +196,7 @@ func TestUnverifiedThemeConfirmTrialLogoutAndForceBuiltin(t *testing.T) {
 	if !strings.Contains(html, "QZ_THEME=builtin") || !strings.Contains(html, "qingzhou theme reset") {
 		t.Fatal("recovery page missing the password-less escape hatch")
 	}
-	if app.themeState.Load().Active.ID != "offline-theme" {
+	if themeState(t, app.themeState).Active.ID != "offline-theme" {
 		t.Fatal("failed oidc recovery must not change the active theme")
 	}
 }
@@ -250,7 +259,7 @@ func TestSignedOfficialCatalogSkipsConfirm(t *testing.T) {
 		t.Fatalf("verified trial must not require confirm: %d %s", trial.Code, trial.Body.String())
 	}
 	activated := postTheme(t, router, adminTok, "/api/admin/themes/activate", `{"id":"signed-theme","version":"1.0.0"}`)
-	if activated.Code != http.StatusOK || app.themeState.Load().Active.ID != "signed-theme" {
+	if activated.Code != http.StatusOK || themeState(t, app.themeState).Active.ID != "signed-theme" {
 		t.Fatalf("verified activate: %d %s", activated.Code, activated.Body.String())
 	}
 
@@ -272,8 +281,8 @@ func TestThemeRollbackAdminAPIAndRecoveryPage(t *testing.T) {
 	uploadThemeZip(t, router, adminTok, v1, "offline-theme-1.0.0.zip")
 
 	activated := postTheme(t, router, adminTok, "/api/admin/themes/activate", `{"id":"offline-theme","version":"1.0.0","confirm":true}`)
-	if activated.Code != http.StatusOK || app.themeState.Load().Active.Version != "1.0.0" {
-		t.Fatalf("activate v1: %d %s state=%+v", activated.Code, activated.Body.String(), app.themeState.Load())
+	if activated.Code != http.StatusOK || themeState(t, app.themeState).Active.Version != "1.0.0" {
+		t.Fatalf("activate v1: %d %s state=%+v", activated.Code, activated.Body.String(), themeState(t, app.themeState))
 	}
 	if !strings.Contains(themePage(router, nil), "THEME_V1") {
 		t.Fatal("site should be serving the activated theme")
@@ -283,8 +292,8 @@ func TestThemeRollbackAdminAPIAndRecoveryPage(t *testing.T) {
 	if rolled.Code != http.StatusOK {
 		t.Fatalf("admin rollback: %d %s", rolled.Code, rolled.Body.String())
 	}
-	if !app.themeState.Load().Active.IsBuiltin() || app.themeState.Load().Previous.Version != "1.0.0" {
-		t.Fatalf("admin rollback should restore builtin and remember v1, got %+v", app.themeState.Load())
+	if !themeState(t, app.themeState).Active.IsBuiltin() || themeState(t, app.themeState).Previous.Version != "1.0.0" {
+		t.Fatalf("admin rollback should restore builtin and remember v1, got %+v", themeState(t, app.themeState))
 	}
 	if strings.Contains(themePage(router, nil), "THEME_V1") {
 		t.Fatal("builtin page must not contain the rolled-back theme")
@@ -301,8 +310,8 @@ func TestThemeRollbackAdminAPIAndRecoveryPage(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "已回滚") {
 		t.Fatalf("recovery rollback: %d %s", rec.Code, rec.Body.String())
 	}
-	if app.themeState.Load().Active.ID != "offline-theme" || app.themeState.Load().Active.Version != "1.0.0" {
-		t.Fatalf("recovery rollback should return to v1, got %+v", app.themeState.Load())
+	if themeState(t, app.themeState).Active.ID != "offline-theme" || themeState(t, app.themeState).Active.Version != "1.0.0" {
+		t.Fatalf("recovery rollback should return to v1, got %+v", themeState(t, app.themeState))
 	}
 	if !strings.Contains(themePage(router, nil), "THEME_V1") {
 		t.Fatal("after recovery rollback the site should serve v1 again")

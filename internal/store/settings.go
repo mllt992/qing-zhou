@@ -1,12 +1,15 @@
 package store
 
 import (
+	"database/sql"
 	"strconv"
 )
 
 // GetSetting returns the value for key, or "" if the key is absent.
 // Secret keys are transparently decrypted. Backed by an in-memory cache that
-// is invalidated on any settings write.
+// is invalidated on any settings write in this process. Another process
+// (for example `qingzhou theme reset`) does not invalidate that cache;
+// callers that must observe those writes use GetSettingFresh.
 func (s *Store) GetSetting(key string) (string, error) {
 	raw, ok, err := s.cachedSettingRaw(key)
 	if err != nil {
@@ -15,10 +18,29 @@ func (s *Store) GetSetting(key string) (string, error) {
 	if !ok {
 		return "", nil
 	}
-	if encKeys[key] {
-		raw = s.decrypt(raw)
+	return s.decodeSetting(key, raw), nil
+}
+
+// GetSettingFresh reads one settings row from SQLite, bypassing the
+// in-process cache. Theme state uses this so a CLI reset is visible to the
+// running server on the next request.
+func (s *Store) GetSettingFresh(key string) (string, error) {
+	var raw string
+	err := s.db.QueryRow(`SELECT value FROM settings WHERE key=?`, key).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return "", nil
 	}
-	return raw, nil
+	if err != nil {
+		return "", err
+	}
+	return s.decodeSetting(key, raw), nil
+}
+
+func (s *Store) decodeSetting(key, raw string) string {
+	if encKeys[key] {
+		return s.decrypt(raw)
+	}
+	return raw
 }
 
 // cachedSettingRaw returns the raw (possibly encrypted) stored value, loading

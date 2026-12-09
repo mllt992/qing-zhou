@@ -83,6 +83,7 @@ jobs:
         id: sign
         env:
           PUBKEY: ${{ secrets.RELEASE_PUBLIC_KEY }}
+          CATALOG_PUBKEY: ${{ secrets.THEME_CATALOG_PUBLIC_KEY }}
         run: |
           if [ -n "$PUBKEY" ]; then
             echo "pubkey=$PUBKEY" >> "$GITHUB_OUTPUT"
@@ -91,25 +92,33 @@ jobs:
             echo "pubkey=" >> "$GITHUB_OUTPUT"
             echo "::warning::RELEASE_PUBLIC_KEY is not set — assets will be unsigned and panels will not verify authorship"
           fi
+          # Empty keeps the official catalog key compiled into the source.
+          # RELEASE_PUBLIC_KEY must not replace it: a fork that sets that
+          # secret for its own update key would otherwise reject the official
+          # theme catalog. THEME_CATALOG_PUBLIC_KEY is the explicit override.
+          echo "catalog_pubkey=$CATALOG_PUBKEY" >> "$GITHUB_OUTPUT"
 
       - name: Build panel + probe (linux amd64/arm64)
         env:
           TAG: ${{ steps.ver.outputs.tag }}
           PUBKEY: ${{ steps.sign.outputs.pubkey }}
+          CATALOG_PUBKEY: ${{ steps.sign.outputs.catalog_pubkey }}
         run: |
           set -e
           mkdir -p out
           LDFLAGS="-s -w -X qingzhou/internal/version.Version=${TAG}"
           if [ -n "$PUBKEY" ]; then
-            # -X overrides the source defaults. CatalogPublicKey already
+            # ReleasePublicKey stays empty unless it is injected here: a
+            # source build must not require update signatures, and a fork
+            # without these secrets must still be able to install the unsigned
+            # assets this job publishes when PUBKEY is unset.
+            # CatalogPublicKey is NOT taken from RELEASE_PUBLIC_KEY. It already
             # defaults to the official public key, so CI, fork PRs, source
-            # builds, and Docker images can verify themes/catalog.json.sig
-            # without this secret. ReleasePublicKey stays empty unless it is
-            # injected here: a source build must not require update signatures,
-            # and a fork without these secrets must still be able to install
-            # the unsigned assets this job publishes when PUBKEY is unset.
+            # builds, and Docker images can verify themes/catalog.json.sig.
             LDFLAGS="$LDFLAGS -X qingzhou/internal/updater.ReleasePublicKey=${PUBKEY}"
-            LDFLAGS="$LDFLAGS -X qingzhou/internal/themes.CatalogPublicKey=${PUBKEY}"
+          fi
+          if [ -n "$CATALOG_PUBKEY" ]; then
+            LDFLAGS="$LDFLAGS -X qingzhou/internal/themes.CatalogPublicKey=${CATALOG_PUBKEY}"
           fi
           for arch in amd64 arm64; do
             echo "== panel linux/$arch =="
@@ -119,19 +128,61 @@ jobs:
           done
           ls -lh out
 
+      # When a fork replaces the catalog key, the committed signature must
+      # match it. This step does not receive the private key. The default
+      # official key is already checked in CI, so it is not repeated here.
+      - name: Verify overridden catalog key
+        if: steps.sign.outputs.catalog_pubkey != ''
+        env:
+          CATALOG_PUBKEY: ${{ steps.sign.outputs.catalog_pubkey }}
+        run: |
+          set -euo pipefail
+          if [ -n "${QZ_SIGNING_KEY:-}" ]; then
+            echo "::error::catalog verification must not see the signing private key"
+            exit 1
+          fi
+          echo "THEME_CATALOG_PUBLIC_KEY replaces the official catalog key."
+          echo "themes/catalog.json.sig must verify with that key."
+          echo "Re-sign themes/catalog.json with the matching private key, or unset THEME_CATALOG_PUBLIC_KEY to keep the official key."
+          go test -count=1 -ldflags "-X qingzhou/internal/themes.CatalogPublicKey=${CATALOG_PUBKEY}" ./internal/themes -run '^TestCommittedCatalogSignature$'
+
+      # The signer is a reviewed commit, built without the private key. The
+      # sign step only executes that binary. It does not run go test or
+      # go run against the tag being released.
+      - name: Build pinned signer
+        if: steps.sign.outputs.pubkey != ''
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: fdb2059feeb9debd08f6a457fc5b3c0b0cb0f120
+          path: pinned-signer
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Compile pinned signer
+        if: steps.sign.outputs.pubkey != ''
+        run: |
+          set -euo pipefail
+          if [ -n "${QZ_SIGNING_KEY:-}" ]; then
+            echo "::error::signer build must not see the signing private key"
+            exit 1
+          fi
+          (cd pinned-signer && go build -o "$RUNNER_TEMP/qz-sign" ./tools/sign)
+
       # Sign AFTER building: the signature covers the exact bytes uploaded.
       - name: Sign panel binaries
         if: steps.sign.outputs.pubkey != ''
         env:
           QZ_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
-          set -e
+          set -euo pipefail
+          set +x
           if [ -z "$QZ_SIGNING_KEY" ]; then
             echo "RELEASE_PUBLIC_KEY is set but RELEASE_SIGNING_KEY is not — panels built here would" >&2
             echo "require a signature that this job cannot produce, bricking in-panel updates." >&2
             exit 1
           fi
-          go run ./tools/sign out/qingzhou-linux-amd64 out/qingzhou-linux-arm64
+          "$RUNNER_TEMP/qz-sign" "$GITHUB_WORKSPACE/out/qingzhou-linux-amd64" "$GITHUB_WORKSPACE/out/qingzhou-linux-arm64"
           ls -l out/*.sig
 
       # sing-box, built WITH the v2ray_api plugin.

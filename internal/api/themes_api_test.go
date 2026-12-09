@@ -322,8 +322,30 @@ func TestThemeAdminAPILifecycleTrialAndRecovery(t *testing.T) {
 	}))
 	reqRecOK.Header.Set("Content-Type", "application/json")
 	router.ServeHTTP(recRecOK, reqRecOK)
-	if recRecOK.Code != http.StatusOK || !app.themeState.Load().Active.IsBuiltin() {
+	if recRecOK.Code != http.StatusOK || !themeState(t, app.themeState).Active.IsBuiltin() {
 		t.Fatalf("recovery restore_builtin failed: %d %s", recRecOK.Code, recRecOK.Body.String())
+	}
+}
+
+func TestActivateRejectsEmptyTarget(t *testing.T) {
+	app, router, adminTok, _, _, _ := newThemeTestAPI(t)
+	app.SetThemesDir(app.themes.Dir(), "https://127.0.0.1:1/catalog.json")
+	zipBytes, _ := makeThemeZipBytes(t, "offline-theme", "1.0.0", "BODY")
+	uploadThemeZip(t, router, adminTok, zipBytes, "offline.zip")
+	activated := postTheme(t, router, adminTok, "/api/admin/themes/activate", `{"id":"offline-theme","version":"1.0.0","confirm":true}`)
+	if activated.Code != http.StatusOK {
+		t.Fatalf("activate: %d %s", activated.Code, activated.Body.String())
+	}
+	bad := postTheme(t, router, adminTok, "/api/admin/themes/activate", `{"builtin":false,"id":"","version":""}`)
+	if bad.Code != http.StatusBadRequest {
+		t.Fatalf("empty activate: %d %s", bad.Code, bad.Body.String())
+	}
+	if themeState(t, app.themeState).Active.ID != "offline-theme" {
+		t.Fatalf("empty activate changed the site theme: %+v", themeState(t, app.themeState))
+	}
+	asBuiltin := postTheme(t, router, adminTok, "/api/admin/themes/activate", `{"builtin":false,"id":"builtin-vue","version":"1.0.0"}`)
+	if asBuiltin.Code != http.StatusBadRequest {
+		t.Fatalf("builtin id without builtin=true: %d %s", asBuiltin.Code, asBuiltin.Body.String())
 	}
 }
 

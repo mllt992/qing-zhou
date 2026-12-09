@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -240,6 +242,9 @@ func (m *Manager) StartRemoteInstall(themeID, version string, rel CatalogRelease
 	if strings.TrimSpace(rel.SHA256) == "" {
 		return errors.New("官方目录缺少该版本的 SHA-256 摘要，拒绝在线下载")
 	}
+	if rel.SizeBytes > MaxZIPBytes {
+		return fmt.Errorf("主题包体积超过上限（%d MB）", MaxZIPBytes>>20)
+	}
 
 	m.jobMu.Lock()
 	if m.job.Status == "running" {
@@ -262,6 +267,19 @@ func (m *Manager) StartRemoteInstall(themeID, version string, rel CatalogRelease
 }
 
 func (m *Manager) runRemoteInstall(themeID, version string, rel CatalogRelease, client *http.Client, verified bool) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("theme install panic: %v\n%s", rec, debug.Stack())
+			m.failJob(fmt.Sprintf("安装异常: %v", rec))
+			return
+		}
+		m.jobMu.RLock()
+		status := m.job.Status
+		m.jobMu.RUnlock()
+		if status == "running" {
+			m.failJob("安装未完成")
+		}
+	}()
 	if client == nil {
 		client = safehttp.NewClient(3 * time.Minute)
 	}
@@ -292,6 +310,11 @@ func (m *Manager) runRemoteInstall(themeID, version string, rel CatalogRelease, 
 	if resp.StatusCode != http.StatusOK {
 		_ = tmpFile.Close()
 		m.failJob(fmt.Sprintf("下载主题包失败：HTTP %d", resp.StatusCode))
+		return
+	}
+	if resp.ContentLength > MaxZIPBytes {
+		_ = tmpFile.Close()
+		m.failJob(fmt.Sprintf("主题包体积超过上限（%d MB）", MaxZIPBytes>>20))
 		return
 	}
 

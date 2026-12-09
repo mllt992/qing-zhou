@@ -72,7 +72,11 @@ func (a *API) handleAdminThemesList(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "读取已安装主题失败")
 		return
 	}
-	st := a.themeState.Load()
+	st, err := a.themeState.Load()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "读取主题状态失败")
+		return
+	}
 	var trial any
 	if sel := themes.ParseTrialCookie(a.secret, r); sel != nil && a.themeTrialAllowed(sel) {
 		if _, err := a.themes.Get(sel.ID, sel.Version); err == nil {
@@ -199,23 +203,44 @@ func (a *API) handleAdminThemeUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Non-blocking check against the cached/built-in catalog so offline uploads never stall
-	// waiting on external GitHub requests or re-extract the ZIP twice.
+	// The theme is already on disk. A short catalog lookup can mark an official
+	// ZIP verified; a network failure must not fail or stall the upload, and
+	// must not be described as a digest mismatch.
 	catalogVerified := false
+	catalogChecked := false
+	catalogErr := ""
 	cat := a.themes.CachedCatalog()
-	if cat.AllowsVerifiedInstall() && cat.MatchesDigest(installed.ID, installed.Version, installed.SHA256) {
-		if updated, err := a.themes.MarkVerified(installed.ID, installed.Version, installed.SHA256); err == nil {
-			installed = updated
-			catalogVerified = true
+	if !cat.AllowsVerifiedInstall() {
+		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+		fetched, err := a.themes.GetCatalog(ctx, a.themeCatalogHTTPClient(), false)
+		cancel()
+		if err != nil {
+			catalogErr = err.Error()
+		} else {
+			cat = fetched
+		}
+	}
+	if cat.AllowsVerifiedInstall() {
+		catalogChecked = true
+		if cat.MatchesDigest(installed.ID, installed.Version, installed.SHA256) {
+			if updated, err := a.themes.MarkVerified(installed.ID, installed.Version, installed.SHA256); err == nil {
+				installed = updated
+				catalogVerified = true
+			}
 		}
 	}
 
 	ok(w, J{
 		"installed":        installed,
 		"catalog_verified": catalogVerified,
+		"catalog_checked":  catalogChecked,
+		"catalog_error":    catalogErr,
 		"message": func() string {
 			if catalogVerified {
 				return "主题包已导入，且 SHA-256 与官方已审核目录完全一致"
+			}
+			if !catalogChecked {
+				return "离线主题包已导入。未获取到官方目录，无法比对摘要；确认来源可信后再试用或启用。"
 			}
 			return "离线主题包已导入（未匹配官方目录摘要，请确认来源可信后再试用或启用）"
 		}(),
@@ -330,8 +355,28 @@ func (a *API) handleAdminThemeActivate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var target themes.ThemeRef
-	if !req.Builtin && strings.TrimSpace(req.ID) != "" && req.ID != themes.BuiltinID {
-		target = themes.ThemeRef{ID: strings.TrimSpace(req.ID), Version: strings.TrimSpace(req.Version)}
+	if req.Builtin {
+		id := strings.TrimSpace(req.ID)
+		if id != "" && id != themes.BuiltinID {
+			fail(w, http.StatusBadRequest, "恢复内置主题时不要同时指定其他主题")
+			return
+		}
+	} else {
+		id := strings.TrimSpace(req.ID)
+		ver := strings.TrimSpace(req.Version)
+		if id == "" || id == themes.BuiltinID {
+			fail(w, http.StatusBadRequest, "启用内置主题请设置 builtin=true；启用外部主题必须同时提供 id 和 version")
+			return
+		}
+		if err := themes.ValidateID(id); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := themes.ValidateVersion(ver); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		target = themes.ThemeRef{ID: id, Version: ver}
 		it, err := a.themes.Get(target.ID, target.Version)
 		if err != nil {
 			fail(w, http.StatusNotFound, "指定主题版本未安装或文件不完整，无法启用")
@@ -346,6 +391,10 @@ func (a *API) handleAdminThemeActivate(w http.ResponseWriter, r *http.Request) {
 	next, err := a.themeState.Activate(target, a.themes)
 	if errors.Is(err, themes.ErrThemeNotFound) {
 		fail(w, http.StatusNotFound, "指定主题版本未安装或文件不完整，无法启用")
+		return
+	}
+	if errors.Is(err, themes.ErrStateUnavailable) || errors.Is(err, themes.ErrCorruptState) {
+		fail(w, http.StatusInternalServerError, "读取主题状态失败，已中止切换")
 		return
 	}
 	if err != nil {
@@ -364,6 +413,10 @@ func (a *API) handleAdminThemeRollback(w http.ResponseWriter, r *http.Request) {
 	next, err := a.themeState.Rollback(a.themes)
 	if errors.Is(err, themes.ErrThemeNotFound) {
 		fail(w, http.StatusConflict, "上一版本主题文件已缺失，请改用「恢复内置默认」")
+		return
+	}
+	if errors.Is(err, themes.ErrStateUnavailable) || errors.Is(err, themes.ErrCorruptState) {
+		fail(w, http.StatusInternalServerError, "读取主题状态失败，已中止回滚")
 		return
 	}
 	if err != nil {
@@ -386,6 +439,8 @@ func (a *API) handleAdminThemeDelete(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusConflict, err.Error())
 		case errors.Is(err, themes.ErrThemeNotFound):
 			fail(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, themes.ErrStateUnavailable), errors.Is(err, themes.ErrCorruptState):
+			fail(w, http.StatusInternalServerError, "读取主题状态失败，已中止删除")
 		default:
 			fail(w, http.StatusBadRequest, err.Error())
 		}

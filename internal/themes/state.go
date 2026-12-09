@@ -2,7 +2,19 @@ package themes
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"sync"
+)
+
+var (
+	// ErrStateUnavailable means the settings store could not be read. Callers
+	// that mutate or delete themes must abort; treating the failure as "no
+	// active theme" would allow deleting the theme currently being served.
+	ErrStateUnavailable = errors.New("读取主题状态失败")
+	// ErrCorruptState means the stored JSON is not an ActiveState. Recovery
+	// may overwrite it; delete and rollback must not.
+	ErrCorruptState = errors.New("主题状态记录已损坏")
 )
 
 const StateSettingKey = "theme_active_state"
@@ -31,25 +43,42 @@ func NewStateStore(st SettingsStore) *StateStore {
 }
 
 // Load returns the persisted active and previous theme refs (defaulting to built-in Vue).
-func (s *StateStore) Load() ActiveState {
+// A database error or corrupt JSON is returned to the caller. It is not reported
+// as "built-in", because that would hide a failure and let Delete drop the live theme.
+func (s *StateStore) Load() (ActiveState, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.loadLocked()
 }
 
-func (s *StateStore) loadLocked() ActiveState {
+// readRaw prefers a direct SQL read when the store implements it. The process-wide
+// settings cache is not invalidated by another process, and theme reset is exactly
+// that other process.
+func (s *StateStore) readRaw() (string, error) {
 	if s == nil || s.st == nil {
-		return ActiveState{}
+		return "", nil
 	}
-	raw, err := s.st.GetSetting(StateSettingKey)
-	if err != nil || raw == "" {
-		return ActiveState{}
+	if fresh, ok := s.st.(interface {
+		GetSettingFresh(string) (string, error)
+	}); ok {
+		return fresh.GetSettingFresh(StateSettingKey)
+	}
+	return s.st.GetSetting(StateSettingKey)
+}
+
+func (s *StateStore) loadLocked() (ActiveState, error) {
+	raw, err := s.readRaw()
+	if err != nil {
+		return ActiveState{}, fmt.Errorf("%w: %v", ErrStateUnavailable, err)
+	}
+	if raw == "" {
+		return ActiveState{}, nil
 	}
 	var st ActiveState
 	if err := json.Unmarshal([]byte(raw), &st); err != nil {
-		return ActiveState{}
+		return ActiveState{}, fmt.Errorf("%w: %v", ErrCorruptState, err)
 	}
-	return normalizeState(st)
+	return normalizeState(st), nil
 }
 
 func normalizeState(st ActiveState) ActiveState {
@@ -75,8 +104,11 @@ func (s *StateStore) saveLocked(st ActiveState) error {
 func (s *StateStore) Activate(target ThemeRef, mgr *Manager) (ActiveState, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cur := s.loadLocked()
-	target, err := mgr.installedRef(target)
+	cur, err := s.loadLocked()
+	if err != nil {
+		return ActiveState{}, err
+	}
+	target, err = mgr.installedRef(target)
 	if err != nil {
 		return cur, err
 	}
@@ -97,7 +129,10 @@ func (s *StateStore) Activate(target ThemeRef, mgr *Manager) (ActiveState, error
 func (s *StateStore) Rollback(mgr *Manager) (ActiveState, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cur := s.loadLocked()
+	cur, err := s.loadLocked()
+	if err != nil {
+		return ActiveState{}, err
+	}
 	target, err := mgr.installedRef(cur.Previous)
 	if err != nil {
 		return cur, err
@@ -112,15 +147,35 @@ func (s *StateStore) Rollback(mgr *Manager) (ActiveState, error) {
 	return normalizeState(next), nil
 }
 
-// RestoreBuiltin immediately restores the embedded Vue frontend as the site default.
+// RestoreBuiltin is the emergency reset. It restores embedded Vue and clears
+// Previous, so rollback cannot turn the broken theme back on and the broken
+// version can be deleted. A deliberate switch to built-in Vue goes through
+// Activate, which keeps Previous.
 func (s *StateStore) RestoreBuiltin() (ActiveState, error) {
-	return s.Activate(ThemeRef{}, nil)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, err := s.loadLocked()
+	if err != nil && !errors.Is(err, ErrCorruptState) {
+		return ActiveState{}, err
+	}
+	next := ActiveState{}
+	if err == nil && cur.Active.IsBuiltin() && cur.Previous.IsBuiltin() {
+		return next, nil
+	}
+	if err := s.saveLocked(next); err != nil {
+		return ActiveState{}, err
+	}
+	return next, nil
 }
 
 // Delete checks the protected refs and removes the version under the same lock as activation.
+// It refuses to run when the current state cannot be read.
 func (s *StateStore) Delete(mgr *Manager, id, version string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cur := s.loadLocked()
+	cur, err := s.loadLocked()
+	if err != nil {
+		return err
+	}
 	return mgr.delete(id, version, cur.Active, cur.Previous)
 }
