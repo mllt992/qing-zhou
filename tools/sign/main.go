@@ -27,9 +27,12 @@
 //	QZ_SIGNING_KEY=<private> go run ./tools/sign themes/catalog.json
 //
 // themes.CatalogPublicKey defaults to the official public key. Release builds
-// that set RELEASE_PUBLIC_KEY override it with -X. The catalog is treated as
-// verified only when themes/catalog.json.sig matches that key. .github/workflows/sign-catalog.yml
-// produces the signature on main; this command is the manual alternative.
+// do not replace it with RELEASE_PUBLIC_KEY. Set THEME_CATALOG_PUBLIC_KEY only
+// when a fork is taking over the catalog, and re-sign themes/catalog.json with
+// the matching private key. The catalog is treated as verified only when
+// themes/catalog.json.sig matches the key in the binary.
+// .github/workflows/sign-catalog.yml produces the signature on main; this
+// command is the manual alternative.
 package main
 
 import (

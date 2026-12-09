@@ -179,12 +179,16 @@ func TestConcurrentActivateAndDelete(t *testing.T) {
 	close(start)
 	actErr, delErr := <-activated, <-deleted
 	_, diskErr := mgr.Get(ref.ID, ref.Version)
+	loaded, loadErr := state.Load()
+	if loadErr != nil {
+		t.Fatalf("load state: %v", loadErr)
+	}
 	if actErr == nil {
-		if !errors.Is(delErr, ErrThemeProtected) || diskErr != nil || !state.Load().Active.Equal(ref) {
-			t.Fatalf("activation won: delete=%v, disk=%v, state=%+v", delErr, diskErr, state.Load())
+		if !errors.Is(delErr, ErrThemeProtected) || diskErr != nil || !loaded.Active.Equal(ref) {
+			t.Fatalf("activation won: delete=%v, disk=%v, state=%+v", delErr, diskErr, loaded)
 		}
-	} else if !errors.Is(actErr, ErrThemeNotFound) || delErr != nil || !errors.Is(diskErr, ErrThemeNotFound) || !state.Load().Active.IsBuiltin() {
-		t.Fatalf("deletion won: activate=%v, delete=%v, disk=%v, state=%+v", actErr, delErr, diskErr, state.Load())
+	} else if !errors.Is(actErr, ErrThemeNotFound) || delErr != nil || !errors.Is(diskErr, ErrThemeNotFound) || !loaded.Active.IsBuiltin() {
+		t.Fatalf("deletion won: activate=%v, delete=%v, disk=%v, state=%+v", actErr, delErr, diskErr, loaded)
 	}
 }
 

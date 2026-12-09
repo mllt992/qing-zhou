@@ -60,6 +60,8 @@ func runThemeReset(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintln(stdout, "已恢复全站默认前端为内置 Vue。")
 	fmt.Fprintf(stdout, "active=%s previous=%s\n", formatThemeRef(next.Active), formatThemeRef(next.Previous))
+	fmt.Fprintln(stdout, "运行中的面板会在下一次请求读取这份记录，无需为这次恢复重启。")
+	fmt.Fprintln(stdout, "回滚目标已清空，避免一键回滚再次启用刚才的主题。")
 	fmt.Fprintln(stdout, "若仍设置了 QZ_THEME=builtin，确认面板正常后可以去掉该变量并重启。")
 	fmt.Fprintln(stdout, "已打开的浏览器里若还有试用 Cookie，退出登录或清除 qz_theme_trial 后即失效。")
 	return 0
@@ -80,7 +82,11 @@ func runThemeStatus(args []string, stdout, stderr io.Writer) int {
 	}
 	defer st.Close()
 
-	cur := themes.NewStateStore(st).Load()
+	cur, err := themes.NewStateStore(st).Load()
+	if err != nil {
+		fmt.Fprintf(stderr, "错误：读取主题状态失败：%v\n", err)
+		return 1
+	}
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")

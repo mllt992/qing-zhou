@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -149,18 +151,20 @@ func (m *Manager) InstallFromZIP(zipPath string, opts InstallOptions) (*Installe
 		return nil, err
 	}
 
-	// Existing version check: identical digest is idempotent only if the on-disk
-	// installation still has a valid non-empty entry file; otherwise repair it from
-	// the verified staging directory. Differing digest is always rejected.
+	// Existing version check: identical digest is idempotent only when the
+	// on-disk tree still matches the metadata. A missing or truncated asset
+	// is republished from the verified staging directory. A different digest
+	// is always rejected, including after the version was deleted.
 	if existing, err := m.loadMetaLocked(targetDir); err == nil {
 		if subtle.ConstantTimeCompare([]byte(existing.SHA256), []byte(digest)) != 1 {
 			return nil, fmt.Errorf("%w (%s@%s)", ErrVersionConflict, manifest.ID, manifest.Version)
 		}
-		existingEntryAbs := filepath.Join(targetDir, filepath.FromSlash(existing.Manifest.Entry))
-		if est, statErr := os.Stat(existingEntryAbs); statErr == nil && !est.IsDir() && est.Size() > 0 {
+		if installationIntact(targetDir, existing) {
 			if opts.Verified && !existing.Verified {
 				existing.Verified = true
-				_ = writeMetaFile(targetDir, existing)
+				if err := writeMetaFile(targetDir, existing); err != nil {
+					return nil, fmt.Errorf("更新主题验证标记失败: %w", err)
+				}
 			}
 			it := metaToInstalled(existing)
 			return &it, nil
@@ -168,6 +172,8 @@ func (m *Manager) InstallFromZIP(zipPath string, opts InstallOptions) (*Installe
 		if existing.Verified {
 			opts.Verified = true
 		}
+	} else if err := m.tombstoneConflict(manifest.ID, manifest.Version, digest); err != nil {
+		return nil, err
 	}
 
 	src := opts.Source
@@ -187,13 +193,8 @@ func (m *Manager) InstallFromZIP(zipPath string, opts InstallOptions) (*Installe
 		return nil, fmt.Errorf("写入主题元数据失败: %w", err)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(targetDir), 0o755); err != nil {
-		return nil, fmt.Errorf("创建主题父目录失败: %w", err)
-	}
-	// Clean any broken remnant lacking valid metadata before atomic move.
-	_ = os.RemoveAll(targetDir)
-	if err := os.Rename(stageDir, targetDir); err != nil {
-		return nil, fmt.Errorf("发布主题目录失败: %w", err)
+	if err := publishStaged(stageDir, targetDir); err != nil {
+		return nil, err
 	}
 
 	it := metaToInstalled(meta)
@@ -326,6 +327,15 @@ func (m *Manager) delete(id, version string, protected ...ThemeRef) error {
 	if _, err := os.Stat(dir); os.IsNotExist(err) {
 		return ErrThemeNotFound
 	}
+	digest := ""
+	if meta, metaErr := m.loadMetaLocked(dir); metaErr == nil {
+		digest = meta.SHA256
+	}
+	// Record the digest before removing files. A crash in between still
+	// refuses a later upload of different bytes at the same version.
+	if err := m.recordTombstone(id, version, digest); err != nil {
+		return err
+	}
 	if err := os.RemoveAll(dir); err != nil {
 		return err
 	}
@@ -349,7 +359,19 @@ func (m *Manager) loadMetaLocked(dir string) (storedMeta, error) {
 	if err := ValidateManifest(&meta.Manifest); err != nil {
 		return meta, err
 	}
+	if err := metaMatchesDir(dir, meta); err != nil {
+		return meta, err
+	}
 	return meta, nil
+}
+
+func metaMatchesDir(dir string, meta storedMeta) error {
+	version := filepath.Base(dir)
+	id := filepath.Base(filepath.Dir(dir))
+	if meta.Manifest.ID != id || meta.Manifest.Version != version {
+		return fmt.Errorf("%w: 元数据声明 %s@%s，目录为 %s@%s", ErrInvalidManifest, meta.Manifest.ID, meta.Manifest.Version, id, version)
+	}
+	return nil
 }
 
 func writeMetaFile(dir string, meta storedMeta) error {
@@ -580,4 +602,184 @@ func randHex(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+func installationIntact(dir string, meta storedMeta) bool {
+	entryAbs := filepath.Join(dir, filepath.FromSlash(meta.Manifest.Entry))
+	est, err := os.Stat(entryAbs)
+	if err != nil || est.IsDir() || est.Size() == 0 {
+		return false
+	}
+	var count int
+	var total int64
+	err = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if name == metaFileName || strings.HasPrefix(name, ".") {
+			return nil
+		}
+		info, infoErr := d.Info()
+		if infoErr != nil {
+			return infoErr
+		}
+		count++
+		total += info.Size()
+		return nil
+	})
+	if err != nil {
+		return false
+	}
+	return count == meta.FileCount && total == meta.TotalBytes
+}
+
+// publishStaged moves the old version aside before the new tree takes its place.
+// A failed rename puts the old tree back. The backup name starts with "." so
+// List does not treat it as an installed version.
+func publishStaged(stageDir, targetDir string) error {
+	parent := filepath.Dir(targetDir)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return fmt.Errorf("创建主题父目录失败: %w", err)
+	}
+	backup := ""
+	if st, err := os.Stat(targetDir); err == nil {
+		if !st.IsDir() {
+			return fmt.Errorf("发布主题目录失败: %s 已存在且不是目录", targetDir)
+		}
+		backup = filepath.Join(parent, ".old-"+randHex(4))
+		if err := os.Rename(targetDir, backup); err != nil {
+			return fmt.Errorf("移开旧主题目录失败: %w", err)
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("检查旧主题目录失败: %w", err)
+	}
+	if err := os.Rename(stageDir, targetDir); err != nil {
+		if backup != "" {
+			if rbErr := os.Rename(backup, targetDir); rbErr != nil {
+				return fmt.Errorf("发布主题目录失败: %w（恢复旧目录也失败: %v）", err, rbErr)
+			}
+		}
+		return fmt.Errorf("发布主题目录失败: %w", err)
+	}
+	if backup != "" {
+		if err := os.RemoveAll(backup); err != nil {
+			log.Printf("theme: 删除旧版本备份 %s 失败: %v", backup, err)
+		}
+	}
+	fsyncDir(parent)
+	return nil
+}
+
+func fsyncDir(dir string) {
+	f, err := os.Open(dir)
+	if err != nil {
+		log.Printf("theme: 打开主题目录 %s 以便同步失败: %v", dir, err)
+		return
+	}
+	if err := f.Sync(); err != nil {
+		log.Printf("theme: 同步主题目录 %s 失败: %v", dir, err)
+	}
+	_ = f.Close()
+}
+
+type versionTombstone struct {
+	ID        string `json:"id"`
+	Version   string `json:"version"`
+	SHA256    string `json:"sha256"`
+	DeletedAt int64  `json:"deleted_at"`
+}
+
+func (m *Manager) tombstonePath() string {
+	return filepath.Join(m.dir, ".tombstones.json")
+}
+
+func (m *Manager) readTombstones() ([]versionTombstone, error) {
+	raw, err := os.ReadFile(m.tombstonePath())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var list []versionTombstone
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
+func (m *Manager) tombstoneConflict(id, version, digest string) error {
+	list, err := m.readTombstones()
+	if err != nil {
+		return fmt.Errorf("读取主题版本记录失败: %w", err)
+	}
+	for _, ts := range list {
+		if ts.ID != id || ts.Version != version {
+			continue
+		}
+		if ts.SHA256 != "" && subtle.ConstantTimeCompare([]byte(ts.SHA256), []byte(digest)) == 1 {
+			return nil
+		}
+		return fmt.Errorf("%w (%s@%s)：该版本曾安装后删除，请升级版本号后再导入", ErrVersionConflict, id, version)
+	}
+	return nil
+}
+
+func (m *Manager) recordTombstone(id, version, digest string) error {
+	list, err := m.readTombstones()
+	if err != nil {
+		return fmt.Errorf("读取主题版本记录失败: %w", err)
+	}
+	next := make([]versionTombstone, 0, len(list)+1)
+	replaced := false
+	now := time.Now().Unix()
+	for _, ts := range list {
+		if ts.ID == id && ts.Version == version {
+			ts.SHA256 = digest
+			ts.DeletedAt = now
+			replaced = true
+		}
+		next = append(next, ts)
+	}
+	if !replaced {
+		next = append(next, versionTombstone{ID: id, Version: version, SHA256: digest, DeletedAt: now})
+	}
+	b, err := json.MarshalIndent(next, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(m.dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(m.dir, ".tombstones-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(b); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, m.tombstonePath()); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }

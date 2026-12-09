@@ -43,7 +43,7 @@ my-theme-1.0.0.zip
 |---|---|---|
 | `manifestVersion` | 是 | 固定为 `1` |
 | `id` | 是 | 匹配 `^[a-z0-9][a-z0-9-]{0,63}$`，不可使用保留 ID（`builtin`、`builtin-vue`、`default`、`vue`、`recovery`） |
-| `version` | 是 | 匹配 `^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$`，不可含 `..`；同 `id@version` 仅允许同摘要幂等重装，修改内容请升级版本号 |
+| `version` | 是 | 匹配 `^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$`，不可含 `..`；同 `id@version` 仅允许同摘要幂等重装，修改内容请升级版本号。删除后再导入不同内容也会被拒绝；相同摘要可以重新导入 |
 | `name` | 是 | 非空，最多 64 字符 |
 | `author` | 否 | 缺省为 `未知作者` |
 | `description` | 否 | 主题简介 |
@@ -81,6 +81,8 @@ my-theme-1.0.0.zip
        version: "1.0.0",
        name: "轻舟 React (HeroUI)",
        trial: true,           // 当前请求是否处于管理员试用态
+       verified: false,       // 是否通过官方目录签名校验
+       trialExp: 1735689600,  // 试用 Cookie 到期的 Unix 秒；非试用时省略
        recoveryUrl: "/_qz/recovery",
        assetBase: "/_qz/themes/official-react/1.0.0/"
      }
@@ -144,8 +146,9 @@ export default defineConfig({
 1. **退出试用**：`DELETE /api/admin/themes/trial`（Cookie `qz_theme_trial` 会被清掉），然后整页刷新。
 2. **设为全站默认**：`POST /api/admin/themes/activate`，body 为 `{ "id", "version", "confirm": true }`。`confirm` 在 `window.__QZ_THEME__.verified === false` 时必填；已签名主题可以不带。
 3. **应急恢复**：链接到 `window.__QZ_THEME__.recoveryUrl`（固定为 `/_qz/recovery`）。
+4. **试用到期**：`trialExp` 是 Unix 秒。在该时刻之后数秒整页刷新，服务端会丢掉过期 Cookie 并恢复默认前端。到期后不要继续显示「约 1 分钟后自动恢复」。
 
-内置 Vue 在「试用的主题文件缺失」或 `QZ_THEME=builtin` 且浏览器仍带着试用 Cookie 时，会把同一份 `window.__QZ_THEME__` 注入自己的 HTML，因此自带同样的试用条。外部主题替换了整页，必须自己实现上述三条，否则管理员只能靠 `/_qz/recovery` 或服务器上的 `QZ_THEME=builtin` / `qingzhou theme reset` 退出。
+内置 Vue 在「试用的主题文件缺失」或 `QZ_THEME=builtin` 且浏览器仍带着试用 Cookie 时，会把同一份 `window.__QZ_THEME__` 注入自己的 HTML，因此自带同样的试用条，并按 `trialExp` 自动刷新。外部主题替换了整页，必须自己实现上述行为，否则管理员只能靠 `/_qz/recovery` 或服务器上的 `QZ_THEME=builtin` / `qingzhou theme reset` 退出。`qingzhou theme reset` 会清空回滚目标，正在运行的面板下一次请求即回到内置 Vue，不必为此再重启。
 
 试用 Cookie 绑定开启试用时的管理员会话。退出登录后 Cookie 会被清除，旧 Cookie 即使被重放也不会再生效。
 
@@ -203,7 +206,7 @@ X-Frame-Options: DENY
 
 官方目录的可信来源不是「SHA-256 写在 JSON 里」（那份 JSON 与下载地址来自同一处，攻击者可以一起改），而是 ed25519 公钥，外加仓库里的脱离签名 `themes/catalog.json.sig`。
 
-公钥是公开的，源码里 `themes.CatalogPublicKey` 的默认值就是它（与 v0.3.0 起的发行公钥相同：`6aZJh1fIBSQKxBiCOFIyTRn/9yVvWOuKXZ88o6KLzWs=`）。因此 fork 的 PR 和普通 `go build` 都能核对签名，不需要 Actions secret。发行工作流在配置了 `RELEASE_PUBLIC_KEY` 时仍会用 `-X qingzhou/internal/themes.CatalogPublicKey=...` 覆盖这个默认值。不要轮换密钥：已经装好的面板信任现在这把公钥。
+公钥是公开的，源码里 `themes.CatalogPublicKey` 的默认值就是它（与 v0.3.0 起的发行公钥相同：`6aZJh1fIBSQKxBiCOFIyTRn/9yVvWOuKXZ88o6KLzWs=`）。因此 fork 的 PR 和普通 `go build` 都能核对签名，不需要 Actions secret。`RELEASE_PUBLIC_KEY` 只覆盖升级包公钥 `updater.ReleasePublicKey`，不再覆盖目录公钥。fork 要接管主题目录时，另设 `THEME_CATALOG_PUBLIC_KEY`，并用同一把私钥重签 `themes/catalog.json`；发行构建会用这把公钥核对已提交的 `.sig`，对不上就失败。不要轮换官方密钥：已经装好的面板信任现在这把公钥。
 
 在线更新用的是另一个变量 `updater.ReleasePublicKey`。它在源码里保持为空，只有 `release.yml` 在 secret 存在时注入。升级校验一旦有公钥就是失败即拒绝；目录校验没有公钥或没有 `.sig` 时只是「未验证」。把同一把公钥做成升级校验的默认值会让未签名的源码构建、Docker 镜像和未配置 secret 的 fork 无法安装升级包，所以没有那样做。
 

@@ -11,7 +11,13 @@ name: Sign catalog
 #
 # The private key is secrets.RELEASE_SIGNING_KEY. Do not print it, do not pass
 # it on the command line, and do not generate a replacement — installed panels
-# trust the current public key (themes.CatalogPublicKey).
+# trust the current public key (themes.CatalogPublicKey, default
+# 6aZJh1fIBSQKxBiCOFIyTRn/9yVvWOuKXZ88o6KLzWs=).
+#
+# The key is present only in the step that runs the pinned signer binary
+# (commit fdb2059feeb9debd08f6a457fc5b3c0b0cb0f120). Repository tests run in a
+# later step that does not receive the key. Do not move QZ_SIGNING_KEY to the
+# job environment.
 #
 # The first signature is not created by merging the workflow itself, because
 # that merge does not change themes/catalog.json. Run this workflow once from
@@ -45,22 +51,40 @@ jobs:
           ref: main
           persist-credentials: true
 
+      - name: Checkout pinned signer
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: fdb2059feeb9debd08f6a457fc5b3c0b0cb0f120
+          path: pinned-signer
+          persist-credentials: false
+          fetch-depth: 1
+
       - uses: actions/setup-go@v5
         with:
           go-version: "1.25"
 
-      - name: Sign, verify, and commit
-        id: sign
+      - name: Compile pinned signer
+        run: |
+          set -euo pipefail
+          if [ -n "${QZ_SIGNING_KEY:-}" ]; then
+            echo "::error::signer build must not see the signing private key"
+            exit 1
+          fi
+          (cd pinned-signer && go build -o "$RUNNER_TEMP/qz-sign" ./tools/sign)
+
+      - name: Decide whether this push needs a signature
+        id: gate
         env:
-          QZ_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           GH_TOKEN: ${{ github.token }}
           BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          # Never trace: QZ_SIGNING_KEY must not show up in the log.
-          set +x
-          unset QZ_CATALOG_SIG_POLICY QZ_CATALOG_SIG_EVENT QZ_CATALOG_JSON_CHANGED QZ_CATALOG_SIG_CHANGED || true
-
+          if [ -n "${QZ_SIGNING_KEY:-}" ]; then
+            echo "::error::this step must not see the signing private key"
+            exit 1
+          fi
+          should_sign=true
           if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
             files=""
             listed=0
@@ -77,75 +101,143 @@ jobs:
             # excludes. Skipping a real catalog edit would leave it unsigned.
             if [ "${listed}" = "1" ] && [ -n "${files}" ] && ! printf '%s\n' "${files}" | grep -qx 'themes/catalog.json'; then
               echo "This push does not change themes/catalog.json. Skipping so a themes/catalog.json.sig commit cannot retrigger signing."
-              exit 0
+              should_sign=false
             fi
           fi
+          echo "should_sign=${should_sign}" >> "$GITHUB_OUTPUT"
 
+      - name: Sign catalog
+        id: sign
+        if: steps.gate.outputs.should_sign == 'true'
+        env:
+          QZ_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          # Never trace: QZ_SIGNING_KEY must not show up in the log.
+          set +x
           if [ -z "${QZ_SIGNING_KEY}" ]; then
+            echo "skipped=true" >> "$GITHUB_OUTPUT"
             echo "::warning title=Catalog signing skipped::RELEASE_SIGNING_KEY is not set, so themes/catalog.json was not signed. Add the existing release signing key. Do not generate a new key; installed panels trust the current public key."
             exit 0
           fi
+          "$RUNNER_TEMP/qz-sign" themes/catalog.json
+          if [ ! -s themes/catalog.json.sig ]; then
+            echo "::error::pinned signer did not write themes/catalog.json.sig"
+            exit 1
+          fi
+          cp themes/catalog.json.sig "$RUNNER_TEMP/catalog.json.sig"
 
+      - name: Verify signature
+        if: steps.gate.outputs.should_sign == 'true' && steps.sign.outputs.skipped != 'true'
+        run: |
+          set -euo pipefail
+          if [ -n "${QZ_SIGNING_KEY:-}" ]; then
+            echo "::error::signature verification must not see the signing private key"
+            exit 1
+          fi
+          cp "$RUNNER_TEMP/catalog.json.sig" themes/catalog.json.sig
+          # Strict check: QZ_CATALOG_SIG_POLICY is unset, so a bad signature fails
+          # and the next step does not commit it.
+          go test ./internal/themes -count=1 -v -run '^TestCommittedCatalogSignature$'
+
+      - name: Commit and push signature
+        id: commit
+        if: steps.gate.outputs.should_sign == 'true' && steps.sign.outputs.skipped != 'true'
+        run: |
+          set -euo pipefail
+          if [ -n "${QZ_SIGNING_KEY:-}" ]; then
+            echo "::error::commit step must not see the signing private key"
+            exit 1
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          # Do not `return` non-zero from this function. With `set -e`, bash exits
-          # the whole shell on a non-zero return even if the caller used `set +e`.
-          # A failing command aborts the step (nothing is committed). "unchanged"
-          # is a normal return 0 plus SIGN_RESULT.
-          sign_and_commit() {
-            echo "Signing themes/catalog.json"
-            bash scripts/sign-catalog.sh
-            if [ ! -s themes/catalog.json.sig ]; then
-              echo "::error::scripts/sign-catalog.sh did not write themes/catalog.json.sig"
-              exit 1
-            fi
-            # Strict check: QZ_CATALOG_SIG_POLICY is unset, so a bad signature fails
-            # and this step does not commit it.
-            go test ./internal/themes -count=1 -v -run '^TestCommittedCatalogSignature$'
-            git add -- themes/catalog.json.sig
-            if git diff --cached --quiet -- themes/catalog.json.sig; then
-              SIGN_RESULT=unchanged
-              return 0
-            fi
-            git commit \
-              -m "chore: 自动签名 themes/catalog.json" \
-              -m "由 Sign catalog 工作流使用现有发行签名密钥生成脱离签名。私钥不在此提交中。"
-            SIGN_RESULT=committed
-          }
-
-          SIGN_RESULT=committed
-          sign_and_commit
-          if [ "${SIGN_RESULT}" = "unchanged" ]; then
+          cp "$RUNNER_TEMP/catalog.json.sig" themes/catalog.json.sig
+          git add -- themes/catalog.json.sig
+          if git diff --cached --quiet -- themes/catalog.json.sig; then
             echo "themes/catalog.json.sig already matches themes/catalog.json; nothing to commit."
             exit 0
           fi
+          git commit \
+            -m "chore: 自动签名 themes/catalog.json" \
+            -m "由 Sign catalog 工作流使用现有发行签名密钥生成脱离签名。私钥不在此提交中。"
+          if git push origin HEAD:main; then
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+            echo "Pushed $(git rev-parse --short HEAD)"
+            exit 0
+          fi
+          echo "Push to main was rejected. A later step will sign the updated main again."
+          echo "needs_resign=true" >> "$GITHUB_OUTPUT"
 
-          for attempt in 1 2 3; do
-            if git push origin HEAD:main; then
-              echo "pushed=true" >> "${GITHUB_OUTPUT}"
-              echo "Pushed $(git rev-parse --short HEAD)"
-              exit 0
-            fi
-            echo "Push to main was rejected (attempt ${attempt}). Resetting to origin/main and signing again."
-            git fetch origin main
-            git reset --hard origin/main
-            SIGN_RESULT=committed
-            sign_and_commit
-            if [ "${SIGN_RESULT}" = "unchanged" ]; then
-              echo "themes/catalog.json.sig already matches after updating main; nothing to commit."
-              exit 0
-            fi
-          done
+      - name: Re-sign after rejected push
+        id: resign
+        if: steps.commit.outputs.needs_resign == 'true'
+        env:
+          QZ_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          set +x
+          if [ -z "${QZ_SIGNING_KEY}" ]; then
+            echo "::error::RELEASE_SIGNING_KEY disappeared before the push retry"
+            exit 1
+          fi
+          git fetch origin main
+          git reset --hard origin/main
+          "$RUNNER_TEMP/qz-sign" themes/catalog.json
+          if [ ! -s themes/catalog.json.sig ]; then
+            echo "::error::pinned signer did not write themes/catalog.json.sig"
+            exit 1
+          fi
+          cp themes/catalog.json.sig "$RUNNER_TEMP/catalog.json.sig"
+
+      - name: Verify re-signed catalog
+        if: steps.commit.outputs.needs_resign == 'true'
+        run: |
+          set -euo pipefail
+          if [ -n "${QZ_SIGNING_KEY:-}" ]; then
+            echo "::error::signature verification must not see the signing private key"
+            exit 1
+          fi
+          cp "$RUNNER_TEMP/catalog.json.sig" themes/catalog.json.sig
+          go test ./internal/themes -count=1 -v -run '^TestCommittedCatalogSignature$'
+
+      - name: Commit and push retried signature
+        id: recommit
+        if: steps.commit.outputs.needs_resign == 'true'
+        run: |
+          set -euo pipefail
+          if [ -n "${QZ_SIGNING_KEY:-}" ]; then
+            echo "::error::commit step must not see the signing private key"
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          cp "$RUNNER_TEMP/catalog.json.sig" themes/catalog.json.sig
+          git add -- themes/catalog.json.sig
+          if git diff --cached --quiet -- themes/catalog.json.sig; then
+            echo "themes/catalog.json.sig already matches after updating main; nothing to commit."
+            exit 0
+          fi
+          git commit \
+            -m "chore: 自动签名 themes/catalog.json" \
+            -m "由 Sign catalog 工作流使用现有发行签名密钥生成脱离签名。私钥不在此提交中。"
+          if git push origin HEAD:main; then
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+            echo "Pushed $(git rev-parse --short HEAD)"
+            exit 0
+          fi
           echo "::error::Could not push themes/catalog.json.sig to main. If branch protection blocks github-actions[bot], allow this workflow to push to main."
           exit 1
 
       - name: Run CI on the signature commit
-        if: steps.sign.outputs.pushed == 'true'
+        if: steps.commit.outputs.pushed == 'true' || steps.recommit.outputs.pushed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          if [ -n "${QZ_SIGNING_KEY:-}" ]; then
+            echo "::error::CI dispatch must not see the signing private key"
+            exit 1
+          fi
           # A push authenticated as GITHUB_TOKEN does not trigger on: push.
           # workflow_dispatch does, and ci.yml already accepts it.
           gh workflow run ci.yml --ref main

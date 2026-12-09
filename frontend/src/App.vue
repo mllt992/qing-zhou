@@ -5,6 +5,7 @@
         <div v-if="trialTheme" class="qz-trial-bar">
           <span>
             正在试用主题 <b>{{ trialTheme.name || trialTheme.id }}@{{ trialTheme.version }}</b>（连接真实业务数据，仅当前浏览器生效）。
+            <template v-if="trialRemain">{{ trialRemain }}</template>
             <template v-if="!trialTheme.verified">该主题未经官方目录签名校验，是以管理员完整权限运行的第三方代码，请确认来源可信。</template>
           </span>
           <div class="qz-trial-actions">
@@ -20,7 +21,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { NConfigProvider, NMessageProvider, NDialogProvider, zhCN, dateZhCN } from 'naive-ui'
 import type { GlobalThemeOverrides } from 'naive-ui'
 import { apiDelete, apiPost } from '@/api'
@@ -29,6 +30,33 @@ import { useConfigStore } from '@/stores/config'
 const runtimeTheme = (window as any).__QZ_THEME__
 const trialTheme = runtimeTheme && runtimeTheme.trial ? runtimeTheme : null
 const trialBusy = ref(false)
+const trialNow = ref(Math.floor(Date.now() / 1000))
+const trialExp = Number(trialTheme?.trialExp || 0)
+let trialTick = 0
+let trialReload = 0
+
+const trialRemain = computed(() => {
+  if (!trialExp) return ''
+  const left = trialExp - trialNow.value
+  if (left <= 0) return '试用已到期，正在恢复默认…'
+  const mins = Math.max(1, Math.ceil(left / 60))
+  return `约 ${mins} 分钟后自动恢复默认。`
+})
+
+onMounted(() => {
+  if (!trialExp) return
+  trialTick = window.setInterval(() => {
+    trialNow.value = Math.floor(Date.now() / 1000)
+  }, 30000)
+  const wait = trialExp * 1000 - Date.now() + 5000
+  trialReload = window.setTimeout(() => {
+    window.location.reload()
+  }, Math.max(0, wait))
+})
+onBeforeUnmount(() => {
+  if (trialTick) window.clearInterval(trialTick)
+  if (trialReload) window.clearTimeout(trialReload)
+})
 
 async function exitTrial() {
   trialBusy.value = true

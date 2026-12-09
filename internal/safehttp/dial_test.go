@@ -23,6 +23,45 @@ func clearProxyEnv(t *testing.T) {
 	}
 }
 
+func TestIsInternalIPCoversSpecialUseRanges(t *testing.T) {
+	cases := []struct {
+		ip       string
+		internal bool
+	}{
+		{"127.0.0.1", true},
+		{"10.1.2.3", true},
+		{"169.254.169.254", true},
+		{"100.64.1.1", true},
+		{"0.0.0.1", true},
+		{"192.0.0.8", true},
+		{"192.0.2.1", true},
+		{"192.88.99.1", true},
+		{"198.18.0.1", true},
+		{"198.51.100.1", true},
+		{"203.0.113.1", true},
+		{"224.0.0.1", true},
+		{"240.1.2.3", true},
+		{"255.255.255.255", true},
+		{"8.8.8.8", false},
+		{"1.1.1.1", false},
+		{"::1", true},
+		{"100::1", true},
+		{"2001:db8::1", true},
+		{"2001:10::1", true},
+		{"2001:20::1", true},
+		{"2001:4860:4860::8888", false},
+	}
+	for _, tc := range cases {
+		ip := net.ParseIP(tc.ip)
+		if ip == nil {
+			t.Fatalf("parse %s", tc.ip)
+		}
+		if got := IsInternalIP(ip); got != tc.internal {
+			t.Errorf("%s internal=%v want %v", tc.ip, got, tc.internal)
+		}
+	}
+}
+
 func TestDirectPrivateDialIsBlocked(t *testing.T) {
 	clearProxyEnv(t)
 	client := NewClient(2 * time.Second)

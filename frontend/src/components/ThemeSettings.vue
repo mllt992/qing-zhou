@@ -65,7 +65,7 @@
 
     <n-card size="small" title="已安装主题版本" style="margin-bottom: 14px">
       <div v-if="!state.installed.length" class="theme-empty">
-        尚未安装外部主题，当前使用内置默认（Vue 3）。可从下方目录下载，或点击右上角「离线导入 ZIP」。
+        尚未安装外部主题，当前使用内置默认（Vue 3）。官方目录发布下载地址后可在线安装；当前请使用右上角「离线导入 ZIP」。
       </div>
       <div v-else class="theme-list">
         <div v-for="item in state.installed" :key="`${item.id}@${item.version}`" class="theme-card">
@@ -229,9 +229,13 @@ const catalogTrustLabel = computed(() => {
   }
 })
 const canRollback = computed(() => !refsEqual(state.active, state.previous))
+const trialNow = ref(Date.now())
+let trialTick: number | null = null
 const trialRemainText = computed(() => {
   if (!state.trial?.exp) return ''
-  const mins = Math.max(1, Math.round((state.trial.exp - Date.now() / 1000) / 60))
+  const left = state.trial.exp - trialNow.value / 1000
+  if (left <= 0) return '试用已到期，刷新页面恢复默认'
+  const mins = Math.max(1, Math.ceil(left / 60))
   return `约 ${mins} 分钟后自动恢复默认`
 })
 
@@ -327,27 +331,37 @@ async function handleUploadFile(e: Event) {
   }
 }
 
+function startPoll(trialOnDone: boolean) {
+  stopPoll()
+  const id = job.theme_id || ''
+  const version = job.version || ''
+  pollTimer = window.setInterval(async () => {
+    try {
+      const st = await apiGet<any>('/api/admin/themes/install-status')
+      if (!st) return
+      Object.assign(job, st)
+      if (st.status === 'done') {
+        stopPoll()
+        await load(false)
+        if (trialOnDone) {
+          msg.success(`已安装 ${id}@${version}，正在开启当前浏览器试用…`)
+          await startTrial(id, version)
+        } else {
+          msg.success(`已安装 ${id}@${version}`)
+        }
+      } else if (st.status === 'error') {
+        stopPoll()
+        msg.error(st.message || '安装失败')
+      }
+    } catch {}
+  }, 1000)
+}
+
 async function installAndTry(id: string, version: string) {
   try {
     await apiPost('/api/admin/themes/install', { id, version })
     Object.assign(job, { status: 'running', theme_id: id, version, message: '正在下载主题包…' })
-    stopPoll()
-    pollTimer = window.setInterval(async () => {
-      try {
-        const st = await apiGet<any>('/api/admin/themes/install-status')
-        if (!st) return
-        Object.assign(job, st)
-        if (st.status === 'done') {
-          stopPoll()
-          msg.success(`已安装 ${id}@${version}，正在开启当前浏览器试用…`)
-          await load(false)
-          await startTrial(id, version)
-        } else if (st.status === 'error') {
-          stopPoll()
-          msg.error(st.message || '安装失败')
-        }
-      } catch {}
-    }, 1000)
+    startPoll(true)
   } catch (e: any) {
     msg.error(e?.message || '启动下载失败')
   }
@@ -490,8 +504,16 @@ function stopPoll() {
   }
 }
 
-onMounted(() => void load(false))
-onBeforeUnmount(stopPoll)
+onMounted(async () => {
+  trialTick = window.setInterval(() => { trialNow.value = Date.now() }, 30000)
+  await load(false)
+  if (job.status === 'running') startPoll(false)
+  void load(true)
+})
+onBeforeUnmount(() => {
+  stopPoll()
+  if (trialTick !== null) window.clearInterval(trialTick)
+})
 </script>
 
 <style scoped>
