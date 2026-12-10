@@ -490,6 +490,9 @@
       </n-card>
 
       <n-card v-show="activeSectionId === 'settings-template'" id="settings-template" class="settings-section" size="small">
+        <n-alert v-if="routingCapable" type="info" style="margin-bottom: 12px">
+          叠加规则（管理员 / 用户 / 预设）请到 <router-link to="/admin/routing">分流规则</router-link> 页配置；模板规则仍在这里。
+        </n-alert>
         <p style="font-size:12px;color:var(--text-3);margin-bottom:12px;">自定义 Clash/sing-box 订阅输出模板。留空使用内置默认模板；改过之后会一直沿用你的版本（升级带来的新版内置模板不会自动生效），点「恢复内置默认」即可清空覆盖、跟随内置。</p>
         <n-form label-placement="top">
           <n-form-item label="Clash 声明 UDP">
@@ -717,6 +720,7 @@ const dialog = useDialog()
 const route = useRoute()
 const router = useRouter()
 const config = useConfigStore()
+const routingCapable = computed(() => (config.config.capabilities?.routing_rules ?? 0) >= 1)
 const settingsLoaded = ref(false)
 const loadError = ref('')
 type SettingsSection = { id: string; label: string; note: string; description: string; keywords: string }

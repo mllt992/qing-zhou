@@ -1,0 +1,393 @@
+package routing
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Sing-box tags generated subscriptions already use. Clash's main selector is
+// chosen per render because a template can rename it; callers pass that name.
+const (
+	SingboxProxyTag  = "proxy"
+	SingboxDirectTag = "direct"
+	SingboxAITag     = "ai"
+)
+
+// Target names the policy groups a renderer will actually emit.
+type Target struct {
+	ClashProxy   string
+	ClashAI      string
+	SingboxProxy string
+	SingboxAI    string
+	HasAI        bool
+}
+
+// Output is the overlay fragment for one format. Empty slices mean the
+// caller must leave the document untouched.
+type Output struct {
+	Clash        []string
+	SingboxRules []map[string]any
+	SingboxSets  []map[string]any
+}
+
+// Compile turns an effective bundle into Clash lines and sing-box route rules.
+// New sing-box rules use action route / reject. geosite and geoip become remote
+// rule sets; the removed rule fields are never emitted.
+func (b *Bundle) Compile(to Target) Output {
+	if b == nil || to.SingboxProxy == "" {
+		to.SingboxProxy = SingboxProxyTag
+	}
+	if to.SingboxAI == "" {
+		to.SingboxAI = SingboxAITag
+	}
+	var out Output
+	seenSets := map[string]bool{}
+	if b == nil {
+		return out
+	}
+	for _, policy := range b.Rules {
+		action := normalizeAction(policy.Action)
+		if action == "" || policy.Doc.Empty() {
+			continue
+		}
+		if action == "ai" && !to.HasAI {
+			continue
+		}
+		clashPolicy, ok := clashPolicy(action, to)
+		if !ok {
+			continue
+		}
+		lines, rules, sets := compilePolicy(policy.ID, action, policy.Doc, clashPolicy, to)
+		out.Clash = append(out.Clash, lines...)
+		out.SingboxRules = append(out.SingboxRules, rules...)
+		for _, set := range sets {
+			tag, _ := set["tag"].(string)
+			if tag == "" || seenSets[tag] {
+				continue
+			}
+			seenSets[tag] = true
+			out.SingboxSets = append(out.SingboxSets, set)
+		}
+	}
+	return out
+}
+
+func clashPolicy(action string, to Target) (string, bool) {
+	switch action {
+	case "direct":
+		return "DIRECT", true
+	case "block":
+		return "REJECT", true
+	case "ai":
+		if !to.HasAI || to.ClashAI == "" {
+			return "", false
+		}
+		return to.ClashAI, true
+	default:
+		if to.ClashProxy == "" {
+			return "", false
+		}
+		return to.ClashProxy, true
+	}
+}
+
+func compilePolicy(id int64, action string, doc Document, clashPolicy string, to Target) ([]string, []map[string]any, []map[string]any) {
+	var lines []string
+	var rules []map[string]any
+	var sets []map[string]any
+	var plain []Rule
+	for _, rule := range doc.Rules {
+		if rule.Type == "logical" {
+			if line, ok := clashLogical(rule, clashPolicy); ok {
+				lines = append(lines, line)
+			}
+			if sb, extra := singboxRoute(id, action, rule, to); sb != nil {
+				rules = append(rules, sb)
+				sets = append(sets, extra...)
+			}
+			continue
+		}
+		plain = append(plain, rule)
+		lines = append(lines, clashSimple(rule, clashPolicy)...)
+	}
+	if len(plain) > 0 {
+		sb, extra := singboxPlain(id, action, plain, to)
+		if sb != nil {
+			rules = append(rules, sb)
+		}
+		sets = append(sets, extra...)
+	}
+	return lines, rules, sets
+}
+
+func clashSimple(rule Rule, policy string) []string {
+	var lines []string
+	add := func(kind string, values []string, noResolve bool) {
+		for _, value := range values {
+			body := clashBody(kind, value)
+			if body == "" {
+				continue
+			}
+			line := body + "," + policy
+			if noResolve {
+				line += ",no-resolve"
+			}
+			lines = append(lines, line)
+		}
+	}
+	add("domain", rule.Domain, false)
+	add("domain_suffix", rule.DomainSuffix, false)
+	add("domain_keyword", rule.DomainKeyword, false)
+	add("domain_regex", rule.DomainRegex, false)
+	add("ip_cidr", rule.IPCIDR, true)
+	add("geosite", rule.Geosite, false)
+	add("geoip", rule.GeoIP, true)
+	for _, port := range rule.Port {
+		lines = append(lines, fmt.Sprintf("DST-PORT,%d,%s", port, policy))
+	}
+	for _, rang := range rule.PortRange {
+		lines = append(lines, "DST-PORT,"+strings.ReplaceAll(rang, ":", "-")+","+policy)
+	}
+	for _, network := range rule.Network {
+		lines = append(lines, "NETWORK,"+strings.ToUpper(network)+","+policy)
+	}
+	return lines
+}
+
+func clashBody(kind, value string) string {
+	switch kind {
+	case "domain":
+		return "DOMAIN," + value
+	case "domain_suffix":
+		return "DOMAIN-SUFFIX," + value
+	case "domain_keyword":
+		return "DOMAIN-KEYWORD," + value
+	case "domain_regex":
+		return "DOMAIN-REGEX," + value
+	case "ip_cidr":
+		if strings.Contains(value, ":") {
+			return "IP-CIDR6," + value
+		}
+		return "IP-CIDR," + value
+	case "geosite":
+		return "GEOSITE," + value
+	case "geoip":
+		return "GEOIP," + value
+	default:
+		return ""
+	}
+}
+
+func clashLogical(rule Rule, policy string) (string, bool) {
+	body, noResolve, ok := clashExpr(rule)
+	if !ok {
+		return "", false
+	}
+	line := body + "," + policy
+	if noResolve {
+		line += ",no-resolve"
+	}
+	return line, true
+}
+
+func clashExpr(rule Rule) (string, bool, bool) {
+	if rule.Type == "logical" {
+		parts := make([]string, 0, len(rule.Rules))
+		noResolve := false
+		for _, child := range rule.Rules {
+			body, childNR, ok := clashExpr(child)
+			if !ok {
+				return "", false, false
+			}
+			if childNR {
+				noResolve = true
+			}
+			parts = append(parts, "("+body+")")
+		}
+		mode := strings.ToUpper(rule.Mode)
+		if mode != "AND" && mode != "OR" {
+			return "", false, false
+		}
+		body := mode + ",(" + strings.Join(parts, ",") + ")"
+		if rule.Invert {
+			body = "NOT,(" + body + ")"
+		}
+		return body, noResolve, true
+	}
+	lines := clashSimple(rule, "POLICY")
+	if len(lines) != 1 {
+		return "", false, false
+	}
+	body := strings.TrimSuffix(lines[0], ",POLICY")
+	body = strings.TrimSuffix(body, ",no-resolve")
+	noResolve := strings.HasSuffix(lines[0], ",no-resolve")
+	if rule.Invert {
+		body = "NOT,(" + body + ")"
+	}
+	return body, noResolve, body != ""
+}
+
+func singboxPlain(id int64, action string, rules []Rule, to Target) (map[string]any, []map[string]any) {
+	merged := Rule{}
+	for _, rule := range rules {
+		merged.Domain = append(merged.Domain, rule.Domain...)
+		merged.DomainSuffix = append(merged.DomainSuffix, rule.DomainSuffix...)
+		merged.DomainKeyword = append(merged.DomainKeyword, rule.DomainKeyword...)
+		merged.DomainRegex = append(merged.DomainRegex, rule.DomainRegex...)
+		merged.IPCIDR = append(merged.IPCIDR, rule.IPCIDR...)
+		merged.Geosite = append(merged.Geosite, rule.Geosite...)
+		merged.GeoIP = append(merged.GeoIP, rule.GeoIP...)
+		merged.Port = append(merged.Port, rule.Port...)
+		merged.PortRange = append(merged.PortRange, rule.PortRange...)
+		merged.Network = append(merged.Network, rule.Network...)
+	}
+	return singboxRoute(id, action, merged, to)
+}
+
+func singboxRoute(id int64, action string, rule Rule, to Target) (map[string]any, []map[string]any) {
+	var sets []map[string]any
+	headless, setTags, extra := headlessRule(id, rule, &sets)
+	if headless == nil && len(setTags) == 0 {
+		return nil, nil
+	}
+	route := map[string]any{}
+	applyAction(route, action, to)
+	if len(setTags) == 0 {
+		for k, v := range headless {
+			route[k] = v
+		}
+		return route, extra
+	}
+	tags := append([]string{}, setTags...)
+	if len(headless) > 0 {
+		inlineTag := fmt.Sprintf("qz-rs-%d", id)
+		sets = append([]map[string]any{{
+			"type": "inline", "tag": inlineTag, "rules": []any{headless},
+		}}, sets...)
+		extra = append([]map[string]any{{
+			"type": "inline", "tag": inlineTag, "rules": []any{headless},
+		}}, extra...)
+		tags = append([]string{inlineTag}, tags...)
+	}
+	if len(tags) == 1 {
+		route["rule_set"] = tags[0]
+	} else {
+		route["rule_set"] = tags
+	}
+	return route, extra
+}
+
+// headlessRule returns a sing-box headless object plus remote rule-set tags
+// referenced by geosite/geoip. The remote set objects are appended to sets.
+func headlessRule(id int64, rule Rule, sets *[]map[string]any) (map[string]any, []string, []map[string]any) {
+	if rule.Type == "logical" {
+		children := make([]any, 0, len(rule.Rules))
+		var tags []string
+		var extra []map[string]any
+		for _, child := range rule.Rules {
+			h, childTags, childSets := headlessRule(id, child, sets)
+			extra = append(extra, childSets...)
+			if h != nil {
+				children = append(children, h)
+			}
+			tags = append(tags, childTags...)
+		}
+		if len(children) == 0 && len(tags) == 0 {
+			return nil, nil, nil
+		}
+		for _, tag := range tags {
+			children = append(children, map[string]any{"rule_set": tag})
+		}
+		logical := map[string]any{"type": "logical", "mode": rule.Mode, "rules": children}
+		if rule.Invert {
+			logical["invert"] = true
+		}
+		return logical, nil, extra
+	}
+	obj := map[string]any{}
+	put := func(key string, values []string) {
+		if len(values) > 0 {
+			obj[key] = values
+		}
+	}
+	put("domain", rule.Domain)
+	put("domain_suffix", rule.DomainSuffix)
+	put("domain_keyword", rule.DomainKeyword)
+	put("domain_regex", rule.DomainRegex)
+	put("ip_cidr", rule.IPCIDR)
+	put("port_range", rule.PortRange)
+	put("network", rule.Network)
+	if len(rule.Port) == 1 {
+		obj["port"] = rule.Port[0]
+	} else if len(rule.Port) > 1 {
+		obj["port"] = rule.Port
+	}
+	var tags []string
+	var extra []map[string]any
+	for _, code := range rule.Geosite {
+		tag, set := remoteSet("geosite", code)
+		tags = append(tags, tag)
+		extra = append(extra, set)
+		*sets = append(*sets, set)
+	}
+	for _, code := range rule.GeoIP {
+		tag, set := remoteSet("geoip", code)
+		tags = append(tags, tag)
+		extra = append(extra, set)
+		*sets = append(*sets, set)
+	}
+	if len(obj) == 0 {
+		return nil, tags, extra
+	}
+	return obj, tags, extra
+}
+
+func remoteSet(kind, code string) (string, map[string]any) {
+	tag := remoteTag(kind, code)
+	return tag, map[string]any{
+		"type":            "remote",
+		"tag":             tag,
+		"format":          "binary",
+		"url":             RuleSetURL(kind, code),
+		"download_detour": SingboxProxyTag,
+	}
+}
+
+func remoteTag(kind, code string) string {
+	var b strings.Builder
+	b.WriteString("qz-")
+	b.WriteString(kind)
+	b.WriteByte('-')
+	for _, r := range strings.ToLower(code) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	return b.String()
+}
+
+// RuleSetURL is the upstream sing-box binary rule set for a geosite or geoip code.
+func RuleSetURL(kind, code string) string {
+	if kind == "geoip" {
+		return "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-" + code + ".srs"
+	}
+	return "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-" + code + ".srs"
+}
+
+func applyAction(rule map[string]any, action string, to Target) {
+	switch action {
+	case "block":
+		rule["action"] = "reject"
+	case "direct":
+		rule["action"] = "route"
+		rule["outbound"] = SingboxDirectTag
+	case "ai":
+		rule["action"] = "route"
+		rule["outbound"] = to.SingboxAI
+	default:
+		rule["action"] = "route"
+		rule["outbound"] = to.SingboxProxy
+	}
+}

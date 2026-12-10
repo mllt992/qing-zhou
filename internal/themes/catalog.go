@@ -48,15 +48,18 @@ type CatalogTheme struct {
 
 // CatalogRelease describes a pinned downloadable release with its trusted SHA-256 digest.
 type CatalogRelease struct {
-	Version         string `json:"version"`
-	APIContract     int    `json:"apiContract"`
-	ManifestVersion int    `json:"manifestVersion"`
-	MinQingzhou     string `json:"minQingzhou,omitempty"`
-	Notes           string `json:"notes,omitempty"`
-	DownloadURL     string `json:"downloadUrl"`
-	SHA256          string `json:"sha256"`
-	SizeBytes       int64  `json:"sizeBytes,omitempty"`
-	PublishedAt     string `json:"publishedAt,omitempty"`
+	Version              string         `json:"version"`
+	APIContract          int            `json:"apiContract"`
+	ManifestVersion      int            `json:"manifestVersion"`
+	MinQingzhou          string         `json:"minQingzhou,omitempty"`
+	Capabilities         map[string]int `json:"capabilities,omitempty"`
+	RequiresCapabilities map[string]int `json:"requiresCapabilities,omitempty"`
+	Compat               *Compat        `json:"compat,omitempty"`
+	Notes                string         `json:"notes,omitempty"`
+	DownloadURL          string         `json:"downloadUrl"`
+	SHA256               string         `json:"sha256"`
+	SizeBytes            int64          `json:"sizeBytes,omitempty"`
+	PublishedAt          string         `json:"publishedAt,omitempty"`
 }
 
 // InstallJobStatus reports progress of an asynchronous remote theme installation.
@@ -232,6 +235,9 @@ func (m *Manager) StartRemoteInstall(themeID, version string, rel CatalogRelease
 	}
 	if rel.APIContract != SupportedAPIContract {
 		return fmt.Errorf("%w: 主题需要 apiContract=%d，当前轻舟支持 %d", ErrUnsupportedAPI, rel.APIContract, SupportedAPIContract)
+	}
+	if err := CheckRequired(rel.RequiresCapabilities); err != nil {
+		return err
 	}
 	if strings.TrimSpace(rel.DownloadURL) == "" {
 		return errors.New("该主题版本尚未配置在线下载地址，请使用「离线上传 ZIP」导入")

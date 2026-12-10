@@ -24,7 +24,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { NConfigProvider, NMessageProvider, NDialogProvider, zhCN, dateZhCN } from 'naive-ui'
 import type { GlobalThemeOverrides } from 'naive-ui'
-import { apiDelete, apiPost } from '@/api'
+import { apiDelete, apiGet, apiPost } from '@/api'
 import { useConfigStore } from '@/stores/config'
 
 const runtimeTheme = (window as any).__QZ_THEME__
@@ -76,12 +76,28 @@ async function activateTrial() {
     const accepted = window.confirm('该主题未经官方目录签名校验。主题包会以管理员完整权限运行，只应启用来源可信的主题。确定设为全站默认？')
     if (!accepted) return
   }
+  let routingGap = false
+  try {
+    const data = await apiGet<{ installed?: Array<{ id: string; version: string; compat?: { routing_rules?: string; blocked?: boolean; warnings?: string[] } }> }>('/api/admin/themes')
+    const item = (data?.installed || []).find(theme => theme.id === trialTheme.id && theme.version === trialTheme.version)
+    if (item?.compat?.blocked) {
+      window.alert((item.compat.warnings || []).join('\n') || '该主题无法启用')
+      return
+    }
+    routingGap = !item?.compat || item.compat.routing_rules === 'missing'
+    if (routingGap) {
+      const accepted = window.confirm('该主题没有自己的分流规则界面。订阅里的分流规则仍会生效；面板托管的分流页面将在后续版本提供。确定设为全站默认？')
+      if (!accepted) return
+    }
+  } catch {
+    routingGap = true
+  }
   trialBusy.value = true
   try {
     await apiPost('/api/admin/themes/activate', {
       id: trialTheme.id,
       version: trialTheme.version,
-      confirm: !trialTheme.verified,
+      confirm: !trialTheme.verified || routingGap,
     })
     window.location.reload()
   } catch {

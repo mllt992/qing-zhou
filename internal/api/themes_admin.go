@@ -61,6 +61,34 @@ func themeNeedsConfirm(it *themes.InstalledTheme) bool {
 	return it != nil && !it.Verified
 }
 
+// confirmThemeUse enforces two independent gates: a theme that requires a
+// panel capability we do not have is refused, and a theme with no routing UI
+// (or an unverified package) must send confirm=true. Builtin activation does
+// not call this.
+func confirmThemeUse(w http.ResponseWriter, it *themes.InstalledTheme, confirm bool) bool {
+	if it == nil {
+		fail(w, http.StatusNotFound, "指定主题版本未安装或文件不完整")
+		return false
+	}
+	if err := themes.CheckRequired(it.RequiresCapabilities); err != nil {
+		fail(w, http.StatusUnprocessableEntity, err.Error())
+		return false
+	}
+	missingRouting := it.Compat == nil || it.Compat.RoutingRules == "missing"
+	if (themeNeedsConfirm(it) || missingRouting) && !confirm {
+		var parts []string
+		if themeNeedsConfirm(it) {
+			parts = append(parts, unverifiedThemeConfirmMsg)
+		}
+		if missingRouting {
+			parts = append(parts, "该主题没有自己的分流规则界面。订阅里的分流规则仍会生效；面板托管的分流页面将在后续版本提供。请在请求中设置 confirm=true 再次提交。")
+		}
+		fail(w, http.StatusBadRequest, strings.Join(parts, ""))
+		return false
+	}
+	return true
+}
+
 const unverifiedThemeConfirmMsg = "该主题未通过官方目录签名校验（离线上传，或来自未签名/自定义目录）。主题包是在浏览器中以管理员完整权限运行的第三方代码，请只确认你信任的来源。确认后请在请求中设置 confirm=true 再次提交。"
 
 func (a *API) handleAdminThemesList(w http.ResponseWriter, r *http.Request) {
@@ -119,7 +147,7 @@ func (a *API) handleAdminThemesList(w http.ResponseWriter, r *http.Request) {
 		"catalog_signature":    cat.Signature,
 		"trial":                trial,
 		"installed":            installed,
-		"catalog":              cat,
+		"catalog":              themes.WithCompat(cat),
 		"catalog_error":        catErr,
 		"install_job":          a.themes.InstallStatus(),
 		"themes_dir":           a.themes.Dir(),
@@ -140,7 +168,7 @@ func (a *API) handleAdminThemesCatalog(w http.ResponseWriter, r *http.Request) {
 		catErr = err.Error()
 	}
 	ok(w, J{
-		"catalog":           cat,
+		"catalog":           themes.WithCompat(cat),
 		"catalog_error":     catErr,
 		"catalog_trust":     cat.Trust,
 		"catalog_signature": cat.Signature,
@@ -315,8 +343,7 @@ func (a *API) handleAdminThemeStartTrial(w http.ResponseWriter, r *http.Request)
 		fail(w, http.StatusNotFound, "指定主题版本未安装或文件不完整")
 		return
 	}
-	if themeNeedsConfirm(it) && !req.Confirm {
-		fail(w, http.StatusBadRequest, unverifiedThemeConfirmMsg)
+	if !confirmThemeUse(w, it, req.Confirm) {
 		return
 	}
 	uid, _ := r.Context().Value(ctxUserID).(int64)
@@ -382,8 +409,7 @@ func (a *API) handleAdminThemeActivate(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusNotFound, "指定主题版本未安装或文件不完整，无法启用")
 			return
 		}
-		if themeNeedsConfirm(it) && !req.Confirm {
-			fail(w, http.StatusBadRequest, unverifiedThemeConfirmMsg)
+		if !confirmThemeUse(w, it, req.Confirm) {
 			return
 		}
 	}

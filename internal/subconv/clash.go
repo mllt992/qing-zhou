@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"qingzhou/internal/routing"
 )
 
 // Clash renders a mihomo/Clash YAML config, merging the anti-leak template
@@ -28,6 +30,9 @@ type ClashOptions struct {
 	// that would otherwise advertise UDP. Egress-blocked nodes still force
 	// udp:false when the key is already present. Default false = historical.
 	DisableUDP bool
+	// Overlay is nil unless a cn-direct or legacy subscription has rules.
+	// proxy-all must pass nil; applyClashOverlay also refuses that profile.
+	Overlay *routing.Bundle
 }
 
 // ClashWithOptions is ClashWithProfile plus render toggles.
@@ -126,6 +131,9 @@ func clashWithProfile(proxies []*Proxy, template string, profile RoutingProfile,
 			}
 		}
 		doc["rules"] = keptRules
+	}
+	if opt.Overlay != nil && profile != ProfileProxyAll {
+		applyClashOverlay(doc, opt.Overlay, primary, len(sg.ai) > 0)
 	}
 	if profile != ProfileLegacy {
 		applyClashRoutingProfile(doc, profile, primary)

@@ -137,6 +137,9 @@ func (a *API) handleConfig(w http.ResponseWriter, r *http.Request) {
 		"help_docs_url":           helpURL,
 		"brand_icon_data_uri":     brandIcon,
 		"app_version":             version.Current(),
+		// Additive capability map. Missing on older panels means unsupported.
+		// apiContract stays 1; themes probe this instead of a contract bump.
+		"capabilities": themes.PanelCapabilities,
 	})
 }
 

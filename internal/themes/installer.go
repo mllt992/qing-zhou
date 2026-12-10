@@ -413,21 +413,25 @@ func writeMetaFile(dir string, meta storedMeta) error {
 
 func metaToInstalled(meta storedMeta) InstalledTheme {
 	it := InstalledTheme{
-		ID:          meta.Manifest.ID,
-		Version:     meta.Manifest.Version,
-		Name:        meta.Manifest.Name,
-		Author:      meta.Manifest.Author,
-		Description: meta.Manifest.Description,
-		APIContract: meta.Manifest.APIContract,
-		Entry:       meta.Manifest.Entry,
-		Pages:       meta.Manifest.Pages,
-		SHA256:      meta.SHA256,
-		InstalledAt: meta.InstalledAt,
-		Source:      meta.Source,
-		Verified:    meta.Verified,
-		FileCount:   meta.FileCount,
-		TotalBytes:  meta.TotalBytes,
+		ID:                   meta.Manifest.ID,
+		Version:              meta.Manifest.Version,
+		Name:                 meta.Manifest.Name,
+		Author:               meta.Manifest.Author,
+		Description:          meta.Manifest.Description,
+		APIContract:          meta.Manifest.APIContract,
+		Entry:                meta.Manifest.Entry,
+		Pages:                meta.Manifest.Pages,
+		Capabilities:         meta.Manifest.Capabilities,
+		RequiresCapabilities: meta.Manifest.RequiresCapabilities,
+		MinQingzhou:          meta.Manifest.MinQingzhou,
+		SHA256:               meta.SHA256,
+		InstalledAt:          meta.InstalledAt,
+		Source:               meta.Source,
+		Verified:             meta.Verified,
+		FileCount:            meta.FileCount,
+		TotalBytes:           meta.TotalBytes,
 	}
+	it.Annotate()
 	if meta.Manifest.Preview != "" {
 		it.PreviewURL = (ThemeRef{ID: it.ID, Version: it.Version}).AssetBasePath() + meta.Manifest.Preview
 	}

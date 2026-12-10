@@ -80,19 +80,21 @@
                   <n-tag v-if="isTrial(item)" size="small" type="warning" style="margin-left: 6px">试用中</n-tag>
                   <n-tag v-if="item.verified" size="small" type="info" style="margin-left: 6px">官方签名已校验</n-tag>
                   <n-tag v-else size="small" type="warning" style="margin-left: 6px">未验证来源</n-tag>
+                  <n-tag v-if="routingTag(item)" size="small" :type="routingTag(item)!.type" style="margin-left: 6px">{{ routingTag(item)!.text }}</n-tag>
                 </div>
                 <div class="theme-meta">作者：{{ item.author }} · 契约 v{{ item.apiContract }} · {{ formatSize(item.total_bytes) }}</div>
               </div>
               <p v-if="item.description" class="theme-desc">{{ item.description }}</p>
+              <p v-if="compatWarnings(item).length" class="theme-meta">{{ compatWarnings(item).join(' ') }}</p>
               <div class="theme-sha">SHA-256: <code>{{ item.sha256.slice(0, 16) }}…</code></div>
               <n-space :size="8" style="margin-top: 10px" wrap>
-                <n-button size="small" :loading="busyKey === `trial:${item.id}@${item.version}`" @click="startTrial(item.id, item.version)">
+                <n-button size="small" :disabled="item.compat?.blocked" :loading="busyKey === `trial:${item.id}@${item.version}`" @click="startTrial(item.id, item.version)">
                   在本浏览器试用
                 </n-button>
                 <n-button
                   size="small"
                   type="primary"
-                  :disabled="isRef(state.active, item)"
+                  :disabled="isRef(state.active, item) || item.compat?.blocked"
                   :loading="busyKey === `activate:${item.id}@${item.version}`"
                   @click="activateTheme(item.id, item.version)"
                 >
@@ -133,6 +135,7 @@
             <div>
               <b>v{{ rel.version }}</b>
               <span class="theme-meta"> · 适配轻舟 {{ rel.minQingzhou || 'v0.3+' }} · 契约 v{{ rel.apiContract }}</span>
+              <n-tag v-if="routingTag(rel)" size="small" :type="routingTag(rel)!.type" style="margin-left: 6px">{{ routingTag(rel)!.text }}</n-tag>
               <div v-if="rel.notes" class="theme-notes">{{ rel.notes }}</div>
             </div>
             <n-space :size="6" align="center">
@@ -150,6 +153,7 @@
                 v-else-if="rel.downloadUrl && rel.sha256"
                 size="small"
                 type="primary"
+                :disabled="rel.compat?.blocked"
                 :loading="job.status === 'running' && job.theme_id === t.id && job.version === rel.version"
                 @click="installAndTry(t.id, rel.version)"
               >
@@ -254,6 +258,44 @@ function refsEqual(a?: ThemeRef | null, b?: ThemeRef | null) {
 
 function isRef(ref: ThemeRef, item: { id: string; version: string }) {
   return !isBuiltin(ref) && ref.id === item.id && ref.version === item.version
+}
+
+function routingTag(item?: { compat?: { routing_rules?: string; blocked?: boolean }; capabilities?: Record<string, number> } | null) {
+  const compat = item?.compat
+  if (!compat) return null
+  if (compat.blocked) return { type: 'default' as const, text: '需要升级面板' }
+  if (compat.routing_rules === 'ok') {
+    const version = item?.capabilities?.routing_rules || 1
+    return { type: 'success' as const, text: `已适配分流规则 v${version}` }
+  }
+  if (compat.routing_rules === 'newer') return { type: 'warning' as const, text: '分流接口较新' }
+  return { type: 'warning' as const, text: '未适配分流规则' }
+}
+function compatWarnings(item?: { compat?: { warnings?: string[] } }) {
+  return item?.compat?.warnings || []
+}
+function needsRoutingConfirm(item?: { compat?: { routing_rules?: string; blocked?: boolean } } | null) {
+  if (item?.compat?.blocked) return false
+  return !item?.compat || item.compat.routing_rules === 'missing'
+}
+function confirmRouting(action: string) {
+  return new Promise<boolean>((resolve) => {
+    let settled = false
+    const finish = (ok: boolean) => {
+      if (settled) return
+      settled = true
+      resolve(ok)
+    }
+    dialog.warning({
+      title: '该主题未适配分流规则',
+      content: `该主题没有自己的分流规则界面。订阅里的分流规则仍会生效；面板托管的分流页面将在后续版本提供。确定继续「${action}」？`,
+      positiveText: '继续',
+      negativeText: '取消',
+      onPositiveClick: () => finish(true),
+      onNegativeClick: () => finish(false),
+      onClose: () => finish(false),
+    })
+  })
 }
 
 function isTrial(item: { id: string; version: string }) {
@@ -393,14 +435,23 @@ function confirmUnverified(action: string) {
 
 async function startTrial(id: string, version: string) {
   const installed = installedTheme(id, version)
+  if (installed?.compat?.blocked) {
+    msg.error(compatWarnings(installed).join(' ') || '该主题无法启用')
+    return
+  }
   const unverified = !installed?.verified
+  const routingGap = needsRoutingConfirm(installed)
   if (unverified) {
     const accepted = await confirmUnverified('试用')
     if (!accepted) return
   }
+  if (routingGap) {
+    const accepted = await confirmRouting('试用')
+    if (!accepted) return
+  }
   busyKey.value = `trial:${id}@${version}`
   try {
-    await apiPost('/api/admin/themes/trial', { id, version, confirm: unverified })
+    await apiPost('/api/admin/themes/trial', { id, version, confirm: unverified || routingGap })
     msg.success('已开启当前浏览器试用（连接真实数据），正在刷新…')
     window.setTimeout(() => window.location.reload(), 400)
   } catch (e: any) {
@@ -425,7 +476,12 @@ async function stopTrial() {
 
 function activateTheme(id: string, version: string) {
   const installed = installedTheme(id, version)
+  if (installed?.compat?.blocked) {
+    msg.error(compatWarnings(installed).join(' ') || '该主题无法启用')
+    return
+  }
   const unverified = !installed?.verified
+  const routingGap = needsRoutingConfirm(installed)
   dialog.warning({
     title: '设为全站默认主题',
     content: `确认将全站默认前端切换为 ${id}@${version} 吗？新打开或刷新的访客将立即使用该主题，旧标签页不受影响。`,
@@ -436,9 +492,13 @@ function activateTheme(id: string, version: string) {
         const accepted = await confirmUnverified('设为全站默认')
         if (!accepted) return
       }
+      if (routingGap) {
+        const accepted = await confirmRouting('设为全站默认')
+        if (!accepted) return
+      }
       busyKey.value = `activate:${id}@${version}`
       try {
-        await apiPost('/api/admin/themes/activate', { id, version, confirm: unverified })
+        await apiPost('/api/admin/themes/activate', { id, version, confirm: unverified || routingGap })
         msg.success('已设为全站默认主题，正在刷新…')
         window.setTimeout(() => window.location.reload(), 400)
       } catch (e: any) {
