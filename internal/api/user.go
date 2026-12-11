@@ -16,6 +16,7 @@ import (
 
 	"qingzhou/internal/auth"
 	"qingzhou/internal/idgen"
+	"qingzhou/internal/routing"
 	"qingzhou/internal/store"
 	"qingzhou/internal/subconv"
 )
@@ -1134,10 +1135,22 @@ func (a *API) handleSub(w http.ResponseWriter, r *http.Request) {
 	}
 	// ?tun_stack=gvisor keeps tun.stack for sing-box ≤1.14; default omits it
 	// (1.15 deprecated / 1.17 removed). See issue #52 / SingboxOptions.
+	// proxy-all never consults the rule library: the whole point of that profile
+	// is a byte-identical "send everything through the proxy" document.
+	var overlay *routing.Bundle
+	if profile != subconv.ProfileProxyAll {
+		bundle, bundleErr := a.st.RoutingBundle(u.ID)
+		if bundleErr != nil {
+			log.Printf("routing overlay (user %d): %v", u.ID, bundleErr)
+		} else {
+			overlay = bundle
+		}
+	}
 	body, ctype, err := subconv.RenderWithOptions(format, links, aiNodes, clashTpl, singboxTpl, subURL, subconv.RenderOptions{
 		Profile:               profile,
 		ClashDisableUDP:       !clashUDP,
 		SingboxLegacyTUNStack: subconv.WantSingboxLegacyTUNStack(r.URL.Query().Get("tun_stack")),
+		Overlay:               overlay,
 	})
 	if err != nil {
 		http.Error(w, "render error", http.StatusBadGateway)

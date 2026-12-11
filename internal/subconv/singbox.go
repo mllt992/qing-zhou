@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net"
 	"strings"
+
+	"qingzhou/internal/routing"
 )
 
 // SingboxOptions tunes sing-box subscription rendering beyond the routing profile.
@@ -15,6 +17,8 @@ type SingboxOptions struct {
 	// 轻舟 strategy: new/default subscriptions omit stack; 1.14 users opt in via
 	// ?tun_stack=gvisor on the subscription URL.
 	LegacyTUNStack bool
+	// Overlay is nil unless a cn-direct or legacy subscription has rules.
+	Overlay *routing.Bundle
 }
 
 // Singbox renders a sing-box JSON config: a "proxy" selector over the parsed
@@ -117,6 +121,9 @@ func singboxWithProfile(proxies []*Proxy, template string, profile RoutingProfil
 	all = append(all, outs...)
 	all = append(all, map[string]any{"type": "direct", "tag": "direct"})
 	doc["outbounds"] = all
+	if opt.Overlay != nil && profile != ProfileProxyAll {
+		applySingboxOverlay(doc, opt.Overlay, len(sg.ai) > 0)
+	}
 	if profile != ProfileLegacy {
 		applySingboxRoutingProfile(doc, profile)
 	}

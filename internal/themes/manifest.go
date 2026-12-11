@@ -73,36 +73,42 @@ func (r ThemeRef) AssetBasePath() string {
 
 // Manifest models theme.json inside a theme bundle ZIP.
 type Manifest struct {
-	ManifestVersion int      `json:"manifestVersion"`
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	Version         string   `json:"version"`
-	Author          string   `json:"author"`
-	Description     string   `json:"description,omitempty"`
-	APIContract     int      `json:"apiContract"`
-	Entry           string   `json:"entry"`
-	Pages           []string `json:"pages"`
-	Preview         string   `json:"preview,omitempty"`
-	MinQingzhou     string   `json:"minQingzhou,omitempty"`
+	ManifestVersion      int            `json:"manifestVersion"`
+	ID                   string         `json:"id"`
+	Name                 string         `json:"name"`
+	Version              string         `json:"version"`
+	Author               string         `json:"author"`
+	Description          string         `json:"description,omitempty"`
+	APIContract          int            `json:"apiContract"`
+	Entry                string         `json:"entry"`
+	Pages                []string       `json:"pages"`
+	Preview              string         `json:"preview,omitempty"`
+	MinQingzhou          string         `json:"minQingzhou,omitempty"`
+	Capabilities         map[string]int `json:"capabilities,omitempty"`
+	RequiresCapabilities map[string]int `json:"requiresCapabilities,omitempty"`
 }
 
 // InstalledTheme describes a validated theme version residing on disk.
 type InstalledTheme struct {
-	ID          string   `json:"id"`
-	Version     string   `json:"version"`
-	Name        string   `json:"name"`
-	Author      string   `json:"author"`
-	Description string   `json:"description,omitempty"`
-	APIContract int      `json:"apiContract"`
-	Entry       string   `json:"entry"`
-	Pages       []string `json:"pages"`
-	PreviewURL  string   `json:"preview_url,omitempty"`
-	SHA256      string   `json:"sha256"`
-	InstalledAt int64    `json:"installed_at"`
-	Source      string   `json:"source"`   // "catalog" | "upload" | "local"
-	Verified    bool     `json:"verified"` // matches official catalog digest
-	FileCount   int      `json:"file_count"`
-	TotalBytes  int64    `json:"total_bytes"`
+	ID                   string         `json:"id"`
+	Version              string         `json:"version"`
+	Name                 string         `json:"name"`
+	Author               string         `json:"author"`
+	Description          string         `json:"description,omitempty"`
+	APIContract          int            `json:"apiContract"`
+	Entry                string         `json:"entry"`
+	Pages                []string       `json:"pages"`
+	PreviewURL           string         `json:"preview_url,omitempty"`
+	Capabilities         map[string]int `json:"capabilities,omitempty"`
+	RequiresCapabilities map[string]int `json:"requires_capabilities,omitempty"`
+	MinQingzhou          string         `json:"min_qingzhou,omitempty"`
+	Compat               *Compat        `json:"compat,omitempty"`
+	SHA256               string         `json:"sha256"`
+	InstalledAt          int64          `json:"installed_at"`
+	Source               string         `json:"source"`   // "catalog" | "upload" | "local"
+	Verified             bool           `json:"verified"` // matches official catalog digest
+	FileCount            int            `json:"file_count"`
+	TotalBytes           int64          `json:"total_bytes"`
 }
 
 // ValidateID checks that an external theme ID is safe for filesystem and URL paths.
@@ -194,5 +200,26 @@ func ValidateManifest(m *Manifest) error {
 		return fmt.Errorf("%w: 首版主题必须完整覆盖 public、user、admin 三个区域", ErrInvalidManifest)
 	}
 	m.Pages = []string{"public", "user", "admin"}
+	if err := validateCapabilityMap(m.Capabilities); err != nil {
+		return err
+	}
+	if err := validateCapabilityMap(m.RequiresCapabilities); err != nil {
+		return err
+	}
+	if err := CheckRequired(m.RequiresCapabilities); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateCapabilityMap(values map[string]int) error {
+	for name, n := range values {
+		if strings.TrimSpace(name) == "" {
+			return fmt.Errorf("%w: 能力名不能为空", ErrInvalidManifest)
+		}
+		if n < 0 {
+			return fmt.Errorf("%w: 能力 %s 的版本不能为负数", ErrInvalidManifest, name)
+		}
+	}
 	return nil
 }

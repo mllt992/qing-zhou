@@ -254,11 +254,18 @@ func TestSignedOfficialCatalogSkipsConfirm(t *testing.T) {
 		t.Fatalf("signed catalog install should be verified: %+v %v", installed, err)
 	}
 
+	// A verified package skips the trust prompt, but a theme that does not
+	// declare a routing UI still needs an explicit confirm before it becomes
+	// the site default.
 	trial := postTheme(t, router, adminTok, "/api/admin/themes/trial", `{"id":"signed-theme","version":"1.0.0"}`)
-	if trial.Code != http.StatusOK {
-		t.Fatalf("verified trial must not require confirm: %d %s", trial.Code, trial.Body.String())
+	if trial.Code != http.StatusBadRequest || !strings.Contains(trial.Body.String(), "分流规则") || strings.Contains(trial.Body.String(), "未通过官方目录签名校验") {
+		t.Fatalf("verified theme still needs a routing confirm, not a trust confirm: %d %s", trial.Code, trial.Body.String())
 	}
-	activated := postTheme(t, router, adminTok, "/api/admin/themes/activate", `{"id":"signed-theme","version":"1.0.0"}`)
+	trial = postTheme(t, router, adminTok, "/api/admin/themes/trial", `{"id":"signed-theme","version":"1.0.0","confirm":true}`)
+	if trial.Code != http.StatusOK {
+		t.Fatalf("verified trial with routing confirm: %d %s", trial.Code, trial.Body.String())
+	}
+	activated := postTheme(t, router, adminTok, "/api/admin/themes/activate", `{"id":"signed-theme","version":"1.0.0","confirm":true}`)
 	if activated.Code != http.StatusOK || themeState(t, app.themeState).Active.ID != "signed-theme" {
 		t.Fatalf("verified activate: %d %s", activated.Code, activated.Body.String())
 	}

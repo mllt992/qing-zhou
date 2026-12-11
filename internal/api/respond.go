@@ -23,3 +23,9 @@ func ok(w http.ResponseWriter, data any) {
 func fail(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, J{"code": status, "msg": msg, "data": nil})
 }
+
+// failData is fail with a non-nil data object. Field-level routing errors use
+// data.issues; existing callers of fail keep data null.
+func failData(w http.ResponseWriter, status int, msg string, data any) {
+	writeJSON(w, status, J{"code": status, "msg": msg, "data": data})
+}

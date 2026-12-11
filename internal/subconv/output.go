@@ -3,6 +3,8 @@ package subconv
 import (
 	"encoding/base64"
 	"strings"
+
+	"qingzhou/internal/routing"
 )
 
 // Format constants.
@@ -116,14 +118,28 @@ type RenderOptions struct {
 	// SingboxLegacyTUNStack emits tun.stack=gvisor (?tun_stack=gvisor) for
 	// sing-box ≤1.14 clients. Default false omits stack (1.15+ / 1.17 removal).
 	SingboxLegacyTUNStack bool
+	// Overlay is applied only for cn-direct and legacy subscriptions. A nil or
+	// empty bundle leaves the renderer on its previous path. proxy-all ignores
+	// the field even when it is set.
+	Overlay *routing.Bundle
+}
+
+// activeOverlay is the bundle that may change bytes. proxy-all and an empty
+// bundle both return nil so the historical renderer stays byte-identical.
+func (opt RenderOptions) activeOverlay() *routing.Bundle {
+	if opt.Profile == ProfileProxyAll || opt.Overlay == nil || opt.Overlay.Empty() {
+		return nil
+	}
+	return opt.Overlay
 }
 
 // RenderWithOptions is the full render entry used by the subscription handler.
 func RenderWithOptions(format string, links []string, aiNodes map[string]bool, clashTpl, singboxTpl, subURL string, opt RenderOptions) (body string, contentType string, err error) {
 	profile := opt.Profile
-	clashOpt := ClashOptions{DisableUDP: opt.ClashDisableUDP}
-	sbOpt := SingboxOptions{LegacyTUNStack: opt.SingboxLegacyTUNStack}
-	if profile == ProfileLegacy && !opt.ClashDisableUDP && !opt.SingboxLegacyTUNStack {
+	overlay := opt.activeOverlay()
+	clashOpt := ClashOptions{DisableUDP: opt.ClashDisableUDP, Overlay: overlay}
+	sbOpt := SingboxOptions{LegacyTUNStack: opt.SingboxLegacyTUNStack, Overlay: overlay}
+	if profile == ProfileLegacy && !opt.ClashDisableUDP && !opt.SingboxLegacyTUNStack && overlay == nil {
 		return Render(format, links, aiNodes, clashTpl, singboxTpl, subURL)
 	}
 	if profile == ProfileLegacy {

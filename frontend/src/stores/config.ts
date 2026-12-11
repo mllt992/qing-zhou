@@ -21,6 +21,8 @@ export interface SiteConfig {
   help_docs_mode: string
   help_docs_url: string
   brand_icon_data_uri: string
+  // Absent on an older panel. 0 or missing hides routing UI instead of calling a 404.
+  capabilities?: Record<string, number>
 }
 
 export const useConfigStore = defineStore('config', () => {

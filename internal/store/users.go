@@ -384,6 +384,24 @@ func (s *Store) DeleteUser(id int64) error {
 			return err
 		}
 	}
+	// User-owned routing rows are not financial history. Preferences for admin
+	// rules are removed too; the admin rules themselves stay.
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`DELETE FROM routing_user_prefs WHERE user_id=?`, []any{id}},
+		{`DELETE FROM routing_user_prefs WHERE policy_id IN (
+			SELECT id FROM routing_policies WHERE owner_user_id=?
+			OR rule_set_id IN (SELECT id FROM routing_rule_sets WHERE owner_user_id=?))`, []any{id, id}},
+		{`DELETE FROM routing_policies WHERE owner_user_id=? OR rule_set_id IN (
+			SELECT id FROM routing_rule_sets WHERE owner_user_id=?)`, []any{id, id}},
+		{`DELETE FROM routing_rule_sets WHERE owner_user_id=?`, []any{id}},
+	} {
+		if _, err := tx.Exec(q.sql, q.args...); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 

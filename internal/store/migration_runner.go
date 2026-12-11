@@ -77,6 +77,10 @@ func (s *Store) migrations() []migration {
 		{20, "email_rebind_session", func(tx *sql.Tx) error {
 			return execLegacyStatement(tx, `ALTER TABLE email_tokens ADD COLUMN session_jti TEXT NOT NULL DEFAULT ''`)
 		}},
+		{21, "routing_rules", func(tx *sql.Tx) error {
+			_, err := tx.Exec(routingSchema)
+			return err
+		}},
 	}
 }
 
