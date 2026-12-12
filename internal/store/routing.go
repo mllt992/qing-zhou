@@ -807,8 +807,8 @@ func (s *Store) RoutingBundle(userID int64) (*routing.Bundle, error) {
 	if err := prefRows.Err(); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(`SELECT p.id, p.owner_type, p.owner_user_id, p.action, p.tier, p.user_control, p.sort_order,
-		rs.content_json, rs.opaque
+	rows, err := s.db.Query(`SELECT p.id, p.rule_set_id, p.owner_type, p.owner_user_id, p.action, p.tier, p.user_control, p.sort_order,
+		rs.content_json, rs.opaque, rs.entry_count, rs.byte_size, rs.source_format
 		FROM routing_policies p
 		JOIN routing_rule_sets rs ON rs.id=p.rule_set_id
 		WHERE p.enabled=1`)
@@ -823,26 +823,32 @@ func (s *Store) RoutingBundle(userID int64) (*routing.Bundle, error) {
 	}
 	var picked []row
 	for rows.Next() {
-		var id, ownerUser sql.NullInt64
-		var ownerType, action, tier, control, content string
-		var sort, opaque int
-		if err := rows.Scan(&id, &ownerType, &ownerUser, &action, &tier, &control, &sort, &content, &opaque); err != nil {
+		var id, setID, ownerUser sql.NullInt64
+		var ownerType, action, tier, control, content, format string
+		var sort, opaque, entries, size int
+		if err := rows.Scan(&id, &setID, &ownerType, &ownerUser, &action, &tier, &control, &sort, &content, &opaque, &entries, &size, &format); err != nil {
 			return nil, err
-		}
-		if opaque != 0 {
-			continue
 		}
 		if !policyApplies(ownerType, ownerUser.Int64, userID, control, id.Int64, prefs, userRules) {
 			continue
 		}
-		var doc routing.Document
-		if err := json.Unmarshal([]byte(content), &doc); err != nil || doc.Empty() {
+		rule := routing.PolicyRule{
+			ID: id.Int64, SetID: setID.Int64, Action: action, Opaque: opaque != 0, RawFormat: format,
+			EntryCount: entries, ByteSize: size,
+		}
+		if !rule.Opaque && !rule.Hosted() {
+			if err := json.Unmarshal([]byte(content), &rule.Doc); err != nil || rule.Doc.Empty() {
+				continue
+			}
+		} else if !rule.Opaque && content != "" && rule.Hosted() {
+			// Keep the document empty in the subscription path. The panel hosts it.
+		} else if rule.Opaque && format != "singbox-srs" && !strings.HasPrefix(format, "singbox") {
 			continue
 		}
-		picked = append(picked, row{
-			rule: routing.PolicyRule{ID: id.Int64, Action: action, Doc: doc},
-			tier: tier, sort: sort,
-		})
+		if rule.Doc.Empty() && !rule.Opaque && !rule.Hosted() {
+			continue
+		}
+		picked = append(picked, row{rule: rule, tier: tier, sort: sort})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

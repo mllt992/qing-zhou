@@ -103,6 +103,7 @@ func main() {
 	}()
 
 	app.StartSourceSync(ctx, time.Hour, &bgWG)
+	app.StartRoutingRefresh(ctx, time.Hour)
 	app.StartMaintenance(ctx, time.Hour)
 	app.StartMonitorTasks(ctx)
 	app.StartHostedProbeSync(ctx)

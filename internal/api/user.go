@@ -1144,6 +1144,9 @@ func (a *API) handleSub(w http.ResponseWriter, r *http.Request) {
 			log.Printf("routing overlay (user %d): %v", u.ID, bundleErr)
 		} else {
 			overlay = bundle
+			if overlay != nil {
+				overlay.AssetBase = a.publicBase(r) + "/sub/" + token + "/rules"
+			}
 		}
 	}
 	body, ctype, err := subconv.RenderWithOptions(format, links, aiNodes, clashTpl, singboxTpl, subURL, subconv.RenderOptions{

@@ -20,14 +20,21 @@ type Target struct {
 	SingboxProxy string
 	SingboxAI    string
 	HasAI        bool
+	// AssetBase is the panel prefix used for large and opaque rule sets.
+	// New remote sets omit download_detour; that field is deprecated.
+	AssetBase string
 }
 
 // Output is the overlay fragment for one format. Empty slices mean the
 // caller must leave the document untouched.
 type Output struct {
-	Clash        []string
-	SingboxRules []map[string]any
-	SingboxSets  []map[string]any
+	Clash          []string
+	ClashProviders map[string]any
+	ClashNotes     []string
+	SingboxRules   []map[string]any
+	SingboxSets    []map[string]any
+	Surge          []string
+	SurgeNotes     []string
 }
 
 // Compile turns an effective bundle into Clash lines and sing-box route rules.
@@ -47,7 +54,7 @@ func (b *Bundle) Compile(to Target) Output {
 	}
 	for _, policy := range b.Rules {
 		action := normalizeAction(policy.Action)
-		if action == "" || policy.Doc.Empty() {
+		if action == "" || (policy.Doc.Empty() && !policy.Opaque && !policy.Hosted()) {
 			continue
 		}
 		if action == "ai" && !to.HasAI {
@@ -57,7 +64,13 @@ func (b *Bundle) Compile(to Target) Output {
 		if !ok {
 			continue
 		}
+		if policy.Opaque || (policy.Hosted() && strings.TrimSpace(to.AssetBase) != "") {
+			compileHosted(&out, policy, action, clashPolicy, to)
+			continue
+		}
 		lines, rules, sets := compilePolicy(policy.ID, action, policy.Doc, clashPolicy, to)
+		out.Surge = append(out.Surge, surgeSimple(policy.Doc, surgePolicyName(action, to))...)
+		out.SurgeNotes = append(out.SurgeNotes, surgeSkipped(policy.Doc)...)
 		out.Clash = append(out.Clash, lines...)
 		out.SingboxRules = append(out.SingboxRules, rules...)
 		for _, set := range sets {
@@ -374,6 +387,140 @@ func RuleSetURL(kind, code string) string {
 		return "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-" + code + ".srs"
 	}
 	return "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-" + code + ".srs"
+}
+
+func compileHosted(out *Output, policy PolicyRule, action, clashName string, to Target) {
+	assetID := policy.SetID
+	if assetID == 0 {
+		assetID = policy.ID
+	}
+	tag := fmt.Sprintf("qz-rs-%d", assetID)
+	base := strings.TrimRight(strings.TrimSpace(to.AssetBase), "/")
+	ext := "json"
+	format := "source"
+	if policy.Opaque {
+		ext = "srs"
+		format = "binary"
+	}
+	url := base + "/" + fmt.Sprintf("%d.%s", assetID, ext)
+	if policy.Opaque {
+		out.ClashNotes = append(out.ClashNotes, "规则「"+tag+"」是 sing-box 二进制规则集，Clash 中不可用")
+		out.SurgeNotes = append(out.SurgeNotes, "规则 "+tag+" 是 sing-box 二进制规则集，Surge 中不可用")
+	} else {
+		out.Clash = append(out.Clash, "RULE-SET,"+tag+","+clashName)
+		if out.ClashProviders == nil {
+			out.ClashProviders = map[string]any{}
+		}
+		out.ClashProviders[tag] = map[string]any{
+			"type": "http", "behavior": "classical", "format": "yaml",
+			"url":  base + "/" + fmt.Sprintf("%d.yaml", assetID),
+			"path": "./" + tag + ".yaml", "interval": 86400,
+		}
+		surgeName := surgePolicyName(action, to)
+		if surgeName != "" {
+			out.Surge = append(out.Surge, "RULE-SET,"+base+"/"+fmt.Sprintf("%d.list", assetID)+","+surgeName+",update-interval=86400")
+		}
+	}
+	rule := map[string]any{"rule_set": tag}
+	applyAction(rule, action, to)
+	out.SingboxRules = append(out.SingboxRules, rule)
+	// Panel-hosted sets do not set download_detour. sing-box 1.14 deprecates it
+	// and 1.16 removes it; the panel address is fetched by the client directly.
+	out.SingboxSets = append(out.SingboxSets, map[string]any{
+		"type": "remote", "tag": tag, "format": format, "url": url,
+	})
+}
+
+func surgePolicyName(action string, to Target) string {
+	switch action {
+	case "direct":
+		return "DIRECT"
+	case "block":
+		return "REJECT"
+	case "ai":
+		if !to.HasAI || to.ClashAI == "" {
+			return ""
+		}
+		return to.ClashAI
+	default:
+		return to.ClashProxy
+	}
+}
+
+func surgeSimple(doc Document, policy string) []string {
+	if policy == "" {
+		return nil
+	}
+	var lines []string
+	var walk func(Rule)
+	walk = func(rule Rule) {
+		if rule.Type == "logical" {
+			return
+		}
+		add := func(kind string, values []string) {
+			for _, value := range values {
+				if !surgeSafe(value) {
+					continue
+				}
+				lines = append(lines, kind+","+value+","+policy)
+			}
+		}
+		add("DOMAIN", rule.Domain)
+		add("DOMAIN-SUFFIX", rule.DomainSuffix)
+		add("DOMAIN-KEYWORD", rule.DomainKeyword)
+		for _, value := range rule.IPCIDR {
+			if !surgeSafe(value) {
+				continue
+			}
+			kind := "IP-CIDR"
+			if strings.Contains(value, ":") {
+				kind = "IP-CIDR6"
+			}
+			lines = append(lines, kind+","+value+","+policy)
+		}
+		for _, code := range rule.GeoIP {
+			if surgeSafe(code) {
+				lines = append(lines, "GEOIP,"+code+","+policy)
+			}
+		}
+	}
+	for _, rule := range doc.Rules {
+		walk(rule)
+	}
+	return lines
+}
+
+func surgeSkipped(doc Document) []string {
+	var notes []string
+	geo, regex := 0, 0
+	var walk func(Rule)
+	walk = func(rule Rule) {
+		if rule.Type == "logical" {
+			for _, child := range rule.Rules {
+				walk(child)
+			}
+			return
+		}
+		geo += len(rule.Geosite)
+		regex += len(rule.DomainRegex)
+	}
+	for _, rule := range doc.Rules {
+		walk(rule)
+	}
+	if geo > 0 {
+		notes = append(notes, fmt.Sprintf("跳过 %d 条 geosite：Surge 没有对应规则，请改用域名列表", geo))
+	}
+	if regex > 0 {
+		notes = append(notes, fmt.Sprintf("跳过 %d 条域名正则：Surge 不支持", regex))
+	}
+	return notes
+}
+
+func surgeSafe(value string) bool {
+	if value == "" {
+		return false
+	}
+	return !strings.ContainsAny(value, ",=\n\r#;")
 }
 
 func applyAction(rule map[string]any, action string, to Target) {

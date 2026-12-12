@@ -81,7 +81,8 @@
             <h3 id="my-rules-title" class="sec-title">我的规则</h3>
             <span class="sec-caption">靠前的先匹配</span>
           </div>
-          <n-button v-if="canEdit" size="small" type="primary" @click="openCreate">添加</n-button>
+            <n-button v-if="canImport" size="small" @click="importer = true">导入</n-button>
+            <n-button v-if="canEdit" size="small" type="primary" @click="openCreate">添加</n-button>
         </div>
         <n-empty v-if="!view.my_rules.length" description="还没有自建规则">
           <template v-if="canEdit" #extra><n-button size="small" @click="openCreate">添加</n-button></template>
@@ -177,6 +178,7 @@
         </div>
       </n-drawer-content>
     </n-drawer>
+    <RoutingImport v-if="view" v-model:show="importer" :url-enabled="view.permissions.user_url_import" :version="view.version" @saved="load" />
   </div>
 </template>
 
@@ -187,6 +189,7 @@ import {
   NRadioButton, NRadioGroup, NResult, NSkeleton, NSwitch, NTag, useDialog, useMessage,
 } from 'naive-ui'
 import { apiDelete, apiGet, apiPost, apiPut } from '@/api'
+import RoutingImport from '@/components/RoutingImport.vue'
 import { copyText } from '@/utils/clipboard'
 
 interface AdminRule {
@@ -251,6 +254,8 @@ let parseTimer = 0
 const locked = computed(() => (view.value?.admin_rules || []).filter(item => item.control === 'locked'))
 const optional = computed(() => (view.value?.admin_rules || []).filter(item => item.control === 'optional'))
 const canEdit = computed(() => Boolean(view.value?.permissions.user_rules))
+const canImport = computed(() => canEdit.value && Boolean(view.value?.permissions.user_import))
+const importer = ref(false)
 const drawerW = computed(() => isMobile.value ? '100%' : 480)
 const dirtyForm = computed(() => JSON.stringify(form) !== formSnapshot.value)
 const canSave = computed(() => canEdit.value && textReady.value && form.name.trim() !== '' && !parseRejected.value && !saving.value)

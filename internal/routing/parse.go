@@ -62,6 +62,7 @@ type ParseResult struct {
 	Rejected         bool           `json:"rejected"`
 	RejectReason     string         `json:"reject_reason,omitempty"`
 	Truncated        bool           `json:"truncated"`
+	Opaque           bool           `json:"opaque,omitempty"`
 	SHA256           string         `json:"sha256,omitempty"`
 	ByteSize         int            `json:"byte_size"`
 	held             []Rule
