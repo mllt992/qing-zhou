@@ -284,6 +284,7 @@ func serveInstalledTheme(w http.ResponseWriter, r *http.Request, mgr *Manager, i
 		AssetBase:   ref.AssetBasePath(),
 		TrialExp:    trialExp,
 	})
+	htmlBytes = InjectRoutingEntry(htmlBytes, it.Capabilities)
 
 	setThemeIsolationHeaders(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

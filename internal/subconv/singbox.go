@@ -126,6 +126,13 @@ func singboxWithProfile(proxies []*Proxy, template string, profile RoutingProfil
 	}
 	if profile != ProfileLegacy {
 		applySingboxRoutingProfile(doc, profile)
+	} else if opt.Overlay != nil && opt.Overlay.NeedsMainlandDNS() {
+		route, _ := doc["route"].(map[string]any)
+		if route == nil {
+			route = map[string]any{}
+			doc["route"] = route
+		}
+		ensureSingboxLocalResolver(doc, route)
 	}
 	if len(sg.ai) > 0 {
 		injectSingboxAIRoute(doc)
