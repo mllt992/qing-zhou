@@ -367,7 +367,7 @@ import {
 import AdminAudience from '@/components/AdminAudience.vue'
 import { apiGet, apiList, apiPost, apiPut, apiDelete } from '@/api'
 import { timeAgo, fmtDateTime } from '@/utils/format'
-import { changedFields } from '@/utils/changedFields.mjs'
+import { changedFields } from '@/utils/changedFields'
 
 const audienceCounts = ref<any>(null)
 const audienceOpen = ref(false), audienceScope = ref<'node' | 'group'>('node'), audienceID = ref(0), audienceTitle = ref('')

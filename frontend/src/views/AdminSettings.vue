@@ -714,7 +714,7 @@ import { NAlert, NCard, NCheckbox, NForm, NFormItem, NInput, NInputGroup, NInput
 import { apiGet, apiPost, apiPut, apiDelete, apiList, apiDownload } from '@/api'
 import { useConfigStore } from '@/stores/config'
 import { fmtBytes } from '@/utils/format'
-import { changedFields } from '@/utils/changedFields.mjs'
+import { changedFields } from '@/utils/changedFields'
 
 const message = useMessage()
 const dialog = useDialog()
