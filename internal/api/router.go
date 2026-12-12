@@ -540,6 +540,7 @@ func (a *API) Router() http.Handler {
 		ar.Post("/api/admin/routing/rule-sets/{id}/refresh", a.handleAdminRoutingRefresh)
 		ar.Get("/api/admin/routing/presets", a.handleAdminRoutingPresets)
 		ar.Post("/api/admin/routing/presets/{key}/enable", a.handleAdminRoutingEnablePreset)
+		ar.Post("/api/admin/routing/preview", a.handleAdminRoutingPreview)
 		ar.Get("/api/admin/routing/settings", a.handleAdminRoutingGetSettings)
 		ar.Put("/api/admin/routing/settings", a.handleAdminRoutingPutSettings)
 		ar.Get("/api/admin/nodes", a.handleAdminListNodes)
@@ -637,6 +638,8 @@ func (a *API) Router() http.Handler {
 
 	// Go-embedded emergency theme recovery page (real HTTP path, independent of SPA).
 	r.Get(themes.RecoveryPath, a.handleThemeRecoveryPage)
+	r.Get("/_qz/routing", a.handleUserRoutingPage)
+	r.Get("/_qz/admin/routing", a.handleAdminRoutingPage)
 	r.Group(func(pub chi.Router) {
 		pub.Use(a.limit(a.authRL))
 		pub.Post(themes.RecoveryPath+"/action", a.handleThemeRecoveryAction)

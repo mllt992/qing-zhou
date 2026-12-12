@@ -840,7 +840,14 @@ func (s *Store) RoutingBundle(userID int64) (*routing.Bundle, error) {
 			if err := json.Unmarshal([]byte(content), &rule.Doc); err != nil || rule.Doc.Empty() {
 				continue
 			}
+			rule.Mainland = strings.EqualFold(action, "direct") && routing.DocumentHasMainland(rule.Doc)
 		} else if !rule.Opaque && content != "" && rule.Hosted() {
+			if strings.EqualFold(action, "direct") {
+				var sniffed routing.Document
+				if json.Unmarshal([]byte(content), &sniffed) == nil {
+					rule.Mainland = routing.DocumentHasMainland(sniffed)
+				}
+			}
 			// Keep the document empty in the subscription path. The panel hosts it.
 		} else if rule.Opaque && format != "singbox-srs" && !strings.HasPrefix(format, "singbox") {
 			continue
