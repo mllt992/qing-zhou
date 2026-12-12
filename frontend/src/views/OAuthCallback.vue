@@ -27,6 +27,15 @@ const messages: Record<string, string> = {
   server: '暂时无法完成登录，请稍后重试。',
 }
 onMounted(async () => {
+  // error=state is also what a second hit of an already-consumed callback
+  // returns. If the first hit already opened a session, the login did finish.
+  if (route.query.error === 'state') {
+    try {
+      await auth.loginFromCookie()
+      await router.replace('/dashboard')
+      return
+    } catch { /* no session; show the error below */ }
+  }
   if (route.query.error) { error.value = messages[String(route.query.error)] || messages.provider!; return }
   try {
     await auth.loginFromCookie()
