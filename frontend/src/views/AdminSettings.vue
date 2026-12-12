@@ -714,6 +714,7 @@ import { NAlert, NCard, NCheckbox, NForm, NFormItem, NInput, NInputGroup, NInput
 import { apiGet, apiPost, apiPut, apiDelete, apiList, apiDownload } from '@/api'
 import { useConfigStore } from '@/stores/config'
 import { fmtBytes } from '@/utils/format'
+import { changedFields } from '@/utils/changedFields'
 
 const message = useMessage()
 const dialog = useDialog()
@@ -1190,6 +1191,39 @@ onBeforeRouteLeave(() => {
   return window.confirm('当前有未保存的系统设置，确定要离开吗？')
 })
 
+function settingsPayload(draft: SettingsDraft): Record<string, string> {
+  const body: Record<string, string> = {}
+  for (const [key, value] of Object.entries(draft.form)) {
+    if (key.startsWith('_')) continue
+    body[key] = value == null ? '' : String(value)
+  }
+  const v = draft.values
+  body.email_verify_required = v.emailVerify ? 'true' : 'false'
+  body.points_per_cny = String(v.pointsRate)
+  body.signup_bonus_points = String(v.signupBonus)
+  body.default_traffic = String(Math.round(v.defaultTraffic * 1024 * 1024 * 1024))
+  body.default_expiry_days = String(v.defaultExpiry)
+  body.free_group_id = v.freeGroupId ? String(v.freeGroupId) : ''
+  body.node_creds_reset_enabled = v.credsResetEnabled ? 'true' : 'false'
+  body.sb_block_private = v.blockPrivate ? '1' : '0'
+  body.alert_cpu_threshold = String(v.alertCpu)
+  body.alert_mem_threshold = String(v.alertMem)
+  body.alert_disk_threshold = String(v.alertDisk)
+  body.alert_consecutive = String(v.alertStreak)
+  body.monitor_probe_interval_seconds = String(v.probeIntervalSeconds)
+  body.singbox_stats_interval_minutes = String(v.statsIntervalMinutes)
+  body.singbox_reconcile_interval_minutes = String(v.reconcileIntervalMinutes)
+  body.refund_mode = String(v.refundMode)
+  body.refund_basis = String(v.refundBasis)
+  body.refund_fee_percent = String(v.refundFee)
+  body.notify_expiry_days = String(v.notifyExpiryDays)
+  body.notify_traffic_percent = String(v.notifyTrafficPct)
+  body.alert_restart_enabled = v.restartAlertOn ? 'true' : 'false'
+  body.alert_restart_window_min = String(v.restartWindowMin)
+  body.alert_restart_count = String(v.restartCount)
+  return body
+}
+
 async function handleSave() {
   if (!settingsLoaded.value) {
     message.error('系统配置尚未成功读取，已阻止保存以保护原配置')
@@ -1221,32 +1255,18 @@ async function handleSave() {
   }
   saving.value = true
   try {
-    const body: Record<string, any> = {
-      ...form,
-      email_verify_required: emailVerify.value ? 'true' : 'false',
-      points_per_cny: String(pointsRate.value),
-      signup_bonus_points: String(signupBonus.value),
-      default_traffic: String(Math.round(defaultTraffic.value * 1024 * 1024 * 1024)),
-      default_expiry_days: String(defaultExpiry.value),
-      free_group_id: freeGroupId.value ? String(freeGroupId.value) : '',
-      node_creds_reset_enabled: credsResetEnabled.value ? 'true' : 'false',
-      sb_block_private: blockPrivate.value ? '1' : '0',
-      alert_cpu_threshold: String(alertCpu.value),
-      alert_mem_threshold: String(alertMem.value),
-      alert_disk_threshold: String(alertDisk.value),
-      alert_consecutive: String(alertStreak.value),
-      monitor_probe_interval_seconds: String(probeIntervalSeconds.value),
-      singbox_stats_interval_minutes: String(statsIntervalMinutes.value),
-      singbox_reconcile_interval_minutes: String(reconcileIntervalMinutes.value),
-      refund_mode: refundMode.value,
-      refund_basis: refundBasis.value,
-      refund_fee_percent: String(refundFee.value),
-      notify_expiry_days: String(notifyExpiryDays.value),
-      notify_traffic_percent: String(notifyTrafficPct.value),
-      alert_restart_enabled: restartAlertOn.value ? 'true' : 'false',
-      alert_restart_window_min: String(restartWindowMin.value),
-      alert_restart_count: String(restartCount.value),
-      telegram_custom_commands: customCommandsJSON,
+    const currentDraft = captureDraft()
+    const next = settingsPayload(currentDraft)
+    next.telegram_custom_commands = customCommandsJSON
+    const prev = savedDraft ? settingsPayload(savedDraft) : {}
+    if (savedDraft && JSON.stringify(currentDraft.customCommands) === JSON.stringify(savedDraft.customCommands)) {
+      prev.telegram_custom_commands = customCommandsJSON
+    }
+    const body = changedFields(next, prev)
+    if (!Object.keys(body).length) {
+      message.success('没有需要保存的更改')
+      rememberSavedDraft()
+      return
     }
     await apiPut('/api/admin/settings', body)
     await config.fetchConfig()

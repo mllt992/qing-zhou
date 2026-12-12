@@ -387,6 +387,13 @@ func (s *Store) SaveSbInbound(n *SbInbound) (int64, error) {
 	if err := s.validateRelayTopologySave(tx); err != nil {
 		return n.ID, err
 	}
+	// Re-enabling is the admin saying the certificate path is fixed. A still
+	// disabled save keeps the note so the card continues to say why.
+	if n.Enabled {
+		if _, err := tx.Exec(`DELETE FROM inbound_repairs WHERE inbound_id=?`, n.ID); err != nil {
+			return n.ID, err
+		}
+	}
 	return n.ID, tx.Commit()
 }
 
@@ -445,6 +452,9 @@ func (s *Store) DeleteSbInbound(id int64) ([]int64, error) {
 		return nil, err
 	}
 	if _, err := tx.Exec(`UPDATE nodes SET route_upstream_inbound_id=0, route_upstream_broken=1 WHERE route_upstream_inbound_id=?`, id); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`DELETE FROM inbound_repairs WHERE inbound_id=?`, id); err != nil {
 		return nil, err
 	}
 	if _, err := tx.Exec(`DELETE FROM sb_inbounds WHERE id=?`, id); err != nil {

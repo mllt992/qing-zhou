@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"qingzhou/internal/intervalcfg"
+	"qingzhou/internal/singbox"
 	"qingzhou/internal/store"
 	"qingzhou/internal/subconv"
 )
@@ -161,6 +162,9 @@ func (a *API) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		fail(w, http.StatusBadRequest, "请求格式错误")
 		return
+	}
+	if v, ok := in["node_host_override"]; ok {
+		in["node_host_override"] = singbox.SNILiteral(strings.TrimSpace(v))
 	}
 	if raw, submitted := in[telegramCustomCommandsSetting]; submitted {
 		normalized, err := normalizeTelegramCustomCommands(raw)

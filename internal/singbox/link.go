@@ -282,6 +282,9 @@ func BuildShareLink(p LinkParams) string {
 	if p.Host == "" || p.Port == 0 {
 		return ""
 	}
+	// SNI is a name, not a URL host. [2001:db8::1] is legal as the link
+	// authority and illegal (and rejected by clients) as sni=.
+	p.SNI = SNILiteral(p.SNI)
 	if p.Network == "ws" {
 		if p.WSMaxEarlyData < 0 || strings.ContainsAny(p.Path, "\r\n\x00") {
 			return ""

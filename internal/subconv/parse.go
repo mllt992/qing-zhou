@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"qingzhou/internal/singbox"
 )
 
 // Proxy is a normalized node parsed from a share link.
@@ -523,6 +525,9 @@ func splitHostPort(s string) (string, int) {
 func (p *Proxy) param(keys ...string) string {
 	for _, k := range keys {
 		if v := p.Params.Get(k); v != "" {
+			if k == "sni" || k == "peer" {
+				return singbox.SNILiteral(v)
+			}
 			return v
 		}
 	}
@@ -566,6 +571,9 @@ func (p *Proxy) tlsParam(keys ...string) string {
 				continue
 			}
 			if v := str(p.VMess[k]); v != "" {
+				if k == "sni" || k == "peer" {
+					return singbox.SNILiteral(v)
+				}
 				return v
 			}
 		}

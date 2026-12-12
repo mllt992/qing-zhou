@@ -154,6 +154,64 @@ func TestAlreadyBracketedIPv6HostNotDoubled(t *testing.T) {
 	}
 }
 
+// IPv6 in the link authority is bracketed; sni= is not. Clash and sing-box
+// then agree on that unbracketed server name, including when the admin typed
+// the SNI with URL brackets.
+func TestIPv6SNIUnbracketedAcrossShareClashAndSingbox(t *testing.T) {
+	link := singbox.BuildShareLink(singbox.LinkParams{
+		Type: "trojan", Tag: "v6", Host: "[2001:db8::1]", Port: 443,
+		Password: "pw", TLS: true, SNI: "[2001:db8::1]",
+	})
+	if !strings.Contains(link, "[2001:db8::1]:443") {
+		t.Fatalf("authority not bracketed: %s", link)
+	}
+	if strings.Contains(link, "%5B") || strings.Contains(link, "sni=[") {
+		t.Fatalf("sni kept brackets: %s", link)
+	}
+	if !strings.Contains(link, "sni=2001%3Adb8%3A%3A1") {
+		t.Fatalf("sni not the bare address: %s", link)
+	}
+	proxies := ParseLinks([]string{link})
+	if len(proxies) != 1 {
+		t.Fatalf("parse dropped the link: %d", len(proxies))
+	}
+	sb, err := Singbox(proxies, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sb, `"server_name": "2001:db8::1"`) {
+		t.Fatalf("sing-box server_name:\n%s", sb)
+	}
+	if strings.Contains(sb, "[2001:db8::1]") {
+		t.Fatalf("sing-box kept brackets:\n%s", sb)
+	}
+	clash, err := Clash(proxies, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(clash, "sni: 2001:db8::1") && !strings.Contains(clash, "servername: 2001:db8::1") {
+		t.Fatalf("clash sni:\n%s", clash)
+	}
+	vless := singbox.BuildShareLink(singbox.LinkParams{
+		Type: "vless", Tag: "v6", Host: "2001:db8::1", Port: 443,
+		UUID: "u", TLS: true, SNI: "2001:db8::1",
+	})
+	clash, err = Clash(ParseLinks([]string{vless}), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(clash, "servername: 2001:db8::1") {
+		t.Fatalf("vless clash servername:\n%s", clash)
+	}
+	sb, err = Singbox(ParseLinks([]string{vless}), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sb, `"server_name": "2001:db8::1"`) {
+		t.Fatalf("vless sing-box server_name:\n%s", sb)
+	}
+}
+
 // An IPv4 host or a domain must never acquire brackets.
 func TestNonIPv6HostUnbracketed(t *testing.T) {
 	for _, host := range []string{"1.2.3.4", "example.com"} {

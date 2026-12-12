@@ -2,8 +2,24 @@ package singbox
 
 import (
 	"fmt"
+	"net"
 	"strings"
 )
+
+// SNILiteral is the TLS server name for an admin-supplied host.
+// A bracketed IPv6 literal is URL spelling, not an SNI: strip one matched pair
+// when the inside is an IP, so share-link sni=, Clash servername and sing-box
+// tls.server_name stay the same unbracketed address. Domains are unchanged.
+func SNILiteral(name string) string {
+	name = strings.TrimSpace(name)
+	if len(name) >= 2 && name[0] == '[' && name[len(name)-1] == ']' {
+		inner := strings.TrimSpace(name[1 : len(name)-1])
+		if net.ParseIP(inner) != nil {
+			return inner
+		}
+	}
+	return name
+}
 
 // unbracketHost strips a matched [] pair (IPv6 literal written URL-style).
 func unbracketHost(h string) string {

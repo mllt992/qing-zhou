@@ -9,6 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"qingzhou/internal/routing"
+	"qingzhou/internal/singbox"
 )
 
 // Clash renders a mihomo/Clash YAML config, merging the anti-leak template
@@ -481,7 +482,7 @@ func clashProxy(p *Proxy, opt ClashOptions) map[string]any {
 		m["network"] = network
 		if str(p.VMess["tls"]) == "tls" {
 			m["tls"] = true
-			if sni := str(p.VMess["sni"]); sni != "" {
+			if sni := singbox.SNILiteral(str(p.VMess["sni"])); sni != "" {
 				m["servername"] = sni
 			}
 			// vmess used to stop at servername, so a self-signed inbound failed
