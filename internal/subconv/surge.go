@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"qingzhou/internal/routing"
 )
 
 func itoaPort(p int) string { return strconv.Itoa(p) }
@@ -14,17 +16,17 @@ func itoaPort(p int) string { return strconv.Itoa(p) }
 // output is intentionally sparse. subURL, if set, becomes the MANAGED-CONFIG
 // auto-update header.
 func Surge(proxies []*Proxy, subURL string) string {
-	return surgeWithProfile(proxies, subURL, ProfileLegacy)
+	return surgeWithProfile(proxies, subURL, ProfileLegacy, nil, false)
 }
 
 // SurgeWithProfile changes only the CN rule. Surge resolves proxied domains at
 // the proxy server and DIRECT domains locally, so adding Clash-style split DNS
 // would duplicate its resolver model and can race the user's system DNS.
 func SurgeWithProfile(proxies []*Proxy, subURL string, profile RoutingProfile) string {
-	return surgeWithProfile(proxies, subURL, profile)
+	return surgeWithProfile(proxies, subURL, profile, nil, false)
 }
 
-func surgeWithProfile(proxies []*Proxy, subURL string, profile RoutingProfile) string {
+func surgeWithProfile(proxies []*Proxy, subURL string, profile RoutingProfile, bundle *routing.Bundle, hasAI bool) string {
 	var kept []*Proxy
 	incompatible, withoutEarlyData := 0, 0
 	for _, p := range proxies {
@@ -86,6 +88,19 @@ func surgeWithProfile(proxies []*Proxy, subURL string, profile RoutingProfile) s
 		b.WriteString("RULE-SET," + surgeAIRuleURL + "," + grpAIClash + ",update-interval=86400\n")
 	}
 	b.WriteString("DOMAIN-SET,https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/reject.txt,REJECT\n")
+	if bundle != nil && profile != ProfileProxyAll && !bundle.Empty() {
+		out := bundle.Compile(routing.Target{
+			ClashProxy: grpSelectClash, ClashAI: grpAIClash,
+			SingboxProxy: tagProxy, SingboxAI: tagAI,
+			HasAI: hasAI || len(sg.ai) > 0, AssetBase: bundle.AssetBase,
+		})
+		for _, note := range out.SurgeNotes {
+			b.WriteString("# " + strings.ReplaceAll(note, "\n", " ") + "\n")
+		}
+		for _, line := range out.Surge {
+			b.WriteString(line + "\n")
+		}
+	}
 	// Legacy keeps Surge's historical CN bypass exactly as it was. The explicit
 	// cn-direct profile chooses the same behavior; proxy-all omits the rule so
 	// FINAL sends every public destination to the selected proxy policy.

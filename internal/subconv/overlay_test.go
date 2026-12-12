@@ -129,21 +129,30 @@ func TestOverlaySitsBetweenTemplateAndCN(t *testing.T) {
 	}
 }
 
-func TestSurgeAndBase64IgnoreOverlay(t *testing.T) {
+func TestBase64IgnoresOverlayAndSurgeAppliesIt(t *testing.T) {
 	links := []string{"trojan://pw@1.2.3.4:443?sni=a.com#n"}
-	for _, format := range []string{FormatSurge, FormatBase64} {
-		for _, profile := range []RoutingProfile{ProfileLegacy, ProfileCNDirect} {
-			without, _, err := RenderWithOptions(format, links, nil, "", "", "https://example/sub/t", RenderOptions{Profile: profile})
-			if err != nil {
-				t.Fatal(err)
-			}
-			with, _, err := RenderWithOptions(format, links, nil, "", "", "https://example/sub/t", RenderOptions{Profile: profile, Overlay: sampleOverlay()})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if without != with {
-				t.Fatalf("%s %q changed for an overlay; surge/base64 stay unchanged until a later phase", format, profile)
-			}
+	for _, profile := range []RoutingProfile{ProfileLegacy, ProfileCNDirect, ProfileProxyAll} {
+		without, _, err := RenderWithOptions(FormatBase64, links, nil, "", "", "https://example/sub/t", RenderOptions{Profile: profile})
+		if err != nil {
+			t.Fatal(err)
 		}
+		with, _, err := RenderWithOptions(FormatBase64, links, nil, "", "", "https://example/sub/t", RenderOptions{Profile: profile, Overlay: sampleOverlay()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if without != with {
+			t.Fatalf("base64 %q changed", profile)
+		}
+	}
+	surge, _, err := RenderWithOptions(FormatSurge, links, nil, "", "", "https://example/sub/t", RenderOptions{Profile: ProfileCNDirect, Overlay: sampleOverlay()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(surge, "DOMAIN-SUFFIX,openai.com,DIRECT") || !strings.Contains(surge, "GEOIP,CN,DIRECT") {
+		t.Fatalf("surge overlay missing:\n%s", surge)
+	}
+	all, _, err := RenderWithOptions(FormatSurge, links, nil, "", "", "https://example/sub/t", RenderOptions{Profile: ProfileProxyAll, Overlay: sampleOverlay()})
+	if err != nil || strings.Contains(all, "openai.com") {
+		t.Fatalf("proxy-all surge applied overlay:\n%s", all)
 	}
 }

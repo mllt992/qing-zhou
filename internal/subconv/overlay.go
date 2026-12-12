@@ -15,8 +15,9 @@ func applyClashOverlay(doc map[string]any, bundle *routing.Bundle, primary strin
 		SingboxProxy: tagProxy,
 		SingboxAI:    tagAI,
 		HasAI:        hasAI,
+		AssetBase:    bundle.AssetBase,
 	})
-	if len(out.Clash) == 0 {
+	if len(out.Clash) == 0 && len(out.ClashProviders) == 0 {
 		return
 	}
 	rules, _ := doc["rules"].([]any)
@@ -24,6 +25,16 @@ func applyClashOverlay(doc map[string]any, bundle *routing.Bundle, primary strin
 		rules = append(rules, line)
 	}
 	doc["rules"] = rules
+	if len(out.ClashProviders) > 0 {
+		providers, _ := doc["rule-providers"].(map[string]any)
+		if providers == nil {
+			providers = map[string]any{}
+		}
+		for tag, provider := range out.ClashProviders {
+			providers[tag] = provider
+		}
+		doc["rule-providers"] = providers
+	}
 }
 
 // applySingboxOverlay appends action-based route rules and any remote rule
@@ -39,6 +50,7 @@ func applySingboxOverlay(doc map[string]any, bundle *routing.Bundle, hasAI bool)
 		SingboxProxy: tagProxy,
 		SingboxAI:    tagAI,
 		HasAI:        hasAI,
+		AssetBase:    bundle.AssetBase,
 	})
 	if len(out.SingboxRules) == 0 {
 		return

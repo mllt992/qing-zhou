@@ -10,6 +10,7 @@
           <span>叠加规则</span>
           <n-switch :value="overlayEnabled" :loading="overlaySaving" :disabled="loading || !!loadError" aria-label="叠加规则总开关" @update:value="setOverlay" />
         </label>
+        <n-button :disabled="!!loadError" @click="importer = true">导入</n-button>
         <n-button type="primary" :disabled="!!loadError" @click="openCreate">新建规则</n-button>
       </div>
     </div>
@@ -131,6 +132,12 @@
         </template>
       </n-tab-pane>
 
+      <n-tab-pane name="sets" tab="规则集">
+        <AdminRoutingLibrary section="sets" :version="version" @changed="load" />
+      </n-tab-pane>
+      <n-tab-pane name="presets" tab="预设">
+        <AdminRoutingLibrary section="presets" :version="version" @changed="load" />
+      </n-tab-pane>
       <n-tab-pane name="settings" tab="权限与限额">
         <n-result v-if="loadError" status="error" :title="loadError">
           <template #footer><n-button @click="load">重试</n-button></template>
@@ -145,7 +152,7 @@
           <n-form-item label="允许用户通过 URL 导入">
             <div>
               <n-switch v-model:value="draft.user_url_import_enabled" :disabled="!draft.user_rules_enabled" aria-label="允许用户通过 URL 导入" />
-              <p class="routing-note">默认关闭。面板会代为抓取该地址，并拒绝内网地址。用户 URL 导入在后续版本开放。</p>
+              <p class="routing-note">默认关闭。面板会代为抓取该地址，并拒绝内网地址。</p>
             </div>
           </n-form-item>
           <n-form-item label="用户规则集数量">
@@ -169,7 +176,7 @@
           <n-form-item label="管理员单次导入大小（MiB）">
             <n-input-number v-model:value="draft.admin_mib" :min="0.1" :max="8" :step="0.1" :status="draft.admin_mib > 8 ? 'error' : undefined" />
           </n-form-item>
-          <p class="routing-note">导入大小不能超过请求体上限 8 MiB。手动粘贴目前最多 2,000 条，更大的列表等导入功能。</p>
+          <p class="routing-note">导入大小不能超过请求体上限 8 MiB。手动粘贴最多 2,000 条；更大的列表请用导入，订阅里只写面板地址。</p>
           <div class="sticky-actions">
             <span class="save-state">{{ settingsDirty ? '有未保存的修改' : '已保存' }}</span>
             <n-button @click="resetDraft">取消</n-button>
@@ -192,7 +199,12 @@
             <n-input v-model:value="form.description" maxlength="200" placeholder="选填" />
           </n-form-item>
           <n-form-item label="匹配内容">
-            <n-input v-model:value="form.text" type="textarea" :rows="8" placeholder="每行一条，例如：openai.com 或 DOMAIN-SUFFIX,openai.com" @update:value="scheduleParse" />
+            <div v-if="editing && editing.entry_count > 2000" class="large-set">
+              <p class="routing-note">共 {{ editing.entry_count }} 条。内容太大，这里只显示摘要，请用「替换内容」整体更换。</p>
+              <RoutingEntries :set-id="editing.rule_set_id" admin />
+              <n-button size="small" @click="importer = true">替换内容</n-button>
+            </div>
+            <n-input v-else v-model:value="form.text" type="textarea" :rows="8" placeholder="每行一条，例如：openai.com 或 DOMAIN-SUFFIX,openai.com" @update:value="scheduleParse" />
           </n-form-item>
           <p class="routing-note" aria-live="polite">{{ parseSummary }}</p>
           <n-collapse v-if="parseIssues.length" style="margin-bottom: 12px">
@@ -233,6 +245,7 @@
         </div>
       </n-drawer-content>
     </n-drawer>
+    <RoutingImport v-model:show="importer" admin url-enabled :version="version" @saved="load" />
   </div>
 </template>
 
@@ -245,6 +258,9 @@ import {
   NSwitch, NTabPane, NTabs, NTag, useDialog, useMessage,
 } from 'naive-ui'
 import { apiDelete, apiGet, apiPost, apiPut } from '@/api'
+import AdminRoutingLibrary from '@/components/AdminRoutingLibrary.vue'
+import RoutingImport from '@/components/RoutingImport.vue'
+import RoutingEntries from '@/components/RoutingEntries.vue'
 
 interface Policy {
   id: number
@@ -313,8 +329,9 @@ const isMobile = ref(false)
 const dragId = ref<number | null>(null)
 let parseTimer = 0
 
+const importer = ref(false)
 const tab = computed({
-  get: () => route.query.tab === 'settings' ? 'settings' : 'stack',
+  get: () => ['settings', 'sets', 'presets'].includes(String(route.query.tab)) ? String(route.query.tab) : 'stack',
   set: (value: string) => { router.replace({ query: { ...route.query, tab: value } }) },
 })
 const drawerW = computed(() => isMobile.value ? '100%' : 520)
@@ -335,8 +352,10 @@ const permissionHint = computed(() => {
   if (!form.canToggle) return form.enabled ? '显示在「管理员锁定」组，强制开启' : '显示在「管理员锁定」组，管理员已关闭'
   return form.defaultOn ? '显示在「管理员可选」组，默认开' : '显示在「管理员可选」组，默认关'
 })
+const largeEditing = computed(() => Boolean(editing.value && editing.value.entry_count > 2000))
 const canSave = computed(() => {
   if (!form.name.trim() || nameError.value || saving.value) return false
+  if (largeEditing.value) return true
   if (!form.text.trim()) return false
   if (parseRejected.value || parseAccepted.value < 1) return false
   return true
@@ -565,7 +584,7 @@ async function save() {
     version: version.value,
     name: form.name.trim(),
     description: form.description.trim(),
-    text: form.text,
+    text: largeEditing.value ? undefined : form.text,
     action: form.action,
     user_can_toggle: form.canToggle,
     default_on: form.defaultOn,

@@ -152,7 +152,7 @@ func RenderWithOptions(format string, links []string, aiNodes map[string]bool, c
 			out, e := SingboxWithOptions(parseWithAI(links, aiNodes), singboxTpl, ProfileLegacy, sbOpt)
 			return out, "application/json; charset=utf-8", e
 		case FormatSurge:
-			return Surge(parseWithAI(links, aiNodes), subURL), "text/plain; charset=utf-8", nil
+			return surgeWithProfile(parseWithAI(links, aiNodes), subURL, ProfileLegacy, overlay, len(aiNodes) > 0), "text/plain; charset=utf-8", nil
 		default:
 			return Base64(withoutRealmShareLinks(links)), "text/plain; charset=utf-8", nil
 		}
@@ -165,7 +165,7 @@ func RenderWithOptions(format string, links []string, aiNodes map[string]bool, c
 		out, e := SingboxWithOptions(parseWithAI(links, aiNodes), singboxTpl, profile, sbOpt)
 		return out, "application/json; charset=utf-8", e
 	case FormatSurge:
-		return SurgeWithProfile(parseWithAI(links, aiNodes), subURL, profile), "text/plain; charset=utf-8", nil
+		return surgeWithProfile(parseWithAI(links, aiNodes), subURL, profile, overlay, len(aiNodes) > 0), "text/plain; charset=utf-8", nil
 	default:
 		// A base64 subscription contains nodes only. Routing belongs to the local
 		// client, so claiming to apply a server-side profile would be misleading.
