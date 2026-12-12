@@ -179,7 +179,7 @@ func (a *API) handleAdminAcmeCert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
-	domain := strings.TrimSpace(req.ServerName)
+	domain := singbox.SNILiteral(req.ServerName)
 	if req.Name == "" || domain == "" {
 		fail(w, http.StatusBadRequest, "名称和域名必填")
 		return
@@ -399,13 +399,13 @@ func certInfoFromPEM(pemStr string) map[string]interface{} {
 	now := time.Now()
 	daysLeft := int(cert.NotAfter.Sub(now).Hours() / 24)
 	return map[string]interface{}{
-		"subject":     cert.Subject.CommonName,
-		"issuer":      cert.Issuer.CommonName,
-		"not_before":  cert.NotBefore.Unix(),
-		"not_after":   cert.NotAfter.Unix(),
-		"days_left":   daysLeft,
-		"expired":     now.After(cert.NotAfter),
-		"expiring":    daysLeft >= 0 && daysLeft <= 14,
+		"subject":    cert.Subject.CommonName,
+		"issuer":     cert.Issuer.CommonName,
+		"not_before": cert.NotBefore.Unix(),
+		"not_after":  cert.NotAfter.Unix(),
+		"days_left":  daysLeft,
+		"expired":    now.After(cert.NotAfter),
+		"expiring":   daysLeft >= 0 && daysLeft <= 14,
 	}
 }
 
@@ -507,24 +507,24 @@ func (a *API) handleAdminDeleteSbTls(w http.ResponseWriter, r *http.Request) {
 // profile (server + client JSON) with a freshly generated keypair.
 func (a *API) handleAdminCreateRealityTls(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name            string   `json:"name"`
-		ServerID        int64    `json:"server_id"`
-		ServerName      string   `json:"server_name"`      // SNI shown to clients, e.g. www.tesla.com
-		HandshakeServer string   `json:"handshake_server"` // real TLS dest, defaults to ServerName
-		HandshakePort   int      `json:"handshake_port"`   // defaults 443
-		Fingerprint     string   `json:"fingerprint"`      // utls fp, defaults chrome
+		Name            string `json:"name"`
+		ServerID        int64  `json:"server_id"`
+		ServerName      string `json:"server_name"`      // SNI shown to clients, e.g. www.tesla.com
+		HandshakeServer string `json:"handshake_server"` // real TLS dest, defaults to ServerName
+		HandshakePort   int    `json:"handshake_port"`   // defaults 443
+		Fingerprint     string `json:"fingerprint"`      // utls fp, defaults chrome
 		// Pre-generated keys from frontend (optional; backend generates if empty)
 		PrivateKey string   `json:"private_key"`
 		PublicKey  string   `json:"public_key"`
-		ShortID    string   `json:"short_id"`     // 单个（向后兼容）
-		ShortIDs   []string `json:"short_ids"`    // 多个（优先）
+		ShortID    string   `json:"short_id"`  // 单个（向后兼容）
+		ShortIDs   []string `json:"short_ids"` // 多个（优先）
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
-	req.ServerName = strings.TrimSpace(req.ServerName)
+	req.ServerName = singbox.SNILiteral(req.ServerName)
 	if req.Name == "" || req.ServerName == "" {
 		fail(w, http.StatusBadRequest, "名称和 SNI 必填")
 		return
@@ -532,6 +532,7 @@ func (a *API) handleAdminCreateRealityTls(w http.ResponseWriter, r *http.Request
 	if req.HandshakeServer == "" {
 		req.HandshakeServer = req.ServerName
 	}
+	req.HandshakeServer = singbox.SNILiteral(req.HandshakeServer)
 	if req.HandshakePort == 0 {
 		req.HandshakePort = 443
 	}
@@ -640,7 +641,7 @@ func (a *API) handleAdminUpdateRealityTls(w http.ResponseWriter, r *http.Request
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
-	req.ServerName = strings.TrimSpace(req.ServerName)
+	req.ServerName = singbox.SNILiteral(req.ServerName)
 	if req.Name == "" || req.ServerName == "" {
 		fail(w, http.StatusBadRequest, "名称和 SNI 必填")
 		return
@@ -648,6 +649,7 @@ func (a *API) handleAdminUpdateRealityTls(w http.ResponseWriter, r *http.Request
 	if req.HandshakeServer == "" {
 		req.HandshakeServer = req.ServerName
 	}
+	req.HandshakeServer = singbox.SNILiteral(req.HandshakeServer)
 	if req.HandshakePort == 0 {
 		req.HandshakePort = 443
 	}
@@ -704,14 +706,14 @@ func (a *API) handleAdminUpdateRealityTls(w http.ResponseWriter, r *http.Request
 // blank certificate/key keeps the existing one (so the cert needn't be re-pasted).
 func (a *API) handleAdminSaveCertTls(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name        string   `json:"name"`
-		ServerID    int64    `json:"server_id"`
-		ServerName  string   `json:"server_name"`
-		Certificate string   `json:"certificate"`
-		Key         string   `json:"key"`
-		CertID      int64    `json:"cert_id"` // reference a managed certificate instead of inline PEM
-		Insecure    bool     `json:"insecure"`
-		ALPN        []string `json:"alpn"`
+		Name          string   `json:"name"`
+		ServerID      int64    `json:"server_id"`
+		ServerName    string   `json:"server_name"`
+		Certificate   string   `json:"certificate"`
+		Key           string   `json:"key"`
+		CertID        int64    `json:"cert_id"` // reference a managed certificate instead of inline PEM
+		Insecure      bool     `json:"insecure"`
+		ALPN          []string `json:"alpn"`
 		Fingerprint   string   `json:"fingerprint"`
 		MinVersion    string   `json:"min_version"`
 		MaxVersion    string   `json:"max_version"`
@@ -724,7 +726,7 @@ func (a *API) handleAdminSaveCertTls(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
-	req.ServerName = strings.TrimSpace(req.ServerName)
+	req.ServerName = singbox.SNILiteral(req.ServerName)
 	if req.Name == "" || req.ServerName == "" {
 		fail(w, http.StatusBadRequest, "名称和 SNI 必填")
 		return
@@ -1554,16 +1556,17 @@ func (a *API) handleAdminListSbInbounds(w http.ResponseWriter, r *http.Request) 
 	// one account is issued a derived credential per route. user_count is kept
 	// as an alias of credential_count so older clients keep working.
 	usersByTag, _ := a.st.BuildUsersByTag(time.Now().Unix())
+	repairs, _ := a.st.InboundRepairNotes()
 	out := make([]map[string]interface{}, 0, len(list))
 	for _, n := range list {
 		credentials, accounts := inboundCredentialStats(usersByTag[n.Tag])
 		m := map[string]interface{}{
-			"id":          n.ID,
-			"server_id":   n.ServerID,
-			"type":        n.Type,
-			"tag":         n.Tag,
-			"listen":      n.Listen,
-			"listen_port": n.ListenPort,
+			"id":                  n.ID,
+			"server_id":           n.ServerID,
+			"type":                n.Type,
+			"tag":                 n.Tag,
+			"listen":              n.Listen,
+			"listen_port":         n.ListenPort,
 			"tls_id":              n.TlsID,
 			"options":             n.Options,
 			"enabled":             n.Enabled,
@@ -1575,6 +1578,7 @@ func (a *API) handleAdminListSbInbounds(w http.ResponseWriter, r *http.Request) 
 			"credential_count":    credentials,
 			"account_count":       accounts,
 			"user_count":          credentials,
+			"repair_note":         repairs[n.ID],
 		}
 		if n.Type == "mixed" { // InboundTLSInfo is nil unless TLS is effectively on (profile or inline)
 			hosts := []string{}
@@ -1881,7 +1885,7 @@ func (a *API) handleAdminSbCheck(w http.ResponseWriter, r *http.Request) {
 	// Structural sanity + a couple of panel-level lints that don't need the
 	// binary (empty inbounds is a common "why is my node dead" cause).
 	var doc struct {
-		Inbounds  []struct {
+		Inbounds []struct {
 			Tag        string `json:"tag"`
 			ListenPort int    `json:"listen_port"`
 		} `json:"inbounds"`
@@ -1937,7 +1941,7 @@ func (a *API) handleAdminSbCheck(w http.ResponseWriter, r *http.Request) {
 	base["stage"] = "check"
 	if cerr != nil {
 		base["ok"] = false
-		base["output"] = strings.TrimSpace(string(out)+"\n"+cerr.Error())
+		base["output"] = strings.TrimSpace(string(out) + "\n" + cerr.Error())
 		ok(w, base)
 		return
 	}
@@ -2065,10 +2069,10 @@ func (a *API) handleAdminImportRemotePreview(w http.ResponseWriter, r *http.Requ
 
 	// Extract type, tag, listen_port from each inbound for display
 	type inboundInfo struct {
-		Type        string          `json:"type"`
-		Tag         string          `json:"tag"`
-		ListenPort  int             `json:"listen_port"`
-		Raw         json.RawMessage `json:"raw"`
+		Type       string          `json:"type"`
+		Tag        string          `json:"tag"`
+		ListenPort int             `json:"listen_port"`
+		Raw        json.RawMessage `json:"raw"`
 	}
 	var inbounds []inboundInfo
 	for _, ib := range full.Inbounds {

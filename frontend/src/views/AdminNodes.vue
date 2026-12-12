@@ -367,6 +367,7 @@ import {
 import AdminAudience from '@/components/AdminAudience.vue'
 import { apiGet, apiList, apiPost, apiPut, apiDelete } from '@/api'
 import { timeAgo, fmtDateTime } from '@/utils/format'
+import { changedFields } from '@/utils/changedFields.mjs'
 
 const audienceCounts = ref<any>(null)
 const audienceOpen = ref(false), audienceScope = ref<'node' | 'group'>('node'), audienceID = ref(0), audienceTitle = ref('')
@@ -769,6 +770,10 @@ const editingNode = ref<any>(null)
 // never sent: created external nodes had no link at all, and saving an existing
 // one blanked its stored link.
 const nodeForm = reactive({ name: '', remark: '', type: 'self_built', inbound_tag: '', route_upstream_inbound_id: 0, route_upstream_broken: false, share_link: '', group_ids: [] as number[], enabled: true, output_v4: true, output_v6: true })
+let savedNodePayload: Record<string, unknown> | null = null
+function nodePayload() {
+  return { ...nodeForm, name: (nodeForm.name || '').trim(), group_ids: [...nodeForm.group_ids] }
+}
 function openNode(n?: any) {
   editingNode.value = n || null
   if (n) {
@@ -776,6 +781,7 @@ function openNode(n?: any) {
   } else {
     Object.assign(nodeForm, { name: '', remark: '', type: 'self_built', inbound_tag: '', route_upstream_inbound_id: 0, route_upstream_broken: false, share_link: '', group_ids: [], enabled: true, output_v4: true, output_v6: true })
   }
+  savedNodePayload = n ? nodePayload() : null
   showNode.value = true
 }
 const togglingNode = reactive<Record<number, string>>({})
@@ -837,8 +843,11 @@ async function handleSaveNode() {
   if (!nodeForm.name && !canFillFromLink) { message.warning('请填写节点名称'); return }
   saving.value = true
   try {
-    if (editingNode.value) await apiPut(`/api/admin/nodes/${editingNode.value.id}`, nodeForm)
-    else await apiPost('/api/admin/nodes', nodeForm)
+    if (editingNode.value) {
+      const diff = changedFields(nodePayload(), savedNodePayload || {})
+      if (!Object.keys(diff).length) { message.success('没有需要保存的更改'); showNode.value = false; return }
+      await apiPut(`/api/admin/nodes/${editingNode.value.id}`, diff)
+    } else await apiPost('/api/admin/nodes', nodePayload())
     message.success('保存成功'); showNode.value = false; await load()
   } catch (e: any) { message.error(e.message) } finally { saving.value = false }
 }

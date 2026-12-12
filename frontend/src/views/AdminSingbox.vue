@@ -130,6 +130,7 @@
                     <span class="lc-title wrap" :title="r.tag || ''">{{ r.tag || '—' }}</span>
                     <n-switch size="small" :value="!!r.enabled" @update:value="() => toggleInbound(r)" />
                     <n-tag v-if="!r.enabled" type="warning" size="tiny" :bordered="false">已禁用</n-tag>
+                    <span v-if="r.repair_note" class="kv" :title="r.repair_note">需修复</span>
                   </div>
                   <div class="lc-meta">
                     <span class="kv"><n-tag size="tiny" :bordered="false">{{ (r.type || '').toUpperCase() }}</n-tag></span>
@@ -271,10 +272,12 @@
               </div>
               <!-- 失败原因必须直接摆出来：一个光秃秃的「下发失败」徽标等于没说，
                    管理员没有别的地方能看到这条错误（面板日志在服务器上）。 -->
+              <div v-if="syncWarning(g.machine.id)" class="sync-err"><b>证书路径已停用</b>：{{ syncWarning(g.machine.id) }}</div>
               <div v-if="syncError(g.machine.id) !== null" class="sync-err">
                 <b>下发失败</b>：{{ dispText(syncError(g.machine.id) || '') || '未记录具体原因——常见于 SSH 不可达、节点上 sing-box 校验不通过。点右上角「重新下发」可重试并拿到本次的错误。' }}
               </div>
               <div v-for="r in g.items" :key="r.id" class="topo-row" :class="{ off: !r.enabled }">
+                <div v-if="r.repair_note" class="sync-err">{{ r.repair_note }}</div>
                 <span class="topo-node client">👤 客户端</span>
                 <span class="topo-arrow">→</span>
                 <span class="topo-node entry">
@@ -366,7 +369,7 @@
           <n-form-item label="所属服务器"><n-select v-model:value="te.server_id" :options="serverOpts" v-bind="longSelFor(serverOpts.length)" placeholder="本机" clearable /></n-form-item>
           <n-form-item label="SNI 伪装域名">
             <n-input-group>
-              <n-input v-model:value="te.server_name" placeholder="www.microsoft.com" style="flex:1;" />
+              <n-input v-model:value="te.server_name" placeholder="域名或 IP，IPv6 可写 2001:db8::1" style="flex:1;" />
               <n-button :loading="sniTesting" @click="testSni">测试延迟</n-button>
             </n-input-group>
           </n-form-item>
@@ -878,8 +881,18 @@ onUnmounted(() => { window.removeEventListener('resize', checkMobile); if (syncT
 // ===== 配置同步状态：入站保存后是异步推送到各机器，这里回显每台机的下发结果 =====
 const syncStatus = ref<Record<string, any>>({})
 let syncTimer: any = null
+const toastedWarnings = new Set<string>()
 async function refreshSyncStatus() {
-  try { syncStatus.value = (await apiGet<Record<string, any>>('/api/admin/sb/sync-status')) || {} } catch {}
+  try { syncStatus.value = (await apiGet<Record<string, any>>('/api/admin/sb/sync-status')) || {} } catch { return }
+  for (const [id, raw] of Object.entries(syncStatus.value)) {
+    const note = String((raw as any)?.warning || '')
+    if (!note || toastedWarnings.has(id + note)) continue
+    toastedWarnings.add(id + note)
+    message.warning(note)
+  }
+}
+function syncWarning(machineId: number): string {
+  return String(syncStatus.value[String(machineId)]?.warning || '')
 }
 // 保存/挂载/解除后短暂轮询，直到所有目标不再处于 pending/running。
 function pollSyncStatus() {

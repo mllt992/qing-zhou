@@ -41,6 +41,16 @@ func maskServerSecrets(sv *store.Server) {
 	}
 }
 
+// normalizeServerHosts accepts a bracketed IPv6 literal in the SSH host, the
+// subscription domain, or the v6 address and stores the address without
+// brackets. Share links put the brackets back on the authority only.
+func normalizeServerHosts(sv *store.Server) {
+	sv.Host = singbox.SNILiteral(strings.TrimSpace(sv.Host))
+	sv.HostV6 = singbox.SNILiteral(strings.Trim(strings.TrimSpace(sv.HostV6), "[]"))
+	sv.Domain = singbox.SNILiteral(normalizeDomainField(sv.Domain))
+	sv.DomainV6 = singbox.SNILiteral(normalizeDomainField(sv.DomainV6))
+}
+
 func (a *API) handleAdminListServers(w http.ResponseWriter, r *http.Request) {
 	servers, err := a.st.ListServers()
 	if err != nil {
@@ -68,10 +78,7 @@ func (a *API) handleAdminCreateServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sv.Name = strings.TrimSpace(sv.Name)
-	sv.Host = strings.TrimSpace(sv.Host)
-	sv.HostV6 = strings.Trim(strings.TrimSpace(sv.HostV6), "[]")
-	sv.Domain = normalizeDomainField(sv.Domain)
-	sv.DomainV6 = normalizeDomainField(sv.DomainV6)
+	normalizeServerHosts(&sv)
 	strategy, valid := singbox.NormalizeEgressIPStrategy(sv.EgressIPStrategy)
 	if !valid {
 		fail(w, http.StatusBadRequest, "无效的出站 IPv4/IPv6 偏好")
@@ -141,10 +148,7 @@ func (a *API) handleAdminUpdateServer(w http.ResponseWriter, r *http.Request) {
 	}
 	sv.ID = id
 	sv.Name = strings.TrimSpace(sv.Name)
-	sv.Host = strings.TrimSpace(sv.Host)
-	sv.HostV6 = strings.Trim(strings.TrimSpace(sv.HostV6), "[]")
-	sv.Domain = normalizeDomainField(sv.Domain)
-	sv.DomainV6 = normalizeDomainField(sv.DomainV6)
+	normalizeServerHosts(sv)
 	strategy, valid := singbox.NormalizeEgressIPStrategy(sv.EgressIPStrategy)
 	if !valid {
 		fail(w, http.StatusBadRequest, "无效的出站 IPv4/IPv6 偏好")

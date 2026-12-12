@@ -381,6 +381,7 @@ import { useRouter } from 'vue-router'
 import { NSpin, NButton, NModal, NForm, NFormItem, NInput, NInputNumber, NSwitch, NSpace, NTag, NEmpty, NCard, NSelect, NRadioGroup, NRadioButton, NDrawer, NDrawerContent, NAlert, NProgress, NDropdown, useMessage, useDialog } from 'naive-ui'
 import { apiList, apiPost, apiPut, apiDelete, apiGet } from '@/api'
 import { fmtBytes, fmtDateTime, pct } from '@/utils/format'
+import { changedFields } from '@/utils/changedFields.mjs'
 import AdminServiceTraffic from '@/components/AdminServiceTraffic.vue'
 import AdminRelayMetering from '@/components/AdminRelayMetering.vue'
 import AdminComplianceCheck from '@/components/AdminComplianceCheck.vue'
@@ -420,8 +421,19 @@ function openForm(s?:any){
   if(s){ Object.assign(form,{ name:s.name, host:s.host, domain:s.domain||'', host_v6:s.host_v6||'', domain_v6:s.domain_v6||'', port:s.port||22, ssh_user:s.ssh_user||'root', ssh_password:'', ssh_key:'', ssh_key_pass:s.ssh_key_pass||'', use_sudo:s.use_sudo??false, sudo_password:s.sudo_password||'', ssh_key_path:s.ssh_key_path||'', config_path:s.config_path||'/etc/sing-box/config.json', systemd_unit:s.systemd_unit||'sing-box', sing_box_bin:s.sing_box_bin||'/usr/local/bin/sing-box', v2ray_listen:s.v2ray_listen||'127.0.0.1:18080', enabled:s.enabled??true }) }
   else { Object.assign(form, mk()) }
   keyMode.value = form.ssh_key_path ? 'file' : 'paste'
+  savedServerPayload = editing.value ? serverPayload() : null
   showForm.value = true
   loadKeys()
+}
+let savedServerPayload: Record<string, unknown> | null = null
+function serverPayload(){
+  const b:any = {...form}
+  if(!b.ssh_password) delete b.ssh_password
+  if(!b.ssh_key) delete b.ssh_key
+  if(!b.use_sudo) b.sudo_password = ''
+  if(keyMode.value === 'paste'){ b.ssh_key_path = '' }
+  else { delete b.ssh_key }
+  return b
 }
 // 改 SSH 用户时替管理员把 sudo 开关拨到通常正确的位置：非 root 必然要提权，
 // root 必然不要。只在「人手动改这个输入框」时触发 —— 打开已有服务器走的是
@@ -447,20 +459,15 @@ async function toggleServerEnabled(s:any, enabled:boolean){
 async function handleSave(){
   saving.value = true
   try{
-    const b:any = {...form}
-    if(!b.ssh_password) delete b.ssh_password
-    if(!b.ssh_key) delete b.ssh_key
-    // 这两个字段必须把空字符串送到后端：更新接口以「字段缺失」表示保留旧值，
-    // 以空字符串表示真的清除。编辑时保留的 *** 会由后端换回原密文。
-    // sudo 已关闭时密码不再有用途，保存时顺手从库里清掉。
-    if(!b.use_sudo) b.sudo_password = ''
-    // 切回粘贴就是明确不要文件了，所以显式送空把它清掉（更新接口是「没送的字段
-    // 保留原值」，delete 会让旧的文件名留在库里继续生效）。反过来选了文件时不动
-    // ssh_key：后端本来就文件优先，而空的 ssh_key 会被下面删掉以免误清密钥。
-    if(keyMode.value === 'paste'){ b.ssh_key_path = '' }
-    else { delete b.ssh_key }
-    if(editing.value) await apiPut(`/api/admin/servers/${editing.value.id}`,b)
-    else await apiPost('/api/admin/servers',b)
+    const b = serverPayload()
+    // 更新接口以「字段缺失」表示保留旧值。只提交本次改过的字段，避免一个开了很久
+    // 的编辑框把别人刚改的主机、域名或端口写回去。空字符串仍然表示清除
+    // （sudo 密码、密钥文件名），和以前一样。
+    if(editing.value){
+      const diff = changedFields(b, savedServerPayload || {})
+      if(!Object.keys(diff).length){ message.success('没有需要保存的更改'); showForm.value=false; return }
+      await apiPut(`/api/admin/servers/${editing.value.id}`, diff)
+    } else await apiPost('/api/admin/servers', b)
     message.success('保存成功'); showForm.value=false; editing.value=null; await load()
   }catch(e:any){message.error(e.message)}finally{saving.value=false}
 }

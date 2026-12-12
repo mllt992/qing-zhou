@@ -111,7 +111,7 @@ func (a *API) handleAdminCertAcme(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimSpace(req.Name)
-	domain := strings.TrimSpace(req.Domain)
+	domain := singbox.SNILiteral(req.Domain)
 	if name == "" || domain == "" {
 		fail(w, http.StatusBadRequest, "名称和域名必填")
 		return
@@ -219,7 +219,7 @@ func (a *API) handleAdminCertReissue(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = c.Name
 	}
-	domain := strings.TrimSpace(req.Domain)
+	domain := singbox.SNILiteral(req.Domain)
 	if domain == "" {
 		domain = c.Domain
 	}
@@ -328,7 +328,7 @@ func (a *API) handleAdminCertPaste(w http.ResponseWriter, r *http.Request) {
 	// Default the domain from the SANs, not blindly from the CN (#119), and
 	// refuse a certificate Go clients will reject anyway: one without SANs, or
 	// one that does not cover the domain it is being filed under.
-	domain := strings.TrimSpace(req.Domain)
+	domain := singbox.SNILiteral(req.Domain)
 	if domain == "" {
 		domain = singbox.DefaultCertDomain(req.Certificate)
 	}

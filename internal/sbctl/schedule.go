@@ -17,9 +17,10 @@ const AllTarget int64 = -1
 // async (non-blocking) rebuild can still report to the admin UI whether it
 // actually landed on each machine.
 type SyncStatus struct {
-	State string `json:"state"` // pending | running | ok | failed
-	Error string `json:"error,omitempty"`
-	At    int64  `json:"at"` // unix seconds of the last state change
+	State   string `json:"state"` // pending | running | ok | failed
+	Error   string `json:"error,omitempty"`
+	Warning string `json:"warning,omitempty"`
+	At      int64  `json:"at"` // unix seconds of the last state change
 	// Revision distinguishes outcomes written in the same second.
 	Revision uint64 `json:"revision"`
 	// RequestRevision is the newest queued full rebuild included by this pass.
@@ -158,8 +159,12 @@ func (c *Controller) runOne(target int64, fn func() error) {
 }
 
 func (c *Controller) setStatus(id int64, state, errMsg string) {
+	c.setStatusDetail(id, state, errMsg, "")
+}
+
+func (c *Controller) setStatusDetail(id int64, state, errMsg, warning string) {
 	c.schedMu.Lock()
-	c.putStatusLocked(id, SyncStatus{State: state, Error: errMsg, At: time.Now().Unix()})
+	c.putStatusLocked(id, SyncStatus{State: state, Error: errMsg, Warning: warning, At: time.Now().Unix()})
 	c.schedMu.Unlock()
 }
 

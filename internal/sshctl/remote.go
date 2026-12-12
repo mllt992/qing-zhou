@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"qingzhou/internal/singbox"
 )
 
 // parsePrivateKey parses a PEM-encoded private key, using the passphrase only
@@ -835,36 +837,107 @@ func (m *RemoteManager) validateConfigPath(ctx context.Context, client *ssh.Clie
 	return nil
 }
 
-// restartService restarts (or starts) a systemd unit.
+// restartService restarts (or starts) a systemd unit, then waits until it is
+// actually active. systemctl can return before the unit is up, and it can also
+// return an error for a unit that has already reached active; the wait (at most
+// 10s, on the node) is what the panel reports.
 func (m *RemoteManager) restartService(ctx context.Context, client *ssh.Client, cfg *ServerConfig) error {
 	unit := cfg.SystemdUnit
 	if unit == "" {
 		unit = "sing-box"
 	}
 	q := shellQuote(unit)
+	var restartErr error
 	// Preserve the historical root command byte-for-byte. Existing root rows are
 	// the common case, and sudo support must not change what they execute.
 	if !cfg.UseSudo {
 		cmd := fmt.Sprintf("systemctl restart %s 2>&1 || systemctl start %s 2>&1", q, q)
 		out, err := m.run(ctx, client, cmd)
 		if err != nil {
-			return fmt.Errorf("systemctl: %s: %w", out, err)
+			restartErr = fmt.Errorf("systemctl: %s: %w", out, err)
 		}
-		return nil
+	} else {
+		// For sudo rows, restart and start must be separate elevated calls: prefixing
+		// `sudo` to `restart || start` only elevates the command to the left of ||
+		// because the login shell parses the operator first.
+		restartOut, restartCmdErr := m.runElevated(ctx, client, cfg, fmt.Sprintf("systemctl restart %s 2>&1", q))
+		if restartCmdErr != nil {
+			startOut, startErr := m.runElevated(ctx, client, cfg, fmt.Sprintf("systemctl start %s 2>&1", q))
+			if startErr != nil {
+				restartErr = fmt.Errorf("systemctl restart failed: %s: %v; start failed: %s: %w", restartOut, restartCmdErr, startOut, startErr)
+			}
+		}
 	}
-
-	// For sudo rows, restart and start must be separate elevated calls: prefixing
-	// `sudo` to `restart || start` only elevates the command to the left of ||
-	// because the login shell parses the operator first.
-	restartOut, restartErr := m.runElevated(ctx, client, cfg, fmt.Sprintf("systemctl restart %s 2>&1", q))
-	if restartErr == nil {
-		return nil
-	}
-	startOut, startErr := m.runElevated(ctx, client, cfg, fmt.Sprintf("systemctl start %s 2>&1", q))
-	if startErr != nil {
-		return fmt.Errorf("systemctl restart failed: %s: %v; start failed: %s: %w", restartOut, restartErr, startOut, startErr)
+	if err := m.awaitServiceActive(ctx, client, cfg, q); err != nil {
+		if restartErr != nil {
+			return fmt.Errorf("%v；%w", restartErr, err)
+		}
+		return err
 	}
 	return nil
+}
+
+// awaitActiveCommand polls systemd for up to 10 seconds. The loop runs on the
+// node, so a slow start does not depend on another SSH round trip per second.
+// The marker comment lets tests recognise the command.
+func awaitActiveCommand(unitQuoted string) string {
+	return fmt.Sprintf("i=0; while [ \"$i\" -lt 10 ]; do systemctl is-active --quiet -- %s && exit 0; i=$((i+1)); sleep 1; done; echo 'sing-box 未在 10 秒内就绪'; systemctl status --no-pager -l -- %s; exit 1 # qz-await-active", unitQuoted, unitQuoted)
+}
+
+func (m *RemoteManager) awaitServiceActive(ctx context.Context, client *ssh.Client, cfg *ServerConfig, unitQuoted string) error {
+	// sh -c so sudo (when used) elevates the whole wait loop, not only `i=0`.
+	cmd := "sh -c " + shellQuote(awaitActiveCommand(unitQuoted))
+	var out string
+	var err error
+	if cfg.UseSudo {
+		out, err = m.runElevated(ctx, client, cfg, cmd)
+	} else {
+		out, err = m.run(ctx, client, cmd)
+	}
+	if err != nil {
+		msg := strings.TrimSpace(out)
+		if msg == "" {
+			msg = "sing-box 未在 10 秒内就绪"
+		}
+		return fmt.Errorf("%s: %w", msg, err)
+	}
+	return nil
+}
+
+// UnreadableCertTags reports inbound tags whose certificate_path/key_path pair
+// is missing or empty on this node. The check is elevated: acme files are often
+// mode 600 and owned by root, and an unprivileged test -r would disable a
+// working inbound.
+func (m *RemoteManager) UnreadableCertTags(ctx context.Context, cfg *ServerConfig, refs []singbox.PathCertInbound) ([]string, error) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	var b strings.Builder
+	for _, ref := range refs {
+		cert, key := shellQuote(ref.CertPath), shellQuote(ref.KeyPath)
+		fmt.Fprintf(&b, "if [ -r %s ] && [ -s %s ] && [ -r %s ] && [ -s %s ]; then echo ok; else echo bad; fi\n", cert, cert, key, key)
+	}
+	client, err := m.dial(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("ssh connect %s: %w", cfg.Host, err)
+	}
+	defer client.Close()
+	out, err := m.runElevated(ctx, client, cfg, "sh -c "+shellQuote(b.String()))
+	if err != nil && strings.TrimSpace(out) == "" {
+		return nil, fmt.Errorf("检查证书路径失败: %w", err)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != len(refs) {
+		return nil, fmt.Errorf("检查证书路径失败: 返回 %d 行，期望 %d", len(lines), len(refs))
+	}
+	var bad []string
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "ok" || refs[i].Tag == "" {
+			continue
+		}
+		bad = append(bad, refs[i].Tag)
+	}
+	return bad, nil
 }
 
 // singBoxCandidates is where a sing-box can be, most-preferred first. It mirrors

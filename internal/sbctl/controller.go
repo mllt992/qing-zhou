@@ -512,8 +512,9 @@ func (c *Controller) applyLocalRaw(sv *store.Server, cfg []byte, force bool) (bo
 	rctx, rcancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer rcancel()
 	rout, rerr := exec.CommandContext(rctx, "systemctl", "restart", unit).CombinedOutput()
+	waitErr := waitLocalActive(unit, 10*time.Second)
 	c.restartMu.Lock()
-	if rerr != nil {
+	if rerr != nil && waitErr != nil {
 		c.restartFailed[sv.ID] = true
 	} else {
 		delete(c.restartFailed, sv.ID)
@@ -522,10 +523,40 @@ func (c *Controller) applyLocalRaw(sv *store.Server, cfg []byte, force bool) (bo
 	// Restarted either way from here on: the config was swapped and systemctl was
 	// told to go, so the connections on this machine are gone whether or not the
 	// unit came back up.
-	if rerr != nil {
-		return true, fmt.Errorf("systemctl restart %s: %v: %s", unit, rerr, rout)
+	if waitErr != nil {
+		if rerr != nil {
+			return true, fmt.Errorf("systemctl restart %s: %v: %s；%w", unit, rerr, rout, waitErr)
+		}
+		return true, waitErr
 	}
 	return true, nil
+}
+
+// waitLocalActive polls until the unit is active or the budget runs out.
+// A restart that exits non-zero while the unit is already active is success;
+// a restart that returns before the process is up is a failure with the reason.
+func waitLocalActive(unit string, budget time.Duration) error {
+	deadline := time.Now().Add(budget)
+	var last []byte
+	var lastErr error
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		out, err := exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", "--", unit).CombinedOutput()
+		cancel()
+		if err == nil {
+			return nil
+		}
+		last, lastErr = out, err
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	msg := strings.TrimSpace(string(last))
+	if msg == "" {
+		msg = "sing-box 未在 10 秒内就绪"
+	}
+	return fmt.Errorf("%s: %w", msg, lastErr)
 }
 
 // statsListenFor returns the v2ray_api listen address to bake into a server's
@@ -666,12 +697,25 @@ func (c *Controller) rebuild(periodic, forceHealth bool) error {
 	// record keeps a per-machine outcome alongside the aggregate lastErr. Without
 	// it a full rebuild reports one "下发失败" for the whole pass, and the admin
 	// UI can only say that *something* failed — not which machine, nor why.
-	record := func(id int64, err error) {
-		if err != nil {
-			c.setStatus(id, "failed", err.Error())
+	var warnMu sync.Mutex
+	warnings := map[int64]string{}
+	setNote := func(id int64, note string) {
+		if note == "" {
 			return
 		}
-		c.setStatus(id, "ok", "")
+		warnMu.Lock()
+		warnings[id] = note
+		warnMu.Unlock()
+	}
+	record := func(id int64, err error) {
+		warnMu.Lock()
+		note := warnings[id]
+		warnMu.Unlock()
+		if err != nil {
+			c.setStatusDetail(id, "failed", err.Error(), note)
+			return
+		}
+		c.setStatusDetail(id, "ok", "", note)
 	}
 	// Kept for the conflict check below: a server row that lands on this machine
 	// and shares this file is a second writer, and the two only coexist while
@@ -684,8 +728,21 @@ func (c *Controller) rebuild(periodic, forceHealth bool) error {
 		log.Printf("sbctl: local rebuild error: %v", err)
 		record(0, lastErr)
 	} else {
+		cfg, note, qerr := c.stabilizeCertPaths(store.LocalNodeID, nil, cfg, func() ([]byte, error) {
+			return c.st.BuildSingboxConfig(c.baseConfig, c.v2rayListen, byTag)
+		})
+		if qerr != nil {
+			lastErr = fmt.Errorf("local cert path: %w", qerr)
+			log.Printf("sbctl: local cert path: %v", qerr)
+			record(store.LocalNodeID, lastErr)
+			cfg = nil
+		} else {
+			setNote(store.LocalNodeID, note)
+		}
 		panelCfg = cfg
-		if err := c.periodicCircuitError(periodic, store.LocalNodeID); err != nil {
+		if cfg == nil {
+			// recorded above
+		} else if err := c.periodicCircuitError(periodic, store.LocalNodeID); err != nil {
 			lastErr = err
 			record(store.LocalNodeID, err)
 		} else if !c.desiredNeedsApply(store.LocalNodeID, cfg, forceHealth) {
@@ -747,6 +804,7 @@ func (c *Controller) rebuild(periodic, forceHealth bool) error {
 			record(sv.ID, e)
 			continue
 		}
+		sv := sv
 		if err := c.periodicCircuitError(periodic, sv.ID); err != nil {
 			setErr(fmt.Errorf("server %d apply: %w", sv.ID, err))
 			record(sv.ID, err)
@@ -754,9 +812,22 @@ func (c *Controller) rebuild(periodic, forceHealth bool) error {
 		}
 		if !c.desiredNeedsApply(sv.ID, cfg, forceHealth) {
 			// Do not turn a previous health-check failure green merely because
-			// this cheap minute pass intentionally skipped the node.
+			// this cheap minute pass intentionally skipped the node. Certificate
+			// paths are checked only when a push is actually due, so a quiet
+			// pass does not open SSH just to stat files.
 			continue
 		}
+		cfg, note, qerr := c.stabilizeCertPaths(sv.ID, sv, cfg, func() ([]byte, error) {
+			return c.st.BuildSingboxConfigForServer(sv.ID, c.baseConfig, c.statsListenFor(sv), byTag)
+		})
+		if qerr != nil {
+			log.Printf("sbctl: server %d (%s) cert path: %v", sv.ID, sv.Name, qerr)
+			e := fmt.Errorf("证书路径检查失败: %w", qerr)
+			setErr(fmt.Errorf("server %d cert path: %w", sv.ID, qerr))
+			record(sv.ID, e)
+			continue
+		}
+		setNote(sv.ID, note)
 		// Local server entry — apply directly without SSH.
 		if isLocalHost(sv.Host) {
 			if err := panelPathConflict(c.localConfigPath(), sv, cfg, panelCfg); err != nil {

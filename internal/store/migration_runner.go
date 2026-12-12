@@ -81,6 +81,14 @@ func (s *Store) migrations() []migration {
 			_, err := tx.Exec(routingSchema)
 			return err
 		}},
+		{22, "inbound_cert_repair", func(tx *sql.Tx) error {
+			_, err := tx.Exec(`CREATE TABLE IF NOT EXISTS inbound_repairs (
+  inbound_id INTEGER PRIMARY KEY,
+  note TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+)`)
+			return err
+		}},
 	}
 }
 

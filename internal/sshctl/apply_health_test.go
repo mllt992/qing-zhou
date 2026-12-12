@@ -117,6 +117,57 @@ func TestApplyConfigFailsClosedWhenCurrentStateCannotBeRead(t *testing.T) {
 	}
 }
 
+func TestRestartReadyDespiteSystemctlError(t *testing.T) {
+	configJSON := []byte(`{"inbounds":[{"type":"direct","tag":"d"}]}`)
+	host, port := startApplyTestSSHServer(t, func(command string) (string, uint32) {
+		switch {
+		case strings.Contains(command, "sha256sum") && strings.Contains(command, "systemctl is-active"):
+			return "missing\ninactive\n", 0
+		case strings.HasPrefix(command, "for c in "):
+			return "/usr/local/bin/sing-box\n", 0
+		case strings.Contains(command, "qz-await-active"):
+			return "", 0
+		case strings.Contains(command, "systemctl restart"):
+			return "Job for sing-box.service failed because the control process exited with error code.\n", 1
+		default:
+			return "", 0
+		}
+	})
+	m := New(WithTimeout(2 * time.Second))
+	cfg := &ServerConfig{ID: 1, Host: host, Port: port, SSHUser: "deploy", SSHPassword: "fixture", ConfigPath: "/etc/sing-box/config.json", SystemdUnit: "sing-box"}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := m.ApplyConfig(ctx, cfg, configJSON); err != nil {
+		t.Fatalf("unit was active after a noisy restart, got %v", err)
+	}
+}
+
+func TestRestartFailureIncludesWaitReason(t *testing.T) {
+	configJSON := []byte(`{"inbounds":[{"type":"direct","tag":"d"}]}`)
+	host, port := startApplyTestSSHServer(t, func(command string) (string, uint32) {
+		switch {
+		case strings.Contains(command, "sha256sum") && strings.Contains(command, "systemctl is-active"):
+			return "missing\ninactive\n", 0
+		case strings.HasPrefix(command, "for c in "):
+			return "/usr/local/bin/sing-box\n", 0
+		case strings.Contains(command, "qz-await-active"):
+			return "sing-box 未在 10 秒内就绪\nActive: failed (Result: exit-code)\n", 1
+		case strings.Contains(command, "systemctl restart"):
+			return "Unit sing-box.service not found.\n", 1
+		default:
+			return "", 0
+		}
+	})
+	m := New(WithTimeout(2 * time.Second))
+	cfg := &ServerConfig{ID: 1, Host: host, Port: port, SSHUser: "deploy", SSHPassword: "fixture", ConfigPath: "/etc/sing-box/config.json", SystemdUnit: "sing-box"}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := m.ApplyConfig(ctx, cfg, configJSON)
+	if err == nil || !strings.Contains(err.Error(), "not found") || !strings.Contains(err.Error(), "未在 10 秒内就绪") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
 // startApplyTestSSHServer starts the smallest SSH exec server ApplyConfig needs.
 // Each command is delegated to handler, which supplies stdout and an exit code.
 func startApplyTestSSHServer(t *testing.T, handler func(string) (string, uint32)) (string, int) {
