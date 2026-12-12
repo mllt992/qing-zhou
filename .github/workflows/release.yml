@@ -201,9 +201,16 @@ jobs:
       # a node reinstall does not silently lose protocol support relative to
       # upstream's own linux build.
       #
-      # Shared with CI: stable 1.14.2 plus the exact upstream Vision framing
-      # fix, with a distinct capability marker and module provenance. This is
-      # NOT a newly published upstream stable sing-box release.
+      # Shared with CI: official sing-box 1.14.8 plus the qing-zhou Trojan
+      # handshake patch. Vision and the WS/HTTPUpgrade buffer fix are already
+      # in that upstream tag. The binary is not an official sing-box release.
+      # sing-box 1.14.8 requires Go 1.26. The panel binaries above were built
+      # with Go 1.25.14; switch only for the node core and the tests that
+      # compile it. Upstream CI uses 1.26.11.
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.11"
+
       - name: Verify official Vision framing fix
         run: bash scripts/test-vision-framing.sh
       - name: Verify selected transport buffer patch and negative controls

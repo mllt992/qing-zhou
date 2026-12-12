@@ -1135,6 +1135,9 @@ func (a *API) handleSub(w http.ResponseWriter, r *http.Request) {
 	}
 	// ?tun_stack=gvisor keeps tun.stack for sing-box ≤1.14; default omits it
 	// (1.15 deprecated / 1.17 removed). See issue #52 / SingboxOptions.
+	// rule_set_download / User-Agent picks the 1.12 document or the 1.14–1.16
+	// document. See subconv.RuleSetDownload. A missing version stays on the
+	// legacy document so 1.12 and 1.13 clients keep loading.
 	// proxy-all never consults the rule library: the whole point of that profile
 	// is a byte-identical "send everything through the proxy" document.
 	var overlay *routing.Bundle
@@ -1147,10 +1150,11 @@ func (a *API) handleSub(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	body, ctype, err := subconv.RenderWithOptions(format, links, aiNodes, clashTpl, singboxTpl, subURL, subconv.RenderOptions{
-		Profile:               profile,
-		ClashDisableUDP:       !clashUDP,
-		SingboxLegacyTUNStack: subconv.WantSingboxLegacyTUNStack(r.URL.Query().Get("tun_stack")),
-		Overlay:               overlay,
+		Profile:                profile,
+		ClashDisableUDP:        !clashUDP,
+		SingboxLegacyTUNStack:  subconv.WantSingboxLegacyTUNStack(r.URL.Query().Get("tun_stack")),
+		SingboxRuleSetDownload: subconv.ResolveRuleSetDownload(r.URL.Query().Get("rule_set_download"), r.Header.Get("User-Agent")),
+		Overlay:                overlay,
 	})
 	if err != nil {
 		http.Error(w, "render error", http.StatusBadGateway)

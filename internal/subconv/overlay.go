@@ -29,6 +29,8 @@ func applyClashOverlay(doc map[string]any, bundle *routing.Bundle, primary strin
 // applySingboxOverlay appends action-based route rules and any remote rule
 // sets they reference. Existing template rules, including geosite-ads, stay
 // ahead of the overlay. CN profile rules are appended by the caller.
+// Remote sets still carry download_detour here; applySingboxClientProfile
+// rewrites that dial once every set is in the document.
 func applySingboxOverlay(doc map[string]any, bundle *routing.Bundle, hasAI bool) {
 	if bundle == nil || bundle.Empty() {
 		return
