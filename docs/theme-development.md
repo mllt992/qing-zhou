@@ -266,3 +266,34 @@ qingzhou theme reset
 ```
 
 确认面板恢复后可以去掉 `QZ_THEME`，再重启。
+
+## 8. 分流规则契约（草稿）
+
+`apiContract` 仍是 `1`。主题用公开接口 `GET /api/config` 的 `capabilities.routing_rules` 判断要不要画分流界面：缺字段或 `0` 时不显示入口，也不要请求下面的接口。当前面板在这个能力为 `1` 时提供管理员规则库、订阅叠加，以及登录后的用户接口。
+
+成功响应仍是 `{"code":0,"msg":"","data":…}`。失败是 `{"code":<HTTP 状态>,"msg":"中文说明","data":null}`。校验失败时 `data.issues` 会带行号。变更请求带上一次响应里的 `version`，不一致返回 409，文案是「规则已被修改，请刷新后重试」。
+
+```
+GET /api/config
+  data.capabilities.routing_rules = 1
+```
+
+用户（需登录）：
+
+```
+GET    /api/user/routing
+PUT    /api/user/routing/policies/{id}/pref    { "enabled": true, "version": 17 }
+POST   /api/user/routing/rules                 { "name", "action", "text", "version" }
+PUT    /api/user/routing/rules/{id}            { "name", "action", "enabled", "text", "version" }
+DELETE /api/user/routing/rules/{id}?version=
+POST   /api/user/routing/rules/reorder         { "ids": [31, 32], "version": 18 }
+POST   /api/user/routing/parse                 { "text", "format"? }
+GET    /api/user/routing/rule-sets/{id}/entries?offset=&limit=&q=
+GET    /api/user/routing/effective?profile=cn-direct|proxy-all|legacy
+```
+
+`GET /api/user/routing` 的 `data` 含 `version`、`enabled`（总开关）、`permissions`（`user_rules` / `user_import` / `user_url_import`）、`limits`、`usage`、`has_ai_nodes`、`applies_to`（`cn-direct` 与 `legacy`）、`admin_rules`、`my_rules`。`admin_rules[].control` 为 `locked` 或 `optional`。锁定规则不能通过 `pref` 修改，服务端返回「管理员设定，不能修改」。`permissions.user_rules` 为 false 时，已有自建规则仍会返回，但暂停生效，增删改和排序会被拒绝。
+
+`profile=proxy-all` 的生效清单 `applies` 为 false，`items` 为空，说明全部代理不应用任何规则。base64 订阅本身不携带规则。
+
+导入预览（`dry_run` 与 `preview_id`）、URL 导入、面板托管规则集文件，以及 `/_qz/routing` 页面会在后续阶段补上。主题在这些路径返回 404 时应隐藏对应按钮，不要把整个分流能力当成不存在。
