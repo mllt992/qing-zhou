@@ -110,6 +110,9 @@ func newOAuthFixture(t *testing.T) *oauthFixture {
 	f.save(t)
 	st.SetSetting("register_mode", "open")
 	st.SetSetting("email_verify_required", "1")
+	// The start request is not a TLS connection. Pin the public URL so the
+	// state cookie stays Secure + __Host-, matching an HTTPS panel.
+	st.SetSetting("public_base", "https://panel.example")
 	return f
 }
 func accessHash(s string) string {
@@ -244,6 +247,43 @@ func TestOAuthOverlappingLogins(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestOAuthStateCookieOnPlainHTTP(t *testing.T) {
+	f := newOAuthFixture(t)
+	if err := f.st.SetSetting("public_base", "http://panel.example"); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", "http://panel.example/api/auth/oauth2/start", strings.NewReader("{}"))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	f.a.handleOAuthStart(w, r)
+	if w.Code != 200 {
+		t.Fatalf("start: %d %s", w.Code, w.Body.String())
+	}
+	var body struct {
+		Data struct {
+			URL string `json:"authorization_url"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(body.Data.URL)
+	q := u.Query()
+	f.nonce = q.Get("nonce")
+	f.challenge = q.Get("code_challenge")
+	cookie := w.Result().Cookies()
+	if len(cookie) != 1 || cookie[0].Secure || strings.HasPrefix(cookie[0].Name, "__Host-") {
+		t.Fatalf("http panel dropped or locked the state cookie: %+v", cookie)
+	}
+	if !strings.HasPrefix(cookie[0].Name, oauthCookiePlain+"_") {
+		t.Fatalf("cookie name %q", cookie[0].Name)
+	}
+	cb := f.callback(q.Get("state"), cookie[0])
+	if cb.Code != http.StatusSeeOther || strings.Contains(cb.Header().Get("Location"), "error=") {
+		t.Fatalf("http callback: %d %s", cb.Code, cb.Header().Get("Location"))
 	}
 }
 

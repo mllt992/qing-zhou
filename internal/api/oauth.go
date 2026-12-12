@@ -24,10 +24,21 @@ import (
 
 const oauthCallbackPath = "/api/auth/oauth2/callback"
 const oauthCookie = "__Host-qz_oauth"
+const oauthCookiePlain = "qz_oauth"
 
 // Each flow needs its own browser proof: tabs share cookies, so a single name
 // lets a later start (or another callback's cleanup) invalidate an earlier one.
-func oauthStateCookie(rawState string) string { return oauthCookie + "_" + oauthHash(rawState) }
+// __Host- cookies are rejected by the browser unless Secure is set, and Secure
+// cookies are dropped on plain HTTP. Use the same scheme decision as the
+// session cookie (isHTTPS) so an HTTP panel can finish a login the IdP already
+// accepted.
+func oauthStateCookie(rawState string, secure bool) string {
+	base := oauthCookiePlain
+	if secure {
+		base = oauthCookie
+	}
+	return base + "_" + oauthHash(rawState)
+}
 
 type oauthConfig struct {
 	Enabled      bool   `json:"enabled"`
@@ -322,7 +333,8 @@ func (a *API) oauthAuthorization(w http.ResponseWriter, r *http.Request, c oauth
 		fail(w, 503, "暂时无法发起认证，请稍后再试")
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: oauthStateCookie(values[0]), Value: values[1], Path: "/", HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode, MaxAge: int(oauthStateTTL.Seconds())})
+	secure := a.isHTTPS(r)
+	http.SetCookie(w, &http.Cookie{Name: oauthStateCookie(values[0], secure), Value: values[1], Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode, MaxAge: int(oauthStateTTL.Seconds())})
 	w.Header().Set("Cache-Control", "no-store")
 	opts := []oauth2.AuthCodeOption{oidc.Nonce(state.Nonce), oauth2.S256ChallengeOption(state.Verifier)}
 	if state.EmailChange != "" {
@@ -366,11 +378,20 @@ func (a *API) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		finish("state")
 		return
 	}
-	cookie, err := r.Cookie(oauthStateCookie(raw))
+	secure := a.isHTTPS(r)
+	cookie, err := r.Cookie(oauthStateCookie(raw, secure))
+	if errors.Is(err, http.ErrNoCookie) {
+		// The other spelling covers a proxy that presented a different scheme
+		// on the way back than on the way out.
+		cookie, err = r.Cookie(oauthStateCookie(raw, !secure))
+	}
 	if errors.Is(err, http.ErrNoCookie) {
 		// Allow a login started before an upgrade to finish. The database still
 		// checks the exact browser hash, expiry and single use for this state.
 		cookie, err = r.Cookie(oauthCookie)
+	}
+	if errors.Is(err, http.ErrNoCookie) {
+		cookie, err = r.Cookie(oauthCookiePlain)
 	}
 	if err != nil || len(cookie.Value) != 43 {
 		finish("state")
@@ -381,7 +402,7 @@ func (a *API) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		finish("state")
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: cookie.Name, Value: "", Path: "/", HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode, MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{Name: cookie.Name, Value: "", Path: "/", HttpOnly: true, Secure: strings.HasPrefix(cookie.Name, "__Host-"), SameSite: http.SameSiteLaxMode, MaxAge: -1})
 	if r.URL.Query().Get("error") != "" {
 		finish("denied")
 		return
