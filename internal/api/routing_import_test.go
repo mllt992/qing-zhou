@@ -27,7 +27,7 @@ func TestRoutingURLImportRejectsInternalAndHTML(t *testing.T) {
 		t.Fatalf("internal %d %s", internal.Code, internal.Body.String())
 	}
 	badScheme := userJSON(t, a, uid, http.MethodPost, "/api/user/routing/rules/import-url", "",
-		`{"url":"file:///etc/passwd","dry_run":true}`, a.handleUserRoutingImportURL)
+		`{"url":"file:///tmp/rules.txt","dry_run":true}`, a.handleUserRoutingImportURL)
 	if badScheme.Code != http.StatusBadRequest || !strings.Contains(badScheme.Body.String(), "http://") {
 		t.Fatalf("scheme %d %s", badScheme.Code, badScheme.Body.String())
 	}
