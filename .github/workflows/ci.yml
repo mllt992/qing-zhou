@@ -150,9 +150,11 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+      # The panel test job stays on Go 1.25. This job builds sing-box 1.14.8,
+      # whose go.mod requires Go 1.26. Upstream CI uses 1.26.11.
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.25.14"
+          go-version: "1.26.11"
       - name: Verify official Vision framing fix
         run: bash scripts/test-vision-framing.sh
       - name: Verify exact transport buffer backport and negative controls

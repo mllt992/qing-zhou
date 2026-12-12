@@ -344,6 +344,10 @@ func headlessRule(id int64, rule Rule, sets *[]map[string]any) (map[string]any, 
 
 func remoteSet(kind, code string) (string, map[string]any) {
 	tag := remoteTag(kind, code)
+	// download_detour is the 1.12–1.15 dial. The subscription renderer replaces
+	// it with http_client for sing-box 1.14+ (1.16 removes the field, and 1.14
+	// rejects both fields on the same rule-set). Keeping it here lets the
+	// legacy document stay byte-identical.
 	return tag, map[string]any{
 		"type":            "remote",
 		"tag":             tag,

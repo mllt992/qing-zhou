@@ -118,6 +118,9 @@ type RenderOptions struct {
 	// SingboxLegacyTUNStack emits tun.stack=gvisor (?tun_stack=gvisor) for
 	// sing-box ≤1.14 clients. Default false omits stack (1.15+ / 1.17 removal).
 	SingboxLegacyTUNStack bool
+	// SingboxRuleSetDownload selects the legacy download_detour document or the
+	// 1.14–1.16 http_client document. Zero follows the legacy document.
+	SingboxRuleSetDownload RuleSetDownload
 	// Overlay is applied only for cn-direct and legacy subscriptions. A nil or
 	// empty bundle leaves the renderer on its previous path. proxy-all ignores
 	// the field even when it is set.
@@ -138,12 +141,16 @@ func RenderWithOptions(format string, links []string, aiNodes map[string]bool, c
 	profile := opt.Profile
 	overlay := opt.activeOverlay()
 	clashOpt := ClashOptions{DisableUDP: opt.ClashDisableUDP, Overlay: overlay}
-	sbOpt := SingboxOptions{LegacyTUNStack: opt.SingboxLegacyTUNStack, Overlay: overlay}
-	if profile == ProfileLegacy && !opt.ClashDisableUDP && !opt.SingboxLegacyTUNStack && overlay == nil {
+	sbOpt := SingboxOptions{
+		LegacyTUNStack:  opt.SingboxLegacyTUNStack,
+		RuleSetDownload: opt.SingboxRuleSetDownload,
+		Overlay:         overlay,
+	}
+	if profile == ProfileLegacy && !opt.ClashDisableUDP && !opt.SingboxLegacyTUNStack && opt.SingboxRuleSetDownload == RuleSetDownloadLegacy && overlay == nil {
 		return Render(format, links, aiNodes, clashTpl, singboxTpl, subURL)
 	}
 	if profile == ProfileLegacy {
-		// Legacy profile but with Clash UDP / sing-box TUN stack overridden.
+		// Legacy profile, but a render toggle changed the document.
 		switch NormalizeFormat(format) {
 		case FormatClash:
 			out, e := ClashWithOptions(parseWithAI(links, aiNodes), clashTpl, ProfileLegacy, clashOpt)
@@ -453,10 +460,13 @@ rules:
 // template. Default omits stack (1.15 deprecated / 1.17 removed); see
 // SingboxOptions.LegacyTUNStack / ?tun_stack=gvisor for the 1.14 compat path.
 //
-// `independent_cache` and `experimental.cache_file.store_rdrc` below are
-// deprecated as of 1.14 (removal in 1.16) but still honored, and dropping them
-// today would change caching behavior on the 1.12/1.13 clients most users are
-// actually running. They stay until the floor moves again.
+// `download_detour`, `independent_cache` and `store_rdrc` below are the 1.12
+// document. sing-box 1.14 deprecates them and 1.16 removes them; 1.14 also
+// rejects download_detour together with the replacement http_client. The
+// renderer keeps this document for clients older than 1.14 (and for clients
+// that do not advertise a version) and rewrites it for 1.14+ — see
+// RuleSetDownload. The template itself stays in the 1.12 shape so an
+// admin-stored copy of this default is rewritten the same way at render time.
 const DefaultSingboxTemplate = `{
   "dns": {
     "servers": [

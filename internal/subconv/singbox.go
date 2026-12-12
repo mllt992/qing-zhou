@@ -17,6 +17,9 @@ type SingboxOptions struct {
 	// 轻舟 strategy: new/default subscriptions omit stack; 1.14 users opt in via
 	// ?tun_stack=gvisor on the subscription URL.
 	LegacyTUNStack bool
+	// RuleSetDownload selects the 1.12 document or the 1.14–1.16 document.
+	// Zero keeps download_detour so older clients that work today keep working.
+	RuleSetDownload RuleSetDownload
 	// Overlay is nil unless a cn-direct or legacy subscription has rules.
 	Overlay *routing.Bundle
 }
@@ -189,6 +192,9 @@ func singboxWithProfile(proxies []*Proxy, template string, profile RoutingProfil
 	// detour, mirroring the Clash injectNodeDomains fix (otherwise "TUN on → no
 	// network" for any node whose server is a domain).
 	injectSingboxDomains(doc, proxies)
+	// After every remote rule-set exists (template, overlay, CN, AI), rewrite
+	// the dial and the cache fields 1.16 removes. See RuleSetDownload.
+	applySingboxClientProfile(doc, opt.RuleSetDownload)
 
 	b, err := json.MarshalIndent(doc, "", "  ")
 	return string(b), err

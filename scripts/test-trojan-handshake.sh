@@ -18,7 +18,7 @@ while (($#)); do
   esac
 done
 [[ "$rounds" =~ ^[1-9][0-9]*$ && "$rounds" -le 200 ]] || { echo 'Invalid stress rounds' >&2; exit 2; }
-[[ $("$GO" env GOVERSION) == go1.25.14 ]] || { echo 'Use pinned Go 1.25.14' >&2; exit 1; }
+[[ $("$GO" env GOVERSION) == "$SB_GO_VERSION" ]] || { echo "Use pinned $SB_GO_VERSION" >&2; exit 1; }
 work=$(mktemp -d "${TMPDIR:-/tmp}/qz-trojan-regression.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 if [[ -n "$source_dir" ]]; then
@@ -73,7 +73,7 @@ print('Unpatched pinned core: %d fragmented/read-ahead negative controls failed;
 PY
   git checkout --quiet -- . && git clean -fdq
 fi
-# Official 1.14.5 already includes the transport-buffer fix; only the Trojan maintenance patch is applied.
+# Official 1.14.3+ already includes the transport-buffer fix; only the Trojan maintenance patch is applied.
 bash "$root/apply-trojan-handshake-patch.sh" "$PWD"
 cp "$tests/fragment_test.go.txt" transport/trojan/qz_trojan_fragment_test.go
 cp "$tests/handshake_test.go.txt" transport/trojan/qz_trojan_handshake_test.go
