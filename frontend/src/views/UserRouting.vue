@@ -236,6 +236,10 @@ interface RoutingView {
   enabled: boolean
   permissions: { user_rules: boolean; user_import: boolean; user_url_import: boolean }
   has_ai_nodes: boolean
+  admin_rules: AdminRule[]
+  my_rules: OwnRule[]
+}
+interface RoutingPayload extends Omit<RoutingView, 'admin_rules' | 'my_rules'> {
   admin_rules: AdminRule[] | null
   my_rules: OwnRule[] | null
 }
@@ -332,10 +336,12 @@ async function load() {
   loading.value = true
   loadError.value = ''
   try {
-    const data = await apiGet<RoutingView>('/api/user/routing')
-    data.admin_rules = data.admin_rules || []
-    data.my_rules = data.my_rules || []
-    view.value = data
+    const data = await apiGet<RoutingPayload>('/api/user/routing')
+    view.value = {
+      ...data,
+      admin_rules: data.admin_rules ?? [],
+      my_rules: data.my_rules ?? [],
+    }
     await loadEffective()
   } catch (err) {
     const status = (err as ApiErr)?.status
