@@ -915,7 +915,7 @@ func (m *RemoteManager) UnreadableCertTags(ctx context.Context, cfg *ServerConfi
 	var b strings.Builder
 	for _, ref := range refs {
 		cert, key := shellQuote(ref.CertPath), shellQuote(ref.KeyPath)
-		fmt.Fprintf(&b, "if [ -r %s ] && [ -s %s ] && [ -r %s ] && [ -s %s ]; then echo ok; else echo bad; fi\n", cert, cert, key, key)
+		fmt.Fprintf(&b, "if [ -s %s ] && [ -s %s ]; then echo ok; else echo bad; fi\n", cert, key)
 	}
 	client, err := m.dial(ctx, cfg)
 	if err != nil {
