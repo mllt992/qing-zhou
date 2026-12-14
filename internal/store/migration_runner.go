@@ -97,7 +97,9 @@ func (s *Store) migrations() []migration {
 // applied marker committed in the very same transaction. A crash/failure rolls
 // back both DDL and data; the next startup retries only unfinished versions.
 func (s *Store) Migrate() error {
-	if err := s.runMigrations(s.migrations()); err != nil {
+	chain := s.migrations()
+	s.backupBeforeMigrate(chain)
+	if err := s.runMigrations(chain); err != nil {
 		return err
 	}
 	// Expiry housekeeping is deliberately separate from one-shot migrations.
