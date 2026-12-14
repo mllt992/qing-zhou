@@ -296,4 +296,23 @@ GET    /api/user/routing/effective?profile=cn-direct|proxy-all|legacy
 
 `profile=proxy-all` 的生效清单 `applies` 为 false，`items` 为空，说明全部代理不应用任何规则。base64 订阅本身不携带规则。
 
-导入预览（`dry_run` 与 `preview_id`）、URL 导入、面板托管规则集文件，以及 `/_qz/routing` 页面会在后续阶段补上。主题在这些路径返回 404 时应隐藏对应按钮，不要把整个分流能力当成不存在。
+导入预览与确认：
+
+```
+POST /api/user/routing/rules/import?dry_run=1
+POST /api/admin/routing/rule-sets/import?dry_run=1
+POST /api/user/routing/rules/import-url
+POST /api/admin/routing/rule-sets/import-url
+```
+
+`dry_run` 返回 `preview_id`（10 分钟内有效，每人最多保留 3 份）。确认时再提交 `{ "preview_id", "name", "action", "version" }`，不要把文件传第二次。过期返回 410，「预览已过期，请重新导入」。URL 导入只接受 http/https，内网地址返回「该地址指向内部网络，不允许导入」，HTML 页面返回「内容看起来是网页，不是规则文件」。用户 URL 导入默认关闭，并按每小时次数限制。
+
+大规则集不写进订阅正文。客户端改为下载：
+
+```
+GET /sub/{token}/rules/{set_id}.json|yaml|srs|txt|list
+```
+
+只允许下载该用户当前生效叠加里的规则集，响应带 `ETag`。`.srs` 原样返回，Clash 与 Surge 会跳过并在配置里说明。
+
+面板托管的 `/_qz/routing` 页面仍在后续阶段。

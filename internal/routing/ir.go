@@ -35,17 +35,44 @@ type Rule struct {
 	Rules         []Rule   `json:"rules,omitempty"`
 }
 
+// InlineEntryCap and InlineByteCap are the point where a rule set stops being
+// pasted into the subscription and is served from the panel instead.
+const (
+	InlineEntryCap = 500
+	InlineByteCap  = 32 << 10
+)
+
 // PolicyRule is one enabled overlay entry ready to compile.
 type PolicyRule struct {
-	ID     int64
-	Action string
-	Doc    Document
+	ID         int64
+	SetID      int64
+	Action     string
+	Doc        Document
+	Opaque     bool
+	RawFormat  string
+	EntryCount int
+	ByteSize   int
+}
+
+// Hosted reports whether this rule must be a remote rule set. Opaque binaries
+// cannot be inlined. A missing size still inlines when the document is small,
+// which keeps older callers byte-identical.
+func (p PolicyRule) Hosted() bool {
+	if p.Opaque {
+		return true
+	}
+	if p.EntryCount > InlineEntryCap || p.ByteSize > InlineByteCap {
+		return true
+	}
+	return false
 }
 
 // Bundle is the effective overlay for one subscription render.
 // Nil or empty means "do not touch the renderer".
+// AssetBase is the panel prefix for large rule sets, without a trailing slash.
 type Bundle struct {
-	Rules []PolicyRule
+	Rules     []PolicyRule
+	AssetBase string
 }
 
 // Empty reports whether the bundle would emit nothing.
@@ -54,7 +81,10 @@ func (b *Bundle) Empty() bool {
 		return true
 	}
 	for _, rule := range b.Rules {
-		if !rule.Doc.Empty() && normalizeAction(rule.Action) != "" {
+		if normalizeAction(rule.Action) == "" {
+			continue
+		}
+		if rule.Opaque || rule.Hosted() || !rule.Doc.Empty() {
 			return false
 		}
 	}

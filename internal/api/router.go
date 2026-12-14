@@ -276,6 +276,7 @@ func (a *API) Router() http.Handler {
 	r.Post("/confirm-email", a.handleVerify)
 	r.Get(oauthCallbackPath, a.handleOAuthCallback)
 	r.Get("/sub/{token}", a.handleSub)
+	r.Get("/sub/{token}/rules/{file}", a.handleHostedRuleSet)
 
 	// Auth POST endpoints — rate limited per IP (brute-force / email-bomb).
 	r.Group(func(pub chi.Router) {
@@ -318,6 +319,8 @@ func (a *API) Router() http.Handler {
 		pr.Post("/api/user/routing/parse", a.handleAdminRoutingParse)
 		pr.Post("/api/user/routing/rules", a.handleUserRoutingCreateRule)
 		pr.Post("/api/user/routing/rules/reorder", a.handleUserRoutingReorder)
+		pr.Post("/api/user/routing/rules/import", a.handleUserRoutingImport)
+		pr.Post("/api/user/routing/rules/import-url", a.handleUserRoutingImportURL)
 		pr.Get("/api/user/routing/rules/{id}", a.handleUserRoutingGetRule)
 		pr.Put("/api/user/routing/rules/{id}", a.handleUserRoutingUpdateRule)
 		pr.Delete("/api/user/routing/rules/{id}", a.handleUserRoutingDeleteRule)
@@ -530,7 +533,11 @@ func (a *API) Router() http.Handler {
 		ar.Post("/api/admin/routing/policies/reorder", a.handleAdminRoutingReorder)
 		ar.Post("/api/admin/routing/parse", a.handleAdminRoutingParse)
 		ar.Get("/api/admin/routing/rule-sets", a.handleAdminRoutingRuleSets)
+		ar.Post("/api/admin/routing/rule-sets/import", a.handleAdminRoutingImport)
+		ar.Post("/api/admin/routing/rule-sets/import-url", a.handleAdminRoutingImportURL)
 		ar.Get("/api/admin/routing/rule-sets/{id}", a.handleAdminRoutingRuleSet)
+		ar.Get("/api/admin/routing/rule-sets/{id}/entries", a.handleAdminRoutingEntries)
+		ar.Post("/api/admin/routing/rule-sets/{id}/refresh", a.handleAdminRoutingRefresh)
 		ar.Get("/api/admin/routing/presets", a.handleAdminRoutingPresets)
 		ar.Post("/api/admin/routing/presets/{key}/enable", a.handleAdminRoutingEnablePreset)
 		ar.Get("/api/admin/routing/settings", a.handleAdminRoutingGetSettings)
