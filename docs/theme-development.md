@@ -315,4 +315,21 @@ GET /sub/{token}/rules/{set_id}.json|yaml|srs|txt|list
 
 只允许下载该用户当前生效叠加里的规则集，响应带 `ETag`。`.srs` 原样返回，Clash 与 Surge 会跳过并在配置里说明。
 
-面板托管的 `/_qz/routing` 页面仍在后续阶段。
+管理员预览：
+
+```
+POST /api/admin/routing/preview
+{ "user_id": 3, "profile": "cn-direct", "format": "clash" }
+```
+
+返回生效清单和叠加片段，不含节点或凭据，并写入审计日志。`profile=proxy-all` 时清单说明全部代理不应用规则。
+
+主题清单可以声明：
+
+```json
+{ "capabilities": { "routing_rules": 1 }, "requiresCapabilities": { "routing_rules": 1 } }
+```
+
+`capabilities` 表示主题自己做了分流页。没声明时，面板在主题首页注入「分流规则」入口，指向 `/_qz/routing`（用户）和 `/_qz/admin/routing`（管理员）。这两页由面板直接返回，不依赖主题，功能与内置页面相同。`requiresCapabilities` 超过面板能力时，安装和激活会被拒绝。
+
+直连且匹配 `geosite`/`geoip` 为 `cn` 的叠加规则，会在旧链接上补上与智能分流相同的国内 DNS。链接本身已是智能分流时不重复添加。全部代理不调整 DNS，也不应用规则。

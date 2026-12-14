@@ -91,6 +91,18 @@ function validateManifest(m) {
   const name = m.name.trim()
   if (!name || [...name].length > 64) throw new Error('name must be non-empty and <= 64 characters')
 
+  for (const capField of ['capabilities', 'requiresCapabilities']) {
+    const value = m[capField]
+    if (value === undefined) continue
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new Error(`${capField} must be an object of capability name to integer`)
+    }
+    for (const [key, version] of Object.entries(value)) {
+      if (!Number.isInteger(version)) throw new Error(`${capField}.${key} must be an integer`)
+      if (key !== 'routing_rules') console.warn(`${capField} names an unknown capability: ${key}`)
+    }
+  }
+
   for (const optField of ['author', 'description', 'entry', 'preview', 'minQingzhou']) {
     if (m[optField] !== undefined && typeof m[optField] !== 'string') {
       throw new Error(`${optField} must be a string`)

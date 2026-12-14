@@ -130,6 +130,20 @@
         </div>
       </section>
 
+      <section class="panel" aria-labelledby="effective-title">
+        <h3 id="effective-title" class="sec-title">生效清单</h3>
+        <n-radio-group v-model:value="effectiveProfile" name="effective-profile" @update:value="loadEffective">
+          <n-radio-button value="cn-direct">智能分流</n-radio-button>
+          <n-radio-button value="legacy">旧链接</n-radio-button>
+          <n-radio-button value="proxy-all">全部代理</n-radio-button>
+        </n-radio-group>
+        <p v-if="effectiveNote" class="lock-note">{{ effectiveNote }}</p>
+        <div v-for="item in effectiveItems" :key="item.policy_id" class="rule-row">
+          <div class="rule-main"><b>{{ item.name }}</b><span>{{ item.status === 'applied' ? '已生效' : '已跳过' }} {{ item.reason }}</span></div>
+          <n-tag :type="actionType(item.action)" size="small">{{ actionLabel(item.action) }}</n-tag>
+        </div>
+      </section>
+
       <div class="routing-foot">
         <span>{{ dirty ? '已修改，客户端更新订阅后生效（默认每 12 小时自动更新）' : '修改后需在客户端更新订阅才生效' }}</span>
         <n-button v-if="dirty" size="small" type="primary" @click="copySub">复制订阅链接</n-button>
@@ -260,6 +274,9 @@ const optional = computed(() => (view.value?.admin_rules || []).filter(item => i
 const canEdit = computed(() => Boolean(view.value?.permissions.user_rules))
 const canImport = computed(() => canEdit.value && Boolean(view.value?.permissions.user_import))
 const importer = ref(false)
+const effectiveProfile = ref('cn-direct')
+const effectiveItems = ref<{ policy_id: number; name: string; action: string; status: string; reason: string }[]>([])
+const effectiveNote = ref('')
 const drawerW = computed(() => isMobile.value ? '100%' : 480)
 const dirtyForm = computed(() => JSON.stringify(form) !== formSnapshot.value)
 const canSave = computed(() => canEdit.value && textReady.value && form.name.trim() !== '' && !parseRejected.value && !saving.value)
@@ -305,6 +322,16 @@ function dismissHint() {
   try { localStorage.setItem(hintKey, '1') } catch { /* private mode */ }
 }
 
+async function loadEffective() {
+  try {
+    const data = await apiGet<{ items?: { policy_id: number; name: string; action: string; status: string; reason: string }[]; note?: string }>(`/api/user/routing/effective?profile=${effectiveProfile.value}`)
+    effectiveItems.value = data?.items || []
+    effectiveNote.value = data?.note || ''
+  } catch {
+    effectiveItems.value = []
+  }
+}
+
 async function load() {
   loading.value = true
   loadError.value = ''
@@ -315,6 +342,7 @@ async function load() {
       admin_rules: data.admin_rules ?? [],
       my_rules: data.my_rules ?? [],
     }
+    await loadEffective()
   } catch (err) {
     const status = (err as ApiErr)?.status
     loadError.value = status === 403 ? '需要登录' : errText(err, '网络异常，请重试')

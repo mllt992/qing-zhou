@@ -52,6 +52,9 @@ type PolicyRule struct {
 	RawFormat  string
 	EntryCount int
 	ByteSize   int
+	// Mainland is set when this direct rule matches geosite/geoip cn, including
+	// hosted sets whose document is not inlined into the subscription.
+	Mainland bool
 }
 
 // Hosted reports whether this rule must be a remote rule set. Opaque binaries

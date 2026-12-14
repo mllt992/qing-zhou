@@ -300,6 +300,19 @@ function main() {
       if (!name || [...name].length > 64) errors.push('name must be non-empty and <= 64 characters')
     }
 
+    for (const capField of ['capabilities', 'requiresCapabilities']) {
+      const value = manifest[capField]
+      if (value === undefined) continue
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        errors.push(`${capField} must be an object of capability name to integer`)
+        continue
+      }
+      for (const [key, version] of Object.entries(value)) {
+        if (!Number.isInteger(version)) errors.push(`${capField}.${key} must be an integer`)
+        if (key !== 'routing_rules') warnings.push(`${capField} names an unknown capability: ${key}`)
+      }
+    }
+
     for (const optField of ['author', 'description', 'entry', 'preview', 'minQingzhou']) {
       if (manifest[optField] !== undefined && typeof manifest[optField] !== 'string') {
         errors.push(`${optField} must be a string`)

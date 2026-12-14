@@ -10,6 +10,7 @@
           <span>叠加规则</span>
           <n-switch :value="overlayEnabled" :loading="overlaySaving" :disabled="loading || !!loadError" aria-label="叠加规则总开关" @update:value="setOverlay" />
         </label>
+        <n-button :disabled="!!loadError" @click="previewOpen = true">预览</n-button>
         <n-button :disabled="!!loadError" @click="importer = true">导入</n-button>
         <n-button type="primary" :disabled="!!loadError" @click="openCreate">新建规则</n-button>
       </div>
@@ -246,6 +247,28 @@
       </n-drawer-content>
     </n-drawer>
     <RoutingImport v-model:show="importer" admin url-enabled :version="version" @saved="load" />
+    <n-drawer v-model:show="previewOpen" :width="isMobile ? '100%' : 720">
+      <n-drawer-content title="预览" closable>
+        <p class="routing-note">以某个用户的身份查看叠加规则，不含节点和凭据。</p>
+        <n-input v-model:value="previewUser" placeholder="用户编号" aria-label="预览用户编号" />
+        <n-radio-group v-model:value="previewProfile" name="preview-profile">
+          <n-radio-button value="cn-direct">智能分流</n-radio-button>
+          <n-radio-button value="proxy-all">全部代理</n-radio-button>
+          <n-radio-button value="legacy">旧链接</n-radio-button>
+        </n-radio-group>
+        <n-radio-group v-model:value="previewFormat" name="preview-format">
+          <n-radio-button value="clash">Clash</n-radio-button>
+          <n-radio-button value="singbox">sing-box</n-radio-button>
+          <n-radio-button value="surge">Surge</n-radio-button>
+        </n-radio-group>
+        <n-button type="primary" :loading="previewing" @click="runPreview">生成预览</n-button>
+        <n-alert v-if="previewNote" type="info">{{ previewNote }}</n-alert>
+        <ul class="issues">
+          <li v-for="item in previewItems" :key="item.policy_id">{{ item.name }} · {{ item.status === 'applied' ? '已生效' : '已跳过' }} {{ item.reason }}</li>
+        </ul>
+        <pre class="preview-snippet">{{ previewSnippet }}</pre>
+      </n-drawer-content>
+    </n-drawer>
   </div>
 </template>
 
@@ -330,6 +353,14 @@ const dragId = ref<number | null>(null)
 let parseTimer = 0
 
 const importer = ref(false)
+const previewOpen = ref(false)
+const previewUser = ref('')
+const previewProfile = ref('cn-direct')
+const previewFormat = ref('clash')
+const previewing = ref(false)
+const previewNote = ref('')
+const previewSnippet = ref('')
+const previewItems = ref<{ policy_id: number; name: string; status: string; reason: string }[]>([])
 const tab = computed({
   get: () => ['settings', 'sets', 'presets'].includes(String(route.query.tab)) ? String(route.query.tab) : 'stack',
   set: (value: string) => { router.replace({ query: { ...route.query, tab: value } }) },
@@ -413,6 +444,22 @@ function errText(err: unknown, fallback: string) {
   if (e?.status === 403) return '需要管理员权限'
   if (!e?.status) return '网络异常，请重试'
   return e.message || fallback
+}
+
+async function runPreview() {
+  previewing.value = true
+  try {
+    const data = await apiPost<{ note?: string; snippet?: string; effective?: { policy_id: number; name: string; status: string; reason: string }[] }>('/api/admin/routing/preview', {
+      user_id: Number(previewUser.value), profile: previewProfile.value, format: previewFormat.value,
+    })
+    previewNote.value = data?.note || ''
+    previewSnippet.value = data?.snippet || ''
+    previewItems.value = data?.effective || []
+  } catch (err) {
+    message.error(errText(err, '预览失败'))
+  } finally {
+    previewing.value = false
+  }
 }
 
 async function load() {
@@ -735,6 +782,7 @@ onUnmounted(() => {
 .drag-handle {
   min-width: 36px; min-height: 40px; border: 0; background: transparent; color: var(--text-3); cursor: grab;
 }
+.preview-snippet { white-space: pre-wrap; word-break: break-word; font-family: var(--mono); background: var(--bg); padding: 10px; border-radius: var(--r-sm); max-height: 360px; overflow: auto; }
 @media (max-width: 768px) {
   .stack-row { grid-template-columns: minmax(0, 1fr); }
   .drag-handle { display: none; }
