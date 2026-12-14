@@ -33,6 +33,9 @@
         <div class="routing-choice-label">原生配置代理范围</div>
         <n-select v-model:value="routingProfile" :options="routingProfileOptions" size="small" class="routing-choice-select" />
         <div class="routing-choice-note">{{ routingProfileNote }}</div>
+        <n-alert v-if="routingCapable && routingProfile === 'proxy_all'" type="info" class="routing-proxy-alert">
+          全部代理不应用任何分流规则（包括管理员规则和你自建的规则）。
+        </n-alert>
       </div>
       <n-input-group>
         <n-input :value="selectedSubscriptionURL" readonly placeholder="暂无订阅" />
@@ -82,6 +85,20 @@
         <canvas ref="qrCanvas" />
         <div style="font-size:11px;color:var(--text-3);margin-top:4px;">手机扫描导入订阅</div>
       </div>
+    </n-card>
+
+    <n-card v-if="showRoutingCard" size="small" class="sec routing-summary" :class="{ 'is-idle': routingIdle }">
+      <template #header>
+        <span class="sec-title">分流规则</span>
+        <n-tag v-if="routingIdle" size="small" class="routing-idle-tag">当前所选链接不应用</n-tag>
+      </template>
+      <p v-if="routingEmpty">管理员暂未配置分流规则</p>
+      <div v-else class="routing-summary-row">
+        <p>{{ routingSummary }}</p>
+        <n-button size="small" type="primary" secondary @click="router.push('/routing')">管理分流规则</n-button>
+      </div>
+      <p v-if="!routingEmpty" class="routing-base64-note">修改后需在客户端更新订阅才生效</p>
+      <p class="routing-base64-note">通用（base64）格式不携带分流规则，规则由客户端自行决定。</p>
     </n-card>
 
     <!-- 我的套餐：每个套餐独立计量，各自展示剩余流量与到期时间（可能多份并存，不合并） -->
@@ -363,10 +380,11 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, h, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
-import { NCard, NInput, NInputGroup, NButton, NDataTable, NTag, NTooltip, NSelect, NSpace, NModal, NForm, NFormItem, NSwitch, NCheckbox, NDatePicker, NProgress, NIcon, NEmpty, useMessage, useDialog } from 'naive-ui'
+import { NAlert, NCard, NInput, NInputGroup, NButton, NDataTable, NTag, NTooltip, NSelect, NSpace, NModal, NForm, NFormItem, NSwitch, NCheckbox, NDatePicker, NProgress, NIcon, NEmpty, useMessage, useDialog } from 'naive-ui'
 import { SpeedometerOutline } from '@vicons/ionicons5'
 import { apiGet, apiList, apiPost, apiPut } from '@/api'
 import { useAuthStore } from '@/stores/auth'
+import { useConfigStore } from '@/stores/config'
 import { fmtBytes, fmtTotal, fmtDate, pct } from '@/utils/format'
 import { planStatusMeta, planTimeText, planSortKey, planUsageText } from '@/utils/plan'
 import { copyText } from '@/utils/clipboard'
@@ -377,6 +395,7 @@ const router = useRouter()
 const message = useMessage()
 const dialog = useDialog()
 const auth = useAuthStore()
+const config = useConfigStore()
 const sub = ref<any>({})
 const proxies = ref<any[]>([])
 const nodes = ref<any[]>([])
@@ -408,9 +427,41 @@ const selectedFormats = computed(() => ({
 // v2rayN/base64 subscriptions contain share links only and have no routing-policy
 // field. Keep its URL format-pinned but do not pretend the CN selector can alter it.
 const base64SubscriptionURL = computed<string>(() => sub.value?.formats?.base64 || sub.value?.formats?.default || '')
-const routingProfileNote = computed(() => routingProfile.value === 'cn_direct'
-  ? 'AI 走代理，中国大陆直连，其余公网走代理；Clash / sing-box 同步使用国内解析，Surge 遵循系统 DNS。'
-  : 'AI 和所有公网流量都走代理，仅局域网保持直连。')
+const routingCapable = computed(() => (config.config.capabilities?.routing_rules ?? 0) >= 1)
+const routingProfileNote = computed(() => {
+  if (routingProfile.value !== 'cn_direct') return 'AI 和所有公网流量都走代理，仅局域网保持直连。'
+  const base = 'AI 走代理，中国大陆直连，其余公网走代理；Clash / sing-box 同步使用国内解析，Surge 遵循系统 DNS。'
+  return routingCapable.value ? base + '管理员规则与你的自建规则在此模式下生效。' : base
+})
+interface RoutingRuleRow { enabled: boolean; action: string; control?: string }
+interface RoutingCard {
+  enabled?: boolean
+  has_ai_nodes?: boolean
+  permissions?: { user_rules?: boolean }
+  admin_rules?: RoutingRuleRow[] | null
+  my_rules?: RoutingRuleRow[] | null
+}
+const routingInfo = ref<RoutingCard | null>(null)
+const routingHidden = ref(false)
+const showRoutingCard = computed(() => routingCapable.value && !routingHidden.value && !!routingInfo.value?.enabled)
+const routingIdle = computed(() => routingProfile.value === 'proxy_all')
+function routingRuleCounts(row: RoutingRuleRow, info: RoutingCard) {
+  return row.enabled && (row.action !== 'ai' || info.has_ai_nodes)
+}
+const routingEmpty = computed(() => {
+  const info = routingInfo.value
+  if (!info) return false
+  return (info.admin_rules || []).length === 0 && !info.permissions?.user_rules
+})
+const routingSummary = computed(() => {
+  const info = routingInfo.value
+  if (!info) return ''
+  if (routingIdle.value) return '生效 0 条；规则已保存，切回智能分流后恢复。'
+  const admin = (info.admin_rules || []).filter(row => routingRuleCounts(row, info))
+  const locked = admin.filter(row => row.control === 'locked').length
+  const mine = info.permissions?.user_rules ? (info.my_rules || []).filter(row => routingRuleCounts(row, info)).length : 0
+  return `生效 ${admin.length + mine} 条：管理员 ${admin.length} 条（锁定 ${locked}）· 自建 ${mine} 条`
+})
 // 我的套餐：后端按套餐独立计量（可能多份并存、含排队份），全部列出，不合并
 const plans = ref<any[]>([])
 const activePlanCount = computed(() => plans.value.filter(p => p.status === 'active').length)
@@ -845,6 +896,11 @@ watch([showQr, selectedSubscriptionURL], async ([visible, url]) => {
 })
 
 onMounted(async () => {
+  await config.fetchConfig()
+  if (routingCapable.value) {
+    try { routingInfo.value = await apiGet<RoutingCard>('/api/user/routing') }
+    catch (e: any) { if (e?.status === 404) routingHidden.value = true }
+  }
   try { sub.value = await apiGet('/api/user/subscription') || {} } catch (e: any) { message.error('订阅信息加载失败：' + (e?.message || '请稍后重试')) }
   try { plans.value = await apiList('/api/user/plans') } catch {}
   try { await loadProxies() } catch {}
@@ -863,6 +919,12 @@ onMounted(async () => {
 .routing-choice { display: grid; grid-template-columns: 58px minmax(180px, 240px) 1fr; align-items: center; gap: 8px; margin-bottom: 10px; }
 .routing-choice-label { color: var(--text-3); font-size: 11px; }
 .routing-choice-note, .routing-compat-note { color: var(--text-3); font-size: 11px; line-height: 1.6; }
+.routing-proxy-alert { grid-column: 1 / -1; }
+.routing-summary.is-idle { opacity: 0.72; }
+.routing-summary p { margin: 0; color: var(--text-2); font-size: 13px; line-height: 1.6; }
+.routing-summary-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.routing-idle-tag { margin-left: 8px; }
+.routing-base64-note { margin: 8px 0 0; color: var(--text-3); font-size: 12px; }
 .routing-compat-note { margin-top: 5px; }
 .sub-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
 .sub-stat { min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); box-shadow: var(--shadow-sm); }

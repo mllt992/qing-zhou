@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -72,4 +73,40 @@ func FormatText(doc Document) string {
 		}
 	}
 	return b.String()
+}
+
+// Flatten lists every leaf matcher. Logical rules contribute their children.
+// Callers use it for entry browsing and for "covered by an earlier rule".
+func Flatten(doc Document) []Sample {
+	out := []Sample{}
+	var walk func(Rule)
+	walk = func(rule Rule) {
+		if rule.Type == "logical" {
+			for _, child := range rule.Rules {
+				walk(child)
+			}
+			return
+		}
+		add := func(kind string, values []string) {
+			for _, value := range values {
+				out = append(out, Sample{Type: kind, Value: value})
+			}
+		}
+		add("domain", rule.Domain)
+		add("domain_suffix", rule.DomainSuffix)
+		add("domain_keyword", rule.DomainKeyword)
+		add("domain_regex", rule.DomainRegex)
+		add("ip_cidr", rule.IPCIDR)
+		add("geosite", rule.Geosite)
+		add("geoip", rule.GeoIP)
+		add("port_range", rule.PortRange)
+		add("network", rule.Network)
+		for _, port := range rule.Port {
+			out = append(out, Sample{Type: "port", Value: strconv.Itoa(port)})
+		}
+	}
+	for _, rule := range doc.Rules {
+		walk(rule)
+	}
+	return out
 }

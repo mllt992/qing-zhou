@@ -10,9 +10,11 @@ import (
 
 // PanelCapabilities is the single list of optional panel features themes can
 // probe. apiContract stays at SupportedAPIContract; this map is additive.
-// routing_rules 1 is the admin rule library and subscription overlay. User
-// routes and the hosted theme pages arrive in later phases under the same
-// capability, so a theme must tolerate a missing user route until then.
+// routing_rules 1 is the admin rule library, the subscription overlay, and
+// the logged-in user API under /api/user/routing. Themes that see 1 can call
+// that API. Import preview, hosted rule-set files, and the panel-hosted
+// pages are later phases of the same capability; a 404 on one of those
+// paths means that phase is not in this build.
 var PanelCapabilities = map[string]int{
 	"routing_rules": 1,
 }

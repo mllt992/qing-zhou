@@ -17,6 +17,7 @@ const router = createRouter({
       children: [
         { path: 'dashboard', name: 'dashboard', component: () => import('@/views/UserDashboard.vue') },
         { path: 'sub', name: 'sub', component: () => import('@/views/UserSub.vue') },
+        { path: 'routing', name: 'user-routing', component: () => import('@/views/UserRouting.vue'), meta: { menuKey: '/sub' } },
         { path: 'shop', name: 'shop', component: () => import('@/views/UserShop.vue') },
         { path: 'orders', name: 'orders', component: () => import('@/views/UserOrders.vue') },
         { path: 'points', name: 'points', component: () => import('@/views/UserPoints.vue') },

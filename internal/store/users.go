@@ -397,6 +397,7 @@ func (s *Store) DeleteUser(id int64) error {
 		{`DELETE FROM routing_policies WHERE owner_user_id=? OR rule_set_id IN (
 			SELECT id FROM routing_rule_sets WHERE owner_user_id=?)`, []any{id, id}},
 		{`DELETE FROM routing_rule_sets WHERE owner_user_id=?`, []any{id}},
+		{`DELETE FROM settings WHERE key=?`, []any{routingUserRevKey(id)}},
 	} {
 		if _, err := tx.Exec(q.sql, q.args...); err != nil {
 			return err

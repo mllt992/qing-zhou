@@ -102,7 +102,10 @@ const route = useRoute()
 const auth = useAuthStore()
 const config = useConfigStore()
 
-const activeKey = computed(() => route.path)
+const activeKey = computed(() => {
+  const key = route.meta.menuKey
+  return typeof key === 'string' && key ? key : route.path
+})
 const searchQuery = ref('')
 
 // ---- 响应式：移动端判定 ----
@@ -198,7 +201,7 @@ const menuOptions = computed<MenuOption[]>(() => {
 })
 
 const titleMap: Record<string, string> = {
-  '/': '首页', '/dashboard': '控制台', '/sub': '订阅管理', '/shop': '积分商城',
+  '/': '首页', '/dashboard': '控制台', '/sub': '订阅管理', '/routing': '分流规则', '/shop': '积分商城',
   '/orders': '订单记录', '/points': '积分明细', '/notices': '公告通知', '/help': '帮助中心', '/account': '账户设置',
   '/admin': '管理概览', '/admin/upstreams': '上游管理', '/admin/users': '用户管理', '/admin/user-groups': '用户组', '/admin/packages': '套餐管理', '/admin/nodes': '节点管理', '/admin/routing': '分流规则',
   '/admin/singbox': 'sing-box', '/admin/setup': '配置向导', '/admin/certs': '证书管理', '/admin/orders': '订单管理', '/admin/servers': '服务器', '/admin/monitor': '监控管理',
