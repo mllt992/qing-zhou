@@ -2,7 +2,9 @@ package sbctl
 
 import (
 	"context"
-	"crypto/tls"
+	"errors"
+	"io/fs"
+	"os"
 	"strings"
 	"time"
 
@@ -62,12 +64,27 @@ func (c *Controller) unreadableCertTags(sv *store.Server, refs []singbox.PathCer
 	return checker.UnreadableCertTags(ctx, SSHConfigFor(sv), refs)
 }
 
+// certPairUnreadable reports only files that are definitely absent or empty.
+// A permission error or an unparsable pair is NOT grounds to disable an
+// inbound: the panel may run as a different user than sing-box and be unable
+// to read files sing-box loads fine, and disabling would cut live users off.
 func certPairUnreadable(certPath, keyPath string) bool {
 	certPath = strings.TrimSpace(certPath)
 	keyPath = strings.TrimSpace(keyPath)
 	if certPath == "" || keyPath == "" {
 		return true
 	}
-	_, err := tls.LoadX509KeyPair(certPath, keyPath)
-	return err != nil
+	for _, p := range []string{certPath, keyPath} {
+		st, err := os.Stat(p)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return true
+			}
+			continue
+		}
+		if st.Size() == 0 {
+			return true
+		}
+	}
+	return false
 }
