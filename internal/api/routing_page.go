@@ -73,12 +73,37 @@ const matchTypes = [
   ['geoip','GeoIP','GEOIP','例如 cn']
 ];
 function matchSpec(value){ for (let i = 0; i < matchTypes.length; i++) if (matchTypes[i][0] === value) return matchTypes[i]; return matchTypes[0]; }
+function isIPv4(value){
+  const parts = value.split('.');
+  if (parts.length !== 4) return false;
+  return parts.every(function(part){ return /^\d{1,3}$/.test(part) && Number(part) <= 255; });
+}
+function isIPv6(value){
+  if (value.indexOf(':') < 0 || !/^[0-9a-fA-F:]+$/.test(value)) return false;
+  const colons = value.split(':').length - 1;
+  return value.indexOf('::') >= 0 || colons >= 2;
+}
+function isCIDR(value){
+  const slash = value.lastIndexOf('/');
+  if (slash <= 0) return false;
+  const addr = value.slice(0, slash);
+  const bits = value.slice(slash + 1);
+  if (!/^\d{1,3}$/.test(bits)) return false;
+  const n = Number(bits);
+  if (isIPv4(addr)) return n <= 32;
+  if (isIPv6(addr)) return n <= 128;
+  return false;
+}
+function isIPLine(value){ return isIPv4(value) || isIPv6(value) || isCIDR(value); }
 function composedText(kind, raw){
   const lines = String(raw || '').split(/\r?\n/).map(function(s){ return s.trim(); }).filter(Boolean);
   if (!lines.length) return '';
   const structured = lines.some(function(line){ return line.indexOf(',') >= 0 || line.charAt(0) === '#' || line.slice(0, 2) === '//' || line.charAt(0) === ';' || line.charAt(0) === '{' || line.charAt(0) === '[' || line.indexOf(' ') >= 0; });
   if (structured) return raw;
-  const spec = matchSpec(kind);
+  const ipCount = lines.filter(isIPLine).length;
+  if (ipCount > 0 && ipCount < lines.length) return raw;
+  let spec = matchSpec(kind);
+  if (ipCount === lines.length && spec[0] === 'domain_suffix') spec = matchSpec('ip_cidr');
   return lines.map(function(line){
     let value = line;
     if (spec[0] === 'domain_suffix') {
@@ -118,10 +143,21 @@ function renderUser(data){
     matchTypes.forEach(function(row){ const o = el('option', row[1]); o.value = row[0]; type.appendChild(o); });
     const areaLab = el('label','匹配内容'); areaLab.htmlFor = 'qz-match-text';
     const area = el('textarea'); area.id = 'qz-match-text'; area.placeholder = '每行一条，例如 openai.com'; area.setAttribute('aria-label','匹配内容');
-    type.onchange = function(){ area.placeholder = '每行一条，' + matchSpec(type.value)[3]; };
+    let chosen = 'domain_suffix';
+    function syncMatchType(){
+      const lines = String(area.value || '').split(/\r?\n/).map(function(s){ return s.trim(); }).filter(Boolean);
+      const allIP = lines.length > 0 && lines.every(isIPLine);
+      const shown = (chosen === 'domain_suffix' && allIP) ? 'ip_cidr' : chosen;
+      if (type.value !== shown) {
+        type.value = shown;
+        area.placeholder = '每行一条，' + matchSpec(shown)[3];
+      }
+    }
+    type.onchange = function(){ chosen = type.value; syncMatchType(); };
+    area.oninput = syncMatchType;
     const action = el('select'); action.setAttribute('aria-label','动作'); ['proxy','direct','block','ai'].forEach(v => { const o = el('option', actionName(v)); o.value = v; action.appendChild(o) });
     const save = el('button','添加','primary');
-    save.onclick = async () => { try { await api('/api/user/routing/rules', { method:'POST', body: JSON.stringify({ version: data.version, name: name.value, action: action.value, text: composedText(type.value, area.value), enabled: true }) }); load(); } catch(e){ alert(e.message) } };
+    save.onclick = async () => { try { syncMatchType(); await api('/api/user/routing/rules', { method:'POST', body: JSON.stringify({ version: data.version, name: name.value, action: action.value, text: composedText(chosen, area.value), enabled: true }) }); load(); } catch(e){ alert(e.message) } };
     mine.appendChild(name); mine.appendChild(typeLab); mine.appendChild(type); mine.appendChild(areaLab); mine.appendChild(area); mine.appendChild(action); mine.appendChild(save);
   }
   (data.my_rules || []).forEach((item, index, all) => {

@@ -50,7 +50,7 @@ import { computed, ref, useId, watch } from 'vue'
 import { NFormItem, NInput } from 'naive-ui'
 import {
   MATCH_TYPES, MIXED_NOTE, RAW_PLACEHOLDER,
-  classifyRuleText, composeRuleText, matchPlaceholder, shouldAdoptRuleText,
+  classifyRuleText, composeRuleText, matchPlaceholder, shouldAdoptRuleText, typeForBareValues,
   type MatchType,
 } from '@/utils/routingMatch'
 
@@ -69,6 +69,9 @@ const emit = defineEmits<{ 'update:modelValue': [string] }>()
 const typeId = useId()
 const textId = useId()
 const mode = ref<'typed' | 'raw'>('typed')
+// What the user picked. Bare IPs under the default 域名后缀 display as IP / 网段
+// without treating that correction as an explicit choice.
+const chosenType = ref<MatchType>('domain_suffix')
 const matchType = ref<MatchType>('domain_suffix')
 const valuesText = ref('')
 const rawText = ref('')
@@ -85,6 +88,7 @@ function emitText(text: string) {
 function applyExternal(text: string) {
   const found = classifyRuleText(text)
   mode.value = found.mode
+  chosenType.value = found.type
   matchType.value = found.type
   if (found.mode === 'typed') {
     valuesText.value = found.values
@@ -104,11 +108,17 @@ function normalize(text: string): string {
   return text.replace(/\r\n/g, '\n').replace(/\n+$/g, '').trim()
 }
 
+function showType(text: string) {
+  const shown = typeForBareValues(chosenType.value, text)
+  matchType.value = shown
+  return shown
+}
+
 function onType(event: Event) {
   const next = (event.target as HTMLSelectElement).value as MatchType
   if (!MATCH_TYPES.some(item => item.value === next)) return
-  matchType.value = next
-  emitText(composeRuleText(next, valuesText.value))
+  chosenType.value = next
+  emitText(composeRuleText(showType(valuesText.value), valuesText.value))
 }
 
 function onText(value: string) {
@@ -126,13 +136,14 @@ function onText(value: string) {
   }
   if (kind === 'adopt') {
     const found = classifyRuleText(value)
+    chosenType.value = found.type
     matchType.value = found.type
     valuesText.value = found.values
     emitText(composeRuleText(found.type, found.values))
     return
   }
   valuesText.value = value
-  emitText(composeRuleText(matchType.value, value))
+  emitText(composeRuleText(showType(value), value))
 }
 
 watch(() => props.modelValue, (text) => {

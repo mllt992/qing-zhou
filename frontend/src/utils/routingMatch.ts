@@ -80,6 +80,20 @@ export function shouldAdoptRuleText(text: string): 'bare' | 'adopt' | 'raw' {
   return 'raw'
 }
 
+export function isAllBareIPLines(text: string): boolean {
+  const lines = nonempty(text)
+  return lines.length > 0 && lines.every(isBareIP)
+}
+
+// The new-rule dropdown starts on 域名后缀. Bare IPs used to be saved as
+// ip_cidr; prefixing them as DOMAIN-SUFFIX makes the parser keep them as
+// domains, so they no longer match IP traffic. Promote that default only.
+// An explicit non-default type is left alone.
+export function typeForBareValues(selected: MatchType, text: string): MatchType {
+  if (selected === 'domain_suffix' && isAllBareIPLines(text)) return 'ip_cidr'
+  return selected
+}
+
 export function composeRuleText(type: MatchType, values: string): string {
   const prefix = PREFIX[type]
   return nonempty(values).map(value => {
@@ -124,11 +138,15 @@ function parsePlain(raw: string): { type: MatchType; value: string } | null {
     if (!host) return null
     return { type: 'domain_suffix', value: host }
   }
-  if (isIPv4(raw) || isIPv6(raw) || isCIDR(raw)) return { type: 'ip_cidr', value: raw }
+  if (isBareIP(raw)) return { type: 'ip_cidr', value: raw }
   if (/[\s,;{}[\]"'`]/.test(raw) || raw.includes(':')) return null
   const value = stripSuffixMark(raw)
   if (!value) return null
   return { type: 'domain_suffix', value }
+}
+
+function isBareIP(value: string): boolean {
+  return isIPv4(value) || isIPv6(value) || isCIDR(value)
 }
 
 function isHosts(raw: string): boolean {
