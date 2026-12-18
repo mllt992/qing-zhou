@@ -1,13 +1,18 @@
 import { defineConfig } from 'vitest/config'
-import vue from '@vitejs/plugin-vue'
-import { fileURLToPath } from 'node:url'
+import react from '@vitejs/plugin-react'
+import { fileURLToPath } from 'url'
 
 export default defineConfig({
-  plugins: [vue()],
-  resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
+  plugins: [react()],
+  resolve: {
+    alias: {
+      '@': fileURLToPath(new URL('./src', import.meta.url)),
+    },
+  },
   test: {
     environment: 'jsdom',
-    include: ['tests/components/**/*.test.ts'],
-    setupFiles: ['tests/components/setup.ts'],
+    globals: true,
+    setupFiles: ['./tests/components/setup.ts'],
+    include: ['tests/components/**/*.test.{ts,tsx}'],
   },
 })

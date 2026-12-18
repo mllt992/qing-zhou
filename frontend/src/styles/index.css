@@ -1,0 +1,419 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+/* ==========================================================================
+   轻舟 V8.8.1 双层主题变量系统
+   Layer 1: 站点主题 (data-site-theme) 控制结构、圆角、阴影、默认底色与布局密度
+   Layer 2: 个人配色 (data-theme) 仅覆盖配色变量，不改变排版、导航位置或结构
+   ========================================================================== */
+
+:root,
+:root[data-site-theme="neutral"] {
+  --background: #f4f4f4;
+  --foreground: #1e1e1e;
+  --card: #ffffff;
+  --card-foreground: #1e1e1e;
+  --popover: #ffffff;
+  --popover-foreground: #1e1e1e;
+  --primary: #292929;
+  --primary-foreground: #ffffff;
+  --secondary: #ededed;
+  --secondary-foreground: #292929;
+  --muted: #f0f0f0;
+  --muted-foreground: #555555;
+  --accent: #e9e9e9;
+  --accent-foreground: #1e1e1e;
+  --destructive: #b93842;
+  --destructive-foreground: #ffffff;
+  --border: #e4e4e4;
+  --input: #dcdcdc;
+  --ring: #666666;
+  --nav: #f8f8f7;
+  --nav-ink: #242424;
+  --nav-active-bg: #e7e8e6;
+  --nav-active-fg: #181818;
+  --status-ok: #1b7a5a;
+  --status-warn: #9a611c;
+  --status-danger: #b93842;
+  --radius: 0.5rem;
+  --work-card-radius: 10px;
+  --work-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+  --work-max-width: 1440px;
+  --work-density-pad: 14px;
+}
+
+/* 站点基础主题 */
+:root[data-site-theme="mint"] {
+  --background: #eef6f2;
+  --foreground: #17352e;
+  --card: #f8fffb;
+  --card-foreground: #17352e;
+  --popover: #f8fffb;
+  --popover-foreground: #17352e;
+  --primary: #17685d;
+  --primary-foreground: #f6fffa;
+  --secondary: #e2f0ea;
+  --secondary-foreground: #17352e;
+  --muted: #e2f0ea;
+  --muted-foreground: #486057;
+  --accent: #d7ebe3;
+  --accent-foreground: #17352e;
+  --border: #d9e9e2;
+  --input: #cfe2da;
+  --ring: #257a6d;
+  --nav: #e6f2ec;
+  --nav-ink: #1b433a;
+  --nav-active-bg: #d1e7dd;
+  --nav-active-fg: #10332b;
+}
+
+:root[data-site-theme="ink"] {
+  --background: #182629;
+  --foreground: #e7f2ee;
+  --card: #223437;
+  --card-foreground: #e7f2ee;
+  --popover: #223437;
+  --popover-foreground: #e7f2ee;
+  --primary: #9de6ca;
+  --primary-foreground: #142a23;
+  --secondary: #2a3f42;
+  --secondary-foreground: #e7f2ee;
+  --muted: #273c3b;
+  --muted-foreground: #b2cac0;
+  --accent: #314946;
+  --accent-foreground: #eef9f4;
+  --destructive: #e06c75;
+  --destructive-foreground: #1a1214;
+  --border: #39514d;
+  --input: #3e5854;
+  --ring: #98c8b5;
+  --nav: #1d2e31;
+  --nav-ink: #d7eae3;
+  --nav-active-bg: #2e4749;
+  --nav-active-fg: #ffffff;
+  --status-ok: #5cd4a6;
+  --status-warn: #e6b462;
+  --status-danger: #f07b84;
+}
+
+:root[data-site-theme="sand"] {
+  --background: #faf2e8;
+  --foreground: #3e332a;
+  --card: #fffbf5;
+  --card-foreground: #3e332a;
+  --popover: #fffbf5;
+  --popover-foreground: #3e332a;
+  --primary: #77482f;
+  --primary-foreground: #fffcf7;
+  --secondary: #f2e5d7;
+  --secondary-foreground: #3e332a;
+  --muted: #f2e5d7;
+  --muted-foreground: #685447;
+  --accent: #ead9c6;
+  --accent-foreground: #3e332a;
+  --border: #e8dcca;
+  --input: #dfd0bc;
+  --ring: #8f5c3e;
+  --nav: #f4e8da;
+  --nav-ink: #47362a;
+  --nav-active-bg: #e8d7c3;
+  --nav-active-fg: #34261c;
+}
+
+/* 个人配色层（仅覆盖配色，不覆盖布局/字体/密度/圆角） */
+:root[data-theme="modern"] {
+  --background: #eef5f3;
+  --foreground: #17332e;
+  --card: #ffffff;
+  --card-foreground: #17332e;
+  --popover: #ffffff;
+  --popover-foreground: #17332e;
+  --primary: #246b62;
+  --primary-foreground: #ffffff;
+  --secondary: #e7f0ec;
+  --secondary-foreground: #17332e;
+  --muted: #e7f0ec;
+  --muted-foreground: #46625d;
+  --accent: #dbe9e4;
+  --accent-foreground: #17332e;
+  --border: #dbe8e3;
+  --input: #cfe0da;
+  --ring: #408577;
+  --nav: #e4efeb;
+  --nav-ink: #20544d;
+  --nav-active-bg: #d1e5de;
+  --nav-active-fg: #143b35;
+}
+
+/* 清透浅蓝：独立新增的亮色选项，浅灰蓝底、近白卡片、石墨正文与低饱和蓝操作色，对比度 >= 4.5:1 */
+:root[data-theme="clear-light"] {
+  --background: #edf1f6;
+  --foreground: #233144;
+  --card: #ffffff;
+  --card-foreground: #233144;
+  --popover: #ffffff;
+  --popover-foreground: #233144;
+  --primary: #315d8c;
+  --primary-foreground: #ffffff;
+  --secondary: #e5ecf4;
+  --secondary-foreground: #233144;
+  --muted: #e9eef4;
+  --muted-foreground: #4b5c72;
+  --accent: #dde6f0;
+  --accent-foreground: #1f2d40;
+  --border: #d6dfe9;
+  --input: #cad5e2;
+  --ring: #3c6594;
+  --nav: #e4eaf2;
+  --nav-ink: #283f59;
+  --nav-active-bg: #d3dfec;
+  --nav-active-fg: #1d3550;
+}
+
+:root[data-theme="cyber"] {
+  --background: #151327;
+  --foreground: #f1edff;
+  --card: #211c37;
+  --card-foreground: #f1edff;
+  --popover: #211c37;
+  --popover-foreground: #f1edff;
+  --primary: #9bf2f6;
+  --primary-foreground: #102732;
+  --secondary: #2b2645;
+  --secondary-foreground: #f1edff;
+  --muted: #2b2645;
+  --muted-foreground: #c0b4dd;
+  --accent: #352e56;
+  --accent-foreground: #f5f2ff;
+  --destructive: #f06e86;
+  --destructive-foreground: #1a0f18;
+  --border: #4b3d69;
+  --input: #544573;
+  --ring: #c69cf8;
+  --nav: #1b1730;
+  --nav-ink: #e5deff;
+  --nav-active-bg: #322b52;
+  --nav-active-fg: #9bf2f6;
+  --status-ok: #66e6c4;
+  --status-warn: #f2c26b;
+  --status-danger: #f57d93;
+}
+
+:root[data-theme="orient"] {
+  --background: #f3f3e8;
+  --foreground: #1f2e24;
+  --card: #fbfbf5;
+  --card-foreground: #1f2e24;
+  --popover: #fbfbf5;
+  --popover-foreground: #1f2e24;
+  --primary: #3b664f;
+  --primary-foreground: #ffffff;
+  --secondary: #e8eae0;
+  --secondary-foreground: #1f2e24;
+  --muted: #e8eae0;
+  --muted-foreground: #4c5d51;
+  --accent: #dde2d5;
+  --accent-foreground: #1f2e24;
+  --border: #d9ddd0;
+  --input: #cdd3c3;
+  --ring: #4c7a60;
+  --nav: #e6e9dd;
+  --nav-ink: #274030;
+  --nav-active-bg: #d5ddcd;
+  --nav-active-fg: #1b3224;
+}
+
+:root[data-theme="paper"] {
+  --background: #f8efe1;
+  --foreground: #45382b;
+  --card: #fff9ef;
+  --card-foreground: #45382b;
+  --popover: #fff9ef;
+  --popover-foreground: #45382b;
+  --primary: #755031;
+  --primary-foreground: #ffffff;
+  --secondary: #ede1cc;
+  --secondary-foreground: #45382b;
+  --muted: #ede1cc;
+  --muted-foreground: #685645;
+  --accent: #e5d5bc;
+  --accent-foreground: #45382b;
+  --border: #e2d2b8;
+  --input: #d7c5a8;
+  --ring: #8a6844;
+  --nav: #efe1c8;
+  --nav-ink: #4b3828;
+  --nav-active-bg: #e2d0b3;
+  --nav-active-fg: #36271b;
+}
+
+:root[data-theme="enterprise"] {
+  --background: #eaf1fa;
+  --foreground: #1a2b44;
+  --card: #ffffff;
+  --card-foreground: #1a2b44;
+  --popover: #ffffff;
+  --popover-foreground: #1a2b44;
+  --primary: #1c56a2;
+  --primary-foreground: #ffffff;
+  --secondary: #e0eaf6;
+  --secondary-foreground: #1a2b44;
+  --muted: #e3ecf7;
+  --muted-foreground: #485b76;
+  --accent: #d4e3f4;
+  --accent-foreground: #162840;
+  --border: #cedced;
+  --input: #c0d2e6;
+  --ring: #2968ba;
+  --nav: #dce7f5;
+  --nav-ink: #1a3a6b;
+  --nav-active-bg: #cadbf0;
+  --nav-active-fg: #11305c;
+}
+
+:root[data-theme="github"] {
+  --background: #f6f8fa;
+  --foreground: #1f2328;
+  --card: #ffffff;
+  --card-foreground: #1f2328;
+  --popover: #ffffff;
+  --popover-foreground: #1f2328;
+  --primary: #196c37;
+  --primary-foreground: #ffffff;
+  --secondary: #eef1f4;
+  --secondary-foreground: #1f2328;
+  --muted: #eef1f4;
+  --muted-foreground: #495460;
+  --accent: #e6ebef;
+  --accent-foreground: #1f2328;
+  --border: #d0d7de;
+  --input: #c5cdd6;
+  --ring: #1f6feb;
+  --nav: #f0f3f6;
+  --nav-ink: #21262d;
+  --nav-active-bg: #e1e6ec;
+  --nav-active-fg: #1f2328;
+}
+
+:root[data-theme="apple"] {
+  --background: #f4f5f8;
+  --foreground: #222631;
+  --card: #ffffff;
+  --card-foreground: #222631;
+  --popover: #ffffff;
+  --popover-foreground: #222631;
+  --primary: #075cba;
+  --primary-foreground: #ffffff;
+  --secondary: #ebeff7;
+  --secondary-foreground: #222631;
+  --muted: #ebeff7;
+  --muted-foreground: #505764;
+  --accent: #e0e7f3;
+  --accent-foreground: #1c2230;
+  --border: #dfe4ec;
+  --input: #d2d9e4;
+  --ring: #2479d0;
+  --nav: #edf1f8;
+  --nav-ink: #27354c;
+  --nav-active-bg: #dce5f4;
+  --nav-active-fg: #0b4994;
+}
+
+/* 站点布局模式变量 */
+:root[data-density="compact"] {
+  --work-density-pad: 10px;
+}
+:root[data-density="spacious"] {
+  --work-density-pad: 18px;
+}
+:root[data-width="narrow"] {
+  --work-max-width: 1120px;
+}
+:root[data-width="wide"] {
+  --work-max-width: 1640px;
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+  html, body {
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: clip;
+  }
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 拓扑链路光点动画（严格尊重 prefers-reduced-motion） */
+@keyframes qz-flow-dot {
+  0% {
+    offset-distance: 0%;
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  88% {
+    opacity: 1;
+  }
+  100% {
+    offset-distance: 100%;
+    opacity: 0;
+  }
+}
+
+.qz-flow-pulse {
+  animation: qz-flow-dot 2.4s cubic-bezier(0.35, 0.05, 0.35, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qz-flow-pulse,
+  .animate-pulse,
+  .animate-spin {
+    animation: none !important;
+  }
+}

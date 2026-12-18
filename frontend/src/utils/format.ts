@@ -1,4 +1,3 @@
-import { useConfigStore } from '@/stores/config'
 export function fmtBytes(n: number | null | undefined): string {
   if (n == null || n <= 0) return '0 B'
   const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
@@ -44,11 +43,15 @@ export function daysLeft(ts: number | null | undefined): number | null {
 // from site config (points_per_cny, admin-editable); the old hardcoded default
 // of 10 ignored that setting, so the shop/dashboard showed wrong prices
 // whenever the admin changed the rate.
-export function yuan(points: number | null | undefined, rate?: number): string {
-  const r = rate ?? useConfigStore().config.points_per_cny ?? 10
+export function yuan(points: number | null | undefined, rate = 10): string {
+  const r = rate || 10
   if (!points) return '≈¥0'
   return '≈¥' + (points / r).toFixed(points % r ? 1 : 0)
 }
+
+export const formatBytes = fmtBytes
+export const formatDate = fmtDate
+export const formatDateTime = fmtDateTime
 
 export function pct(used: number | null | undefined, total: number | null | undefined): number {
   if (!total || total <= 0) return 0

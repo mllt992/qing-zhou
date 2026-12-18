@@ -1,9 +1,10 @@
 import { defineConfig } from 'vite'
-import vue from '@vitejs/plugin-vue'
+import react from '@vitejs/plugin-react'
+import tailwindcss from '@tailwindcss/vite'
 import { fileURLToPath } from 'url'
 
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
@@ -11,8 +12,6 @@ export default defineConfig({
   },
   server: {
     port: 5173,
-    // Proxy to the panel's default QZ_LISTEN (see start.ps1 / deploy env), so
-    // `npm run dev` talks to a locally running backend out of the box.
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:8081',

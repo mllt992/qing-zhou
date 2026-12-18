@@ -131,3 +131,5 @@ function mdTables(src: string, hold: (h: string, b?: boolean) => string): string
     return hold(html, true)
   })
 }
+
+export const renderMarkdown = mdToHtml
