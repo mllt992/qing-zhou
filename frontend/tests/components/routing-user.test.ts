@@ -108,4 +108,62 @@ describe('user routing page', () => {
     expect(wrapper.text()).not.toContain('添加')
     wrapper.unmount()
   })
+
+  it('prefixes a chosen match type and restores an existing one', async () => {
+    const wrapper = await render(false)
+    const add = wrapper.findAll('button').find(button => button.text() === '添加')
+    await add!.trigger('click')
+    await flushPromises()
+    const select = document.querySelector('select[aria-label="匹配类型"]') as HTMLSelectElement
+    expect(Array.from(select.options).map(option => option.textContent)).toEqual(['域名后缀', '完整域名', '域名关键字', 'IP / 网段', 'GeoSite', 'GeoIP'])
+    select.value = 'ip_cidr'
+    select.dispatchEvent(new Event('change'))
+    const name = document.querySelector('input[placeholder="例如：公司网站"]') as HTMLInputElement
+    const area = document.querySelector('textarea') as HTMLTextAreaElement
+    name.value = '网段'
+    name.dispatchEvent(new Event('input'))
+    area.value = '91.108.4.0/22'
+    area.dispatchEvent(new Event('input'))
+    await new Promise(resolve => setTimeout(resolve, 450))
+    await flushPromises()
+    const save = Array.from(document.querySelectorAll('button')).find(button => button.textContent === '保存')
+    save!.click()
+    await flushPromises()
+    expect(apiPost).toHaveBeenCalledWith('/api/user/routing/rules', expect.objectContaining({ text: 'IP-CIDR,91.108.4.0/22' }))
+    wrapper.unmount()
+  })
+
+  it('keeps mixed rule text in the original editor', async () => {
+    const mixed = 'GEOSITE,openai\nGEOIP,cn\n'
+    const wrapper = await render(false)
+    vi.mocked(apiGet).mockImplementation(async (path: string) => {
+      if (String(path).includes('/entries')) return { total: 1, items: [{ type: 'domain_suffix', value: 'openai.com' }] }
+      if (String(path).includes('/effective')) return { items: [], note: '' }
+      if (String(path).includes('/rules/')) return { ...payload.my_rules[0], text: mixed }
+      return structuredClone(payload)
+    })
+    const edit = wrapper.findAll('button').find(button => button.text() === '编辑')
+    await edit!.trigger('click')
+    await flushPromises()
+    expect(document.body.textContent).toContain('这条规则不能用单一匹配类型表示')
+    expect(document.querySelector('select[aria-label="匹配类型"]')).toBeNull()
+    const area = document.querySelector('textarea') as HTMLTextAreaElement
+    expect(area.value).toBe(mixed)
+    area.value = mixed + 'DOMAIN,www.openai.com\n'
+    area.dispatchEvent(new Event('input'))
+    await new Promise(resolve => setTimeout(resolve, 450))
+    await flushPromises()
+    const name = document.querySelector('input') as HTMLInputElement
+    if (!name.value) {
+      name.value = '公司网站'
+      name.dispatchEvent(new Event('input'))
+    }
+    const save = Array.from(document.querySelectorAll('button')).find(button => button.textContent === '保存')
+    save!.click()
+    await flushPromises()
+    expect(apiPut).toHaveBeenCalledWith('/api/user/routing/rules/3', expect.objectContaining({
+      text: mixed + 'DOMAIN,www.openai.com\n',
+    }))
+    wrapper.unmount()
+  })
 })

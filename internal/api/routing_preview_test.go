@@ -34,10 +34,21 @@ func TestAdminPreviewAndHostedRoutingPage(t *testing.T) {
 	if pw.Code != 200 || !strings.Contains(pw.Body.String(), "分流规则") || !strings.Contains(pw.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
 		t.Fatalf("page %d %s", pw.Code, pw.Body.String()[:min(120, pw.Body.Len())])
 	}
+	for _, want := range []string{
+		`href="/_qz/admin/routing"`, "匹配类型", "匹配内容", "域名后缀", "完整域名", "域名关键字", "IP / 网段", "GeoSite", "GeoIP",
+		"DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "IP-CIDR", "GEOSITE", "GEOIP", "composedText",
+	} {
+		if !strings.Contains(pw.Body.String(), want) {
+			t.Fatalf("user routing page missing %q", want)
+		}
+	}
+	if strings.Contains(pw.Body.String(), "innerHTML") {
+		t.Fatal("routing page uses innerHTML")
+	}
 	adminPage := httptest.NewRequest(http.MethodGet, "/_qz/admin/routing", nil)
 	aw := httptest.NewRecorder()
 	a.Router().ServeHTTP(aw, adminPage)
-	if aw.Code != 200 || !strings.Contains(aw.Body.String(), "管理规则") && !strings.Contains(aw.Body.String(), "分流规则（管理）") {
+	if aw.Code != 200 || !strings.Contains(aw.Body.String(), "分流规则（管理）") || !strings.Contains(aw.Body.String(), "/_qz/routing") {
 		t.Fatalf("admin page %d", aw.Code)
 	}
 }

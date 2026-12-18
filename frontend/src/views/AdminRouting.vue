@@ -192,21 +192,21 @@
         <n-alert v-if="editing && editing.ref_count > 1" type="warning" style="margin-bottom: 12px">
           该规则集被 {{ editing.ref_count }} 条规则使用，修改匹配内容会影响全部。
         </n-alert>
-        <n-form label-placement="top">
+        <n-form class="rule-form" label-placement="top">
           <n-form-item label="名称" :feedback="nameError" :validation-status="nameError ? 'error' : undefined">
             <n-input v-model:value="form.name" maxlength="40" placeholder="例如：公司内网域名" />
           </n-form-item>
           <n-form-item label="说明">
             <n-input v-model:value="form.description" maxlength="200" placeholder="选填" />
           </n-form-item>
-          <n-form-item label="匹配内容">
-            <div v-if="editing && editing.entry_count > 2000" class="large-set">
+          <n-form-item v-if="editing && editing.entry_count > 2000" label="匹配内容">
+            <div class="large-set">
               <p class="routing-note">共 {{ editing.entry_count }} 条。内容太大，这里只显示摘要，请用「替换内容」整体更换。</p>
               <RoutingEntries :set-id="editing.rule_set_id" admin />
               <n-button size="small" @click="importer = true">替换内容</n-button>
             </div>
-            <n-input v-else v-model:value="form.text" type="textarea" :rows="8" placeholder="每行一条，例如：openai.com 或 DOMAIN-SUFFIX,openai.com" @update:value="scheduleParse" />
           </n-form-item>
+          <RoutingMatchField v-else v-model="form.text" appearance="form" :rows="8" />
           <p class="routing-note" aria-live="polite">{{ parseSummary }}</p>
           <n-collapse v-if="parseIssues.length" style="margin-bottom: 12px">
             <n-collapse-item title="查看问题" name="issues">
@@ -284,6 +284,7 @@ import { apiDelete, apiGet, apiPost, apiPut } from '@/api'
 import AdminRoutingLibrary from '@/components/AdminRoutingLibrary.vue'
 import RoutingImport from '@/components/RoutingImport.vue'
 import RoutingEntries from '@/components/RoutingEntries.vue'
+import RoutingMatchField from '@/components/RoutingMatchField.vue'
 
 interface Policy {
   id: number
@@ -787,5 +788,8 @@ onUnmounted(() => {
   .stack-row { grid-template-columns: minmax(0, 1fr); }
   .drag-handle { display: none; }
   .page-actions { width: 100%; }
+  .rule-form :deep(.n-form-item-blank) { flex-wrap: wrap; }
+  .rule-form .routing-note { flex-basis: 100%; }
+  .sticky-actions { position: static; }
 }
 </style>
