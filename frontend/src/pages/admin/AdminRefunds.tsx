@@ -72,10 +72,10 @@ export function AdminRefunds() {
                 <Card key={o.id} className="flex flex-wrap items-center justify-between gap-3 p-4 text-xs">
                   <div>
                     <div className="font-semibold">
-                      {o.order_no || `#${o.id}`} · {o.username}
+                      #{o.id} · {o.username}
                     </div>
                     <div className="text-muted-foreground">
-                      {o.package_name} · {o.points} 积分 · {formatDateTime(o.created_at)}
+                      {o.name} · {o.price_points ?? 0} 积分 · {formatDateTime(o.created_at)}
                     </div>
                   </div>
                   <Button size="sm" onClick={() => navigate('/admin/orders')}>
@@ -106,10 +106,10 @@ export function AdminRefunds() {
                 <tbody className="divide-y divide-border">
                   {processed.map((o) => (
                     <tr key={o.id}>
-                      <td className="px-4 py-2.5 font-mono">{o.order_no || `#${o.id}`}</td>
+                      <td className="px-4 py-2.5 font-mono">#{o.id}</td>
                       <td className="px-4 py-2.5 font-medium">{o.username}</td>
-                      <td className="px-4 py-2.5">{o.package_name}</td>
-                      <td className="px-4 py-2.5 text-right tabular-nums">{o.points}</td>
+                      <td className="px-4 py-2.5">{o.name}</td>
+                      <td className="px-4 py-2.5 text-right tabular-nums">{o.price_points ?? 0}</td>
                       <td className="px-4 py-2.5 text-center">
                         <Badge variant={o.status === 'refunded' ? 'warn' : 'default'}>
                           {o.status === 'refunded' ? '已退款' : o.status}

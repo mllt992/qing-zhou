@@ -44,7 +44,7 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyS
 interface SbInbound {
   id: number
   tag: string
-  protocol: string
+  type: string
   listen_port: number
   server_id?: number
   tls_id?: number
@@ -64,22 +64,24 @@ interface SbInbound {
 interface SbTls {
   id: number
   name: string
-  mode: string // reality | cert | selfsigned | acme
+  mode: string
   server_name?: string
   cert_id?: number
   public_key?: string
   private_key?: string
   short_id?: string
   ech_enabled?: boolean
+  ech_public_name?: string
   insecure?: boolean
 }
 
 interface SbEgress {
   id: number
   name: string
-  protocol: string
-  server?: string
+  type: string
+  host?: string
   port?: number
+  username?: string
   enabled?: boolean
 }
 
@@ -153,7 +155,7 @@ export function AdminSingbox() {
         ? { ...item }
         : {
             tag: '',
-            protocol: 'vless',
+            type: 'vless',
             listen_port: 443,
             enabled: true,
             server_id: servers[0]?.id || 0,
@@ -176,7 +178,7 @@ export function AdminSingbox() {
   }
 
   const openEgressDrawer = (item?: SbEgress) => {
-    setEgForm(item ? { ...item } : { name: '', protocol: 'socks', server: '', port: 1080, enabled: true })
+    setEgForm(item ? { ...item } : { name: '', type: 'socks', host: '', port: 1080, enabled: true })
     setDrawerType('egress')
   }
 
@@ -405,7 +407,7 @@ export function AdminSingbox() {
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-sm font-semibold">{item.tag}</span>
-                        <Badge variant="outline">{item.protocol.toUpperCase()}</Badge>
+                        <Badge variant="outline">{(item.type || 'unknown').toUpperCase()}</Badge>
                         <span className="font-mono text-muted-foreground">:{item.listen_port}</span>
                         {item.server_id ? (
                           <Badge variant="default">
@@ -560,7 +562,7 @@ export function AdminSingbox() {
                       className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2.5 text-xs"
                     >
                       <span className="rounded bg-card px-2.5 py-1 font-medium border border-border">
-                        {ib.tag} ({ib.protocol})
+                        {ib.tag} ({ib.type})
                       </span>
                       <span className="relative inline-flex w-14 items-center justify-center text-muted-foreground">
                         <svg viewBox="0 0 56 16" className="h-4 w-14 overflow-visible">
@@ -590,7 +592,7 @@ export function AdminSingbox() {
                         </svg>
                       </span>
                       <span className="rounded bg-card px-2.5 py-1 font-medium border border-border">
-                        {eg ? `${eg.name} (${eg.protocol})` : '直连出站 (direct)'}
+                        {eg ? `${eg.name} (${eg.type})` : '直连出站 (direct)'}
                       </span>
                       {!ib.enabled && <Badge variant="default">已停用</Badge>}
                     </div>
@@ -607,7 +609,7 @@ export function AdminSingbox() {
                   <div>
                     <div className="font-semibold text-sm">{eg.name}</div>
                     <div className="text-muted-foreground font-mono">
-                      {eg.protocol}://{eg.server}:{eg.port}
+                      {eg.type}://{eg.host}:{eg.port}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -676,8 +678,8 @@ export function AdminSingbox() {
                     <Label htmlFor="ib-proto">协议</Label>
                     <Select
                       id="ib-proto"
-                      value={inForm.protocol || 'vless'}
-                      onChange={(e) => setInForm({ ...inForm, protocol: e.target.value })}
+                      value={inForm.type || 'vless'}
+                      onChange={(e) => setInForm({ ...inForm, type: e.target.value })}
                     >
                       <option value="vless">VLESS</option>
                       <option value="vmess">VMess</option>
@@ -739,7 +741,7 @@ export function AdminSingbox() {
                       <option value="0">直连出站 (direct)</option>
                       {egresses.map((e) => (
                         <option key={e.id} value={e.id}>
-                          {e.name} ({e.protocol})
+                          {e.name} ({e.type})
                         </option>
                       ))}
                     </Select>
@@ -747,7 +749,7 @@ export function AdminSingbox() {
                 </div>
 
                 {/* Hysteria2 专项字段：Realm 地址与 Realm ID */}
-                {inForm.protocol === 'hysteria2' && (
+                {inForm.type === 'hysteria2' && (
                   <div className="grid grid-cols-1 gap-3 rounded-lg border border-border bg-muted/30 p-3 sm:grid-cols-2">
                     <div className="space-y-1.5">
                       <Label htmlFor="ib-realm-host">Realm 中转地址（可选）</Label>
@@ -769,7 +771,7 @@ export function AdminSingbox() {
                   </div>
                 )}
 
-                {inForm.protocol === 'vless' && (
+                {inForm.type === 'vless' && (
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div className="space-y-1.5">
                       <Label htmlFor="ib-flow">Flow</Label>
@@ -921,8 +923,8 @@ export function AdminSingbox() {
                     <Label htmlFor="eg-proto">协议</Label>
                     <Select
                       id="eg-proto"
-                      value={egForm.protocol || 'socks'}
-                      onChange={(e) => setEgForm({ ...egForm, protocol: e.target.value })}
+                      value={egForm.type || 'socks'}
+                      onChange={(e) => setEgForm({ ...egForm, type: e.target.value })}
                     >
                       <option value="socks">SOCKS5</option>
                       <option value="http">HTTP</option>
@@ -935,8 +937,8 @@ export function AdminSingbox() {
                     <Label htmlFor="eg-srv">目标主机</Label>
                     <Input
                       id="eg-srv"
-                      value={egForm.server || ''}
-                      onChange={(e) => setEgForm({ ...egForm, server: e.target.value })}
+                      value={egForm.host || ''}
+                      onChange={(e) => setEgForm({ ...egForm, host: e.target.value })}
                     />
                   </div>
                   <div className="space-y-1.5">

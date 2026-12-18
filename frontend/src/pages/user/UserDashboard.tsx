@@ -18,20 +18,18 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyS
 
 interface DashboardData {
   points?: number
-  traffic_used?: number
-  traffic_limit?: number
-  plan_name?: string
-  plan_status?: string
-  expires_at?: number
+  traffic?: { used?: number; total?: number; remaining?: number }
   next_reset_at?: number
-  active_plans?: Array<{
+  advanced?: number
+  plans?: Array<{
     id: number
-    package_name: string
-    traffic_used: number
+    name: string
+    status: string
+    used: number
     traffic_limit: number
-    expires_at: number
+    expiry_at: number
+    line_end_at?: number
     next_reset_at?: number
-    auto_renew?: boolean
   }>
   top_nodes?: Array<{ name: string; region?: string; used?: number; online?: boolean }>
 }
@@ -60,7 +58,7 @@ export function UserDashboard() {
       const [dash, stats, tl] = await Promise.allSettled([
         apiGet<DashboardData>('/api/user/dashboard'),
         apiGet<{ points?: TrafficPoint[]; days?: TrafficPoint[] } | TrafficPoint[]>(
-          `/api/user/stats/traffic?days=${rangeDays}`,
+          `/api/user/stats/traffic?range=${rangeDays}d`,
         ),
         apiGet<{ servers?: any[] } | any[]>('/api/user/health-timeline'),
       ])
@@ -90,9 +88,15 @@ export function UserDashboard() {
   if (loading && !data) return <LoadingState text="正在加载账户概览…" />
   if (error && !data) return <ErrorState message={error} onRetry={() => load(days)} />
 
-  const used = data?.traffic_used ?? 0
-  const limit = data?.traffic_limit ?? 0
+  const used = data?.traffic?.used ?? 0
+  const limit = data?.traffic?.total ?? 0
   const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0
+  const activePlans = (data?.plans || []).filter((p) => p.status === 'active' || p.status === 'queued')
+  const primaryPlan = activePlans[0] || data?.plans?.[0]
+  const finalExpiry = activePlans.reduce(
+    (max, p) => Math.max(max, p.line_end_at || p.expiry_at || 0),
+    0,
+  )
   const maxTrend = Math.max(1, ...trend.map((p) => p.total ?? (p.up || 0) + (p.down || 0)))
 
   return (
@@ -141,11 +145,11 @@ export function UserDashboard() {
             <Globe className="h-4 w-4" />
           </div>
           <div className="mt-2 truncate text-lg font-semibold">
-            {data?.plan_name || '暂无有效套餐'}
+            {primaryPlan?.name || '暂无有效套餐'}
           </div>
           <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
-            {data?.expires_at ? (
-              <span>最终到期：{formatDate(data.expires_at)}</span>
+            {finalExpiry > 0 ? (
+              <span>最终到期：{formatDate(finalExpiry)}</span>
             ) : (
               <button
                 type="button"

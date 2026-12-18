@@ -186,10 +186,10 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
   useEffect(() => {
     if (mode !== 'admin' || !isAdmin) return
     let active = true
-    apiGet<{ has_update?: boolean; update_available?: boolean }>('/api/admin/update/check')
+    apiGet<{ update_available?: boolean; has_update?: boolean }>('/api/admin/update/check')
       .then((res) => {
         if (active && res) {
-          setHasUpdate(Boolean(res.has_update || res.update_available))
+          setHasUpdate(Boolean(res.update_available || res.has_update))
         }
       })
       .catch(() => {})

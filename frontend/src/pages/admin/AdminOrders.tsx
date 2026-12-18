@@ -24,11 +24,13 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyS
 
 interface AdminOrder {
   id: number
-  order_no?: string
   username?: string
   user_id?: number
-  package_name?: string
-  points?: number
+  name?: string
+  type?: string
+  price_points?: number
+  refunded_points?: number
+  refund_ratio?: number
   status: string
   created_at: number
 }
@@ -71,9 +73,9 @@ export function AdminOrders() {
     if (!q) return orders
     return orders.filter(
       (o) =>
-        (o.order_no || '').toLowerCase().includes(q) ||
+        String(o.id).includes(q) ||
         (o.username || '').toLowerCase().includes(q) ||
-        (o.package_name || '').toLowerCase().includes(q),
+        (o.name || '').toLowerCase().includes(q),
     )
   }, [orders, query])
 
@@ -135,7 +137,7 @@ export function AdminOrders() {
 
   const paged = filtered.slice((page - 1) * pageSize, page * pageSize)
 
-  const groupedBy = (key: 'package_name' | 'status') => {
+  const groupedBy = (key: 'name' | 'status') => {
     const map = new Map<string, AdminOrder[]>()
     for (const o of filtered) {
       const k = (o[key] || '未分类') as string
@@ -220,7 +222,7 @@ export function AdminOrders() {
                       <tr key={o.id} className="hover:bg-muted/30">
                         <td className="px-3 py-2.5 text-center">
                           <Checkbox
-                            aria-label={`选择订单 ${o.order_no || o.id}`}
+                            aria-label={`选择订单 #${o.id}`}
                             checked={selectedIds.includes(o.id)}
                             onCheckedChange={() =>
                               setSelectedIds((prev) =>
@@ -231,10 +233,10 @@ export function AdminOrders() {
                             }
                           />
                         </td>
-                        <td className="px-3 py-2.5 font-mono">{o.order_no || `#${o.id}`}</td>
+                        <td className="px-3 py-2.5 font-mono">#{o.id}</td>
                         <td className="px-3 py-2.5 font-medium">{o.username || `#${o.user_id}`}</td>
-                        <td className="px-3 py-2.5">{o.package_name || '—'}</td>
-                        <td className="px-3 py-2.5 text-right tabular-nums">{o.points ?? 0}</td>
+                        <td className="px-3 py-2.5">{o.name || '—'}</td>
+                        <td className="px-3 py-2.5 text-right tabular-nums">{o.price_points ?? 0}</td>
                         <td className="px-3 py-2.5 text-center">
                           <Badge
                             variant={
@@ -283,12 +285,12 @@ export function AdminOrders() {
         </TabsContent>
 
         <TabsContent value="package" className="space-y-3">
-          {groupedBy('package_name').map(([pkgName, list]) => (
+          {groupedBy('name').map(([pkgName, list]) => (
             <Card key={pkgName} className="p-4 text-xs">
               <div className="flex items-center justify-between font-semibold">
                 <span>{pkgName}</span>
                 <span className="tabular-nums text-muted-foreground">
-                  {list.length} 单 · 合计 {list.reduce((s, o) => s + (o.points || 0), 0)} 积分
+                  {list.length} 单 · 合计 {list.reduce((s, o) => s + (o.price_points || 0), 0)} 积分
                 </span>
               </div>
             </Card>
@@ -311,7 +313,7 @@ export function AdminOrders() {
       <Sheet open={!!detailOrder} onOpenChange={(o) => !o && setDetailOrder(null)}>
         <SheetContent size="md">
           <SheetHeader>
-            <SheetTitle>订单详情：{detailOrder?.order_no || `#${detailOrder?.id}`}</SheetTitle>
+            <SheetTitle>订单详情：#{detailOrder?.id}</SheetTitle>
             <SheetDescription>管理员可直接核对并执行退款，无需走用户申请流程</SheetDescription>
           </SheetHeader>
           {detailOrder && (
@@ -323,11 +325,11 @@ export function AdminOrders() {
                 </div>
                 <div>
                   <dt className="text-muted-foreground">商品</dt>
-                  <dd className="font-medium">{detailOrder.package_name || '—'}</dd>
+                  <dd className="font-medium">{detailOrder.name || '—'}</dd>
                 </div>
                 <div>
                   <dt className="text-muted-foreground">实付积分</dt>
-                  <dd className="font-semibold tabular-nums">{detailOrder.points ?? 0}</dd>
+                  <dd className="font-semibold tabular-nums">{detailOrder.price_points ?? 0}</dd>
                 </div>
                 <div>
                   <dt className="text-muted-foreground">订单状态</dt>
@@ -339,7 +341,7 @@ export function AdminOrders() {
                 <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 space-y-1.5">
                   <div className="font-semibold text-[var(--status-warn)]">退款测算预览</div>
                   <p className="text-muted-foreground">
-                    预计退还积分：<strong className="text-foreground tabular-nums">{refundPreview.refund_points ?? detailOrder.points ?? 0}</strong>
+                    预计退还积分：<strong className="text-foreground tabular-nums">{refundPreview.refund_points ?? detailOrder.price_points ?? 0}</strong>
                   </p>
                   {refundPreview.reason && <p className="text-muted-foreground">{refundPreview.reason}</p>}
                 </div>

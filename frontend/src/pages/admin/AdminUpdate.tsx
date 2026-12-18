@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { ArrowUp, Download, RefreshCw, RotateCcw } from 'lucide-react'
-import { apiDownload, apiGet, apiList, apiPost } from '@/api'
-import { formatDateTime } from '@/utils/format'
+import { ArrowUp, Download, ExternalLink, RefreshCw, RotateCcw } from 'lucide-react'
+import { apiDownload, apiGet, apiPost } from '@/api'
+import { fmtBytes, fmtDate } from '@/utils/format'
+import { mdToHtml } from '@/utils/markdown'
 import { useToast } from '@/contexts/ToastContext'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -10,28 +11,69 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { EmptyState, LoadingState } from '@/components/shared/EmptyState'
 
+interface UpdateInfo {
+  current: string
+  latest: string
+  name?: string
+  body?: string
+  url?: string
+  dev?: boolean
+  update_available: boolean
+  downloadable?: boolean
+  asset_name?: string
+}
+
+interface SnapshotInfo {
+  id: string
+  source_version?: string
+  target_version?: string
+  created_at?: number
+  size_bytes?: number
+}
+
+interface RollbackState {
+  available: boolean
+  version?: string
+  saved_at?: number
+  reason?: string
+  snapshot?: SnapshotInfo
+}
+
+interface ReleaseInfo {
+  tag: string
+  name?: string
+  published_at?: string
+}
+
 export function AdminUpdate() {
   const toast = useToast()
-  const [checkInfo, setCheckInfo] = useState<any>(null)
+  const [checkInfo, setCheckInfo] = useState<UpdateInfo | null>(null)
   const [statusInfo, setStatusInfo] = useState<any>(null)
-  const [rollbackState, setRollbackState] = useState<any>(null)
-  const [snapshots, setSnapshots] = useState<any[]>([])
+  const [rollbackState, setRollbackState] = useState<RollbackState | null>(null)
+  const [snapshots, setSnapshots] = useState<SnapshotInfo[]>([])
+  const [releases, setReleases] = useState<ReleaseInfo[]>([])
   const [loading, setLoading] = useState(true)
-  const [applyOpen, setApplyOpen] = useState(false)
+  const [applyTarget, setApplyTarget] = useState<string | null>(null)
   const [rollbackOpen, setRollbackOpen] = useState(false)
 
   const load = async () => {
     setLoading(true)
-    const [cRes, sRes, rRes, snRes] = await Promise.allSettled([
-      apiGet<any>('/api/admin/update/check'),
+    const [cRes, sRes, rRes, snRes, relRes] = await Promise.allSettled([
+      apiGet<UpdateInfo>('/api/admin/update/check'),
       apiGet<any>('/api/admin/update/status'),
-      apiGet<any>('/api/admin/update/rollback'),
-      apiList<any>('/api/admin/update/snapshots'),
+      apiGet<RollbackState>('/api/admin/update/rollback'),
+      apiGet<{ snapshots?: SnapshotInfo[]; retention_count?: number }>('/api/admin/update/snapshots'),
+      apiGet<{ current?: string; releases?: ReleaseInfo[] }>('/api/admin/update/releases'),
     ])
-    if (cRes.status === 'fulfilled') setCheckInfo(cRes.value)
+    if (cRes.status === 'fulfilled' && cRes.value) setCheckInfo(cRes.value)
     if (sRes.status === 'fulfilled') setStatusInfo(sRes.value)
-    if (rRes.status === 'fulfilled') setRollbackState(rRes.value)
-    if (snRes.status === 'fulfilled') setSnapshots(snRes.value)
+    if (rRes.status === 'fulfilled' && rRes.value) setRollbackState(rRes.value)
+    if (snRes.status === 'fulfilled' && snRes.value) {
+      setSnapshots(Array.isArray(snRes.value) ? snRes.value : snRes.value.snapshots || [])
+    }
+    if (relRes.status === 'fulfilled' && relRes.value) {
+      setReleases(relRes.value.releases || [])
+    }
     setLoading(false)
   }
 
@@ -39,7 +81,7 @@ export function AdminUpdate() {
     load()
   }, [])
 
-  const hasUpdate = Boolean(checkInfo?.has_update || checkInfo?.update_available)
+  const hasUpdate = Boolean(checkInfo?.update_available)
 
   if (loading && !checkInfo) return <LoadingState text="检查版本更新…" />
 
@@ -48,7 +90,7 @@ export function AdminUpdate() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">版本更新</h1>
-          <p className="text-xs text-muted-foreground">在线检查安装新版本，以及查看快照与版本回滚</p>
+          <p className="text-xs text-muted-foreground">在线检查安装新版本，以及查看升级快照与版本回滚</p>
         </div>
         <Button variant="outline" size="sm" onClick={load}>
           <RefreshCw className="h-3.5 w-3.5" /> 重新检查
@@ -65,33 +107,50 @@ export function AdminUpdate() {
           <Card>
             <CardHeader>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <CardTitle className="flex items-center gap-2">
-                    <span>当前版本：{checkInfo?.current_version || '未知'}</span>
-                    {hasUpdate && (
+                <div className="space-y-1">
+                  <CardTitle className="flex flex-wrap items-center gap-2">
+                    <span>当前版本：{checkInfo?.current || '—'}</span>
+                    {checkInfo?.dev && <Badge variant="warn">开发构建</Badge>}
+                    {hasUpdate ? (
                       <Badge variant="info">
-                        <ArrowUp className="h-3 w-3" /> NEW {checkInfo?.latest_version}
+                        <ArrowUp className="h-3 w-3" /> NEW {checkInfo?.latest}
                       </Badge>
+                    ) : (
+                      <Badge variant="ok">已是最新版本</Badge>
                     )}
                   </CardTitle>
                   <CardDescription>
                     {hasUpdate
-                      ? `发现可安装的新版本 ${checkInfo?.latest_version}`
-                      : '当前已是最新版本'}
+                      ? `最新版本：${checkInfo?.latest}（可在线升级）`
+                      : `最新版本：${checkInfo?.latest || checkInfo?.current || '—'}`}
                   </CardDescription>
                 </div>
-                {hasUpdate && (
-                  <Button size="sm" onClick={() => setApplyOpen(true)}>
-                    <ArrowUp className="h-3.5 w-3.5" /> 安装更新
-                  </Button>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {checkInfo?.url && (
+                    <Button variant="outline" size="sm" asChild>
+                      <a href={checkInfo.url} target="_blank" rel="noopener noreferrer">
+                        <ExternalLink className="h-3.5 w-3.5" /> 发布页
+                      </a>
+                    </Button>
+                  )}
+                  {hasUpdate && (
+                    <Button
+                      size="sm"
+                      disabled={checkInfo?.downloadable === false}
+                      onClick={() => setApplyTarget(checkInfo?.latest || '')}
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" /> 立即更新
+                    </Button>
+                  )}
+                </div>
               </div>
             </CardHeader>
-            {checkInfo?.release_notes && (
+            {checkInfo?.body && (
               <CardContent>
-                <pre className="whitespace-pre-wrap rounded-md bg-muted p-3 text-xs leading-relaxed">
-                  {checkInfo.release_notes}
-                </pre>
+                <div
+                  className="space-y-2 rounded-md bg-muted/60 p-3.5 text-xs leading-relaxed"
+                  dangerouslySetInnerHTML={{ __html: mdToHtml(checkInfo.body) }}
+                />
               </CardContent>
             )}
           </Card>
@@ -109,12 +168,19 @@ export function AdminUpdate() {
         <TabsContent value="rollback" className="space-y-4">
           <Card className="p-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="text-xs">
-                <div className="text-sm font-semibold">二进制版本回滚</div>
-                <p className="mt-0.5 text-muted-foreground">
+              <div className="space-y-1 text-xs">
+                <div className="flex items-center gap-2 text-sm font-semibold">
+                  <span>二进制版本回滚</span>
+                  <Badge variant={rollbackState?.available ? 'ok' : 'default'}>
+                    {rollbackState?.available ? '可用' : '不可用'}
+                  </Badge>
+                </div>
+                <p className="text-muted-foreground">
                   {rollbackState?.available
-                    ? `可回滚至上一版本：${rollbackState.previous_version || '备份二进制'}`
-                    : '当前无可回滚的旧版二进制备份'}
+                    ? `本机保留上一版本：${rollbackState.version || '未知'}${
+                        rollbackState.saved_at ? `（保存于 ${fmtDate(rollbackState.saved_at)}）` : ''
+                      }`
+                    : rollbackState?.reason || '本机暂无可回滚的旧版二进制备份'}
                 </p>
               </div>
               <Button
@@ -123,10 +189,37 @@ export function AdminUpdate() {
                 disabled={!rollbackState?.available}
                 onClick={() => setRollbackOpen(true)}
               >
-                <RotateCcw className="h-3.5 w-3.5" /> 回滚上一版本
+                <RotateCcw className="h-3.5 w-3.5" />
+                {rollbackState?.version ? `回滚到 ${rollbackState.version}` : '回滚上一版本'}
               </Button>
             </div>
           </Card>
+
+          {releases.length > 0 && (
+            <Card className="p-4 space-y-3">
+              <div className="text-sm font-semibold">安装指定版本 ({releases.length})</div>
+              <div className="divide-y divide-border text-xs">
+                {releases.slice(0, 10).map((rel) => (
+                  <div key={rel.tag} className="flex items-center justify-between gap-3 py-2">
+                    <div>
+                      <span className="font-mono font-semibold">{rel.tag}</span>
+                      {rel.published_at && (
+                        <span className="ml-2 text-muted-foreground">{rel.published_at.slice(0, 10)}</span>
+                      )}
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={rel.tag === checkInfo?.current}
+                      onClick={() => setApplyTarget(rel.tag)}
+                    >
+                      {rel.tag === checkInfo?.current ? '当前版本' : '安装此版本'}
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
 
           <Card className="p-4 space-y-3">
             <div className="text-sm font-semibold">升级前数据库快照 ({snapshots.length})</div>
@@ -135,11 +228,16 @@ export function AdminUpdate() {
             ) : (
               <div className="divide-y divide-border text-xs">
                 {snapshots.map((sn) => (
-                  <div key={sn.id} className="flex items-center justify-between gap-3 py-2.5">
+                  <div key={sn.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
                     <div>
-                      <div className="font-mono font-medium">{sn.name || sn.id}</div>
+                      <div className="font-mono font-medium">
+                        {sn.source_version && sn.target_version
+                          ? `${sn.source_version} → ${sn.target_version}`
+                          : sn.id}
+                      </div>
                       <div className="text-muted-foreground tabular-nums">
-                        {sn.created_at ? formatDateTime(sn.created_at) : ''}
+                        {sn.created_at ? fmtDate(sn.created_at) : ''}
+                        {sn.size_bytes ? ` · ${fmtBytes(sn.size_bytes)}` : ''}
                       </div>
                     </div>
                     <Button
@@ -147,8 +245,9 @@ export function AdminUpdate() {
                       size="sm"
                       onClick={() =>
                         apiDownload(
-                          `/api/admin/update/snapshots/${sn.id}/download`,
-                          `${sn.name || sn.id}.db`,
+                          `/api/admin/update/snapshots/${encodeURIComponent(sn.id)}/download`,
+                          `${sn.id}.db`,
+                          { timeoutMs: 300_000 },
                         ).catch((e) => toast.error(e?.message || '下载失败'))
                       }
                     >
@@ -163,16 +262,16 @@ export function AdminUpdate() {
       </Tabs>
 
       <ConfirmDialog
-        open={applyOpen}
-        onOpenChange={setApplyOpen}
-        title={`确认更新至 ${checkInfo?.latest_version}？`}
+        open={applyTarget !== null}
+        onOpenChange={(o) => !o && setApplyTarget(null)}
+        title={`确认安装版本 ${applyTarget || checkInfo?.latest}？`}
         description="更新过程会自动保存升级前快照并重启面板服务。"
-        confirmText="确认更新"
+        confirmText="确认安装"
         onConfirm={async () => {
           try {
-            await apiPost('/api/admin/update/apply', { version: checkInfo?.latest_version })
+            await apiPost('/api/admin/update/apply', applyTarget ? { version: applyTarget } : undefined)
             toast.success('已启动在线更新任务')
-            setApplyOpen(false)
+            setApplyTarget(null)
             load()
           } catch (e: any) {
             toast.error(e?.message || '启动更新失败')
@@ -184,12 +283,12 @@ export function AdminUpdate() {
         open={rollbackOpen}
         onOpenChange={setRollbackOpen}
         title="确认回滚到上一版本？"
-        description="回滚后将重启面板服务并恢复上一版本二进制。"
+        description="二进制回滚不等于数据库降级；请先确认已下载对应快照。"
         confirmText="确认回滚"
         destructive
         onConfirm={async () => {
           try {
-            await apiPost('/api/admin/update/rollback', {})
+            await apiPost('/api/admin/update/rollback')
             toast.success('已发起版本回滚')
             setRollbackOpen(false)
             load()

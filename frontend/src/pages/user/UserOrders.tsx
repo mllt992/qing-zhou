@@ -10,9 +10,10 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyS
 
 interface UserOrder {
   id: number
-  order_no?: string
-  package_name?: string
-  points?: number
+  name?: string
+  type?: string
+  price_points?: number
+  refunded_points?: number
   status: string
   created_at: number
 }
@@ -86,9 +87,9 @@ export function UserOrders() {
                   const st = STATUS_MAP[o.status] || { label: o.status, variant: 'default' as const }
                   return (
                     <tr key={o.id} className="hover:bg-muted/30">
-                      <td className="px-4 py-3 font-mono">{o.order_no || `#${o.id}`}</td>
-                      <td className="px-4 py-3 font-medium">{o.package_name || '套餐订单'}</td>
-                      <td className="px-4 py-3 text-right tabular-nums">{o.points ?? 0}</td>
+                      <td className="px-4 py-3 font-mono">#{o.id}</td>
+                      <td className="px-4 py-3 font-medium">{o.name || '套餐订单'}</td>
+                      <td className="px-4 py-3 text-right tabular-nums">{o.price_points ?? 0}</td>
                       <td className="px-4 py-3 text-center">
                         <Badge variant={st.variant}>{st.label}</Badge>
                       </td>

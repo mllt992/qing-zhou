@@ -44,23 +44,25 @@ interface AdminUser {
   status: string
   points: number
   online?: boolean
-  last_seen_at?: number
-  last_sub_at?: number
-  group_names?: string[]
-  current_plan?: string
-  plan_expires_at?: number
-  plan_expiring?: boolean
+  last_online_at?: number
+  sub_last_fetched_at?: number
+  sub_last_client?: string
+  group_ids?: number[]
+  plan_summary?: string
+  remark?: string
+  expiry_at?: number
   created_at?: number
 }
 
 interface UserPlan {
   id: number
   package_id: number
-  package_name: string
+  name: string
+  kind?: string
   status: string
-  traffic_used: number
+  used: number
   traffic_limit: number
-  expires_at: number
+  expiry_at: number
   next_reset_at?: number
 }
 
@@ -247,7 +249,7 @@ export function AdminUsers() {
     try {
       await apiPost(`/api/admin/users/${activeUser.id}/assign-plan`, {
         package_id: Number(assignPkgId),
-        days: Number(assignDays) || 30,
+        duration_days: Number(assignDays) || 30,
       })
       toast.success('已发放套餐')
       openPlans(activeUser, plansFromDetail)
@@ -273,7 +275,7 @@ export function AdminUsers() {
     if (!activeUser) return
     try {
       await apiPost(`/api/admin/users/${activeUser.id}/points`, {
-        delta: Number(rechargeDelta),
+        amount: Number(rechargeDelta),
         note: rechargeNote.trim() || '管理员调整',
       })
       toast.success('积分已调整')
@@ -383,7 +385,7 @@ export function AdminUsers() {
                 >
                   <option value="active">正常用户</option>
                   <option value="all">全部状态</option>
-                  <option value="disabled">已停用</option>
+                  <option value="banned">已禁用</option>
                 </Select>
               </div>
               {selectedIds.length > 0 && (
@@ -483,13 +485,9 @@ export function AdminUsers() {
                         </div>
                       </td>
                       <td className="px-3 py-2.5">
-                        <div className="font-medium">{u.current_plan || '无有效套餐'}</div>
+                        <div className="font-medium">{u.plan_summary || '无有效套餐'}</div>
                         <div className="text-[11px] text-muted-foreground tabular-nums">
-                          {u.current_plan && u.plan_expires_at
-                            ? `到期：${formatDate(u.plan_expires_at)}`
-                            : u.plan_expires_at
-                              ? `已到期（${formatDate(u.plan_expires_at)}）`
-                              : '—'}
+                          {u.expiry_at ? `到期：${formatDate(u.expiry_at)}` : '—'}
                         </div>
                       </td>
                       <td className="px-3 py-2.5 text-right font-medium tabular-nums">{u.points}</td>
@@ -558,9 +556,8 @@ export function AdminUsers() {
                     <div className="rounded-md bg-muted/60 px-3 py-2">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-medium text-foreground">
-                          {u.current_plan || '无有效套餐'}
+                          {u.plan_summary || '无有效套餐'}
                         </span>
-                        {u.plan_expiring && <Badge variant="warn">临期</Badge>}
                       </div>
                     </div>
 
@@ -568,7 +565,11 @@ export function AdminUsers() {
                       <div>
                         <dt className="text-muted-foreground">分组</dt>
                         <dd className="truncate font-medium">
-                          {u.group_names?.length ? u.group_names.join('、') : '默认'}
+                          {u.group_ids?.length
+                            ? u.group_ids
+                                .map((gid) => groups.find((g) => g.id === gid)?.name || `#${gid}`)
+                                .join('、')
+                            : '默认'}
                         </dd>
                       </div>
                       <div>
@@ -578,17 +579,13 @@ export function AdminUsers() {
                       <div>
                         <dt className="text-muted-foreground">最终到期</dt>
                         <dd className="tabular-nums">
-                          {u.current_plan && u.plan_expires_at
-                            ? formatDate(u.plan_expires_at)
-                            : u.plan_expires_at
-                              ? '已到期'
-                              : '—'}
+                          {u.expiry_at ? formatDate(u.expiry_at) : '—'}
                         </dd>
                       </div>
                       <div>
                         <dt className="text-muted-foreground">最近拉取</dt>
                         <dd className="tabular-nums">
-                          {u.last_sub_at ? formatDate(u.last_sub_at) : '—'}
+                          {u.sub_last_fetched_at ? formatDate(u.sub_last_fetched_at) : '—'}
                         </dd>
                       </div>
                     </dl>
@@ -775,11 +772,11 @@ export function AdminUsers() {
                         className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-3 text-xs"
                       >
                         <div>
-                          <div className="font-medium">{pl.package_name}</div>
+                          <div className="font-medium">{pl.name}</div>
                           <div className="text-muted-foreground tabular-nums">
-                            用量 {formatBytes(pl.traffic_used)} /{' '}
+                            用量 {formatBytes(pl.used)} /{' '}
                             {pl.traffic_limit > 0 ? formatBytes(pl.traffic_limit) : '不限'} · 到期{' '}
-                            {pl.expires_at ? formatDate(pl.expires_at) : '长期'}
+                            {pl.expiry_at ? formatDate(pl.expiry_at) : '长期'}
                           </div>
                         </div>
                         <Button

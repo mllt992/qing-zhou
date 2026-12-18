@@ -29,9 +29,12 @@ interface CertItem {
   domain?: string
   sans?: string[]
   source?: string
-  fingerprint?: string
-  expires_at?: number
+  self_signed?: boolean
+  sha?: string
+  not_after?: number
+  days_left?: number
   status?: string
+  last_error?: string
 }
 
 export function AdminCerts() {
@@ -160,8 +163,11 @@ export function AdminCerts() {
                     <FileCheck2 className="h-4 w-4 text-muted-foreground" />
                     <h2 className="text-sm font-semibold">{c.name}</h2>
                     {c.source && <Badge variant="outline">{c.source}</Badge>}
-                    {c.expires_at && (
-                      <Badge variant="ok">到期：{formatDate(c.expires_at)}</Badge>
+                    {c.not_after && (
+                      <Badge variant={(c.days_left ?? 99) < 15 ? 'warn' : 'ok'}>
+                        到期：{formatDate(c.not_after)}
+                        {typeof c.days_left === 'number' ? ` (${c.days_left}天)` : ''}
+                      </Badge>
                     )}
                   </div>
 
@@ -201,19 +207,19 @@ export function AdminCerts() {
                       </>
                     )}
 
-                    {c.fingerprint && (
+                    {c.sha && (
                       <>
                         <dt className="text-muted-foreground">指纹</dt>
                         <dd className="flex min-w-0 items-center gap-2">
                           <code className="min-w-0 break-all font-mono text-[11px]">
-                            {c.fingerprint}
+                            {c.sha}
                           </code>
                           <Button
                             variant="ghost"
                             size="icon"
                             className="h-7 w-7 shrink-0"
                             aria-label="复制指纹"
-                            onClick={() => copyField(c.fingerprint!, '证书指纹')}
+                            onClick={() => copyField(c.sha!, '证书指纹')}
                           >
                             <Copy className="h-3.5 w-3.5" />
                           </Button>

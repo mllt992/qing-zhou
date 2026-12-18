@@ -24,14 +24,10 @@ import { Card, CardContent } from '@/components/ui/card'
 interface PublicServer {
   id: number
   name: string
+  location?: string
   region?: string
-  online: boolean
+  online?: boolean
   status?: string
-  cpu_pct?: number
-  mem_pct?: number
-  traffic_used?: number
-  traffic_limit?: number
-  show_traffic?: boolean
 }
 
 interface HeatmapData {
@@ -116,7 +112,8 @@ export function PublicHome() {
     }
   }, [])
 
-  const onlineCount = publicServers.filter((s) => s.online).length
+  const isSrvOnline = (s: PublicServer) => s.status === 'online' || s.online === true
+  const onlineCount = publicServers.filter(isSrvOnline).length
   const totalCount = publicServers.length
   const showNetworkMonitor = Boolean(config.homepage_network_monitor || config.homepage_machine_health)
   const showServerCards = Boolean(config.homepage_server_cards || config.homepage_machine_health)
@@ -374,24 +371,29 @@ export function PublicHome() {
           {/* 后台开关打开且有公开机器时：服务器卡片（只含公开名称、地区、状态） */}
           {showServerCards && publicServers.length > 0 && (
             <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {publicServers.map((srv) => (
-                <Card key={srv.id} className="p-3.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <Server className="h-4 w-4 shrink-0 text-muted-foreground" />
-                      <div className="min-w-0">
-                        <div className="truncate text-sm font-medium">{srv.name}</div>
-                        {srv.region && (
-                          <div className="truncate text-xs text-muted-foreground">{srv.region}</div>
-                        )}
+              {publicServers.map((srv) => {
+                const online = isSrvOnline(srv)
+                return (
+                  <Card key={srv.id} className="p-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Server className="h-4 w-4 shrink-0 text-muted-foreground" />
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-medium">{srv.name}</div>
+                          {(srv.location || srv.region) && (
+                            <div className="truncate text-xs text-muted-foreground">
+                              {srv.location || srv.region}
+                            </div>
+                          )}
+                        </div>
                       </div>
+                      <Badge variant={online ? 'ok' : 'danger'}>
+                        {online ? '在线' : '离线'}
+                      </Badge>
                     </div>
-                    <Badge variant={srv.online ? 'ok' : 'danger'}>
-                      {srv.online ? '在线' : '离线'}
-                    </Badge>
-                  </div>
-                </Card>
-              ))}
+                  </Card>
+                )
+              })}
             </div>
           )}
         </section>

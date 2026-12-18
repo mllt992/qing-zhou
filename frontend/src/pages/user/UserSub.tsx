@@ -32,22 +32,20 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyS
 
 interface UserPlan {
   id: number
-  package_name: string
+  name: string
+  kind?: string
   status: string
-  traffic_used: number
+  used: number
   traffic_limit: number
-  expires_at: number
+  expiry_at: number
   next_reset_at?: number
   auto_renew?: boolean
-  is_traffic_pack?: boolean
 }
 
 interface SubInfo {
-  sub_url?: string
-  clash_url?: string
-  singbox_url?: string
-  token?: string
-  links?: Array<{ name: string; uri: string; protocol?: string }>
+  url?: string
+  formats?: { base64?: string; clash?: string; singbox?: string; default?: string }
+  creds_reset_enabled?: boolean
 }
 
 interface ProxyAccount {
@@ -57,14 +55,13 @@ interface ProxyAccount {
 }
 
 interface UserNode {
-  id: number
+  key: string
   name: string
   protocol?: string
-  region?: string
-  enabled: boolean
+  server?: string
+  disabled?: boolean
   uri?: string
-  config?: string
-  latency_ms?: number | null
+  latency?: number | null
 }
 
 export function UserSub() {
@@ -151,9 +148,12 @@ export function UserSub() {
   }
 
   const toggleNode = async (node: UserNode) => {
+    const nextDisabled = !node.disabled
     try {
-      await apiPost('/api/user/nodes/toggle', { node_id: node.id, enabled: !node.enabled })
-      setNodes((prev) => prev.map((n) => (n.id === node.id ? { ...n, enabled: !n.enabled } : n)))
+      await apiPost('/api/user/nodes/toggle', { key: node.key, disabled: nextDisabled })
+      setNodes((prev) =>
+        prev.map((n) => (n.key === node.key ? { ...n, disabled: nextDisabled } : n)),
+      )
     } catch (e: any) {
       toast.error(e?.message || '切换节点失败')
     }
@@ -162,7 +162,7 @@ export function UserSub() {
   const bulkToggleNodes = async (enableAll: boolean) => {
     try {
       await apiPost(enableAll ? '/api/user/nodes/enable-all' : '/api/user/nodes/disable-all')
-      setNodes((prev) => prev.map((n) => ({ ...n, enabled: enableAll })))
+      setNodes((prev) => prev.map((n) => ({ ...n, disabled: !enableAll })))
       toast.success(enableAll ? '已启用全部节点' : '已停用全部节点')
     } catch (e: any) {
       toast.error(e?.message || '批量操作失败')
@@ -172,16 +172,14 @@ export function UserSub() {
   const pingNodes = async () => {
     setPinging(true)
     try {
-      const res = await apiGet<Record<string, number> | Array<{ id: number; latency_ms: number }>>(
+      const res = await apiGet<Array<{ key: string; latency: number }> | Record<string, number>>(
         '/api/user/nodes/ping',
       )
       if (Array.isArray(res)) {
-        const map = new Map(res.map((r) => [r.id, r.latency_ms]))
-        setNodes((prev) => prev.map((n) => ({ ...n, latency_ms: map.get(n.id) ?? n.latency_ms })))
+        const map = new Map(res.map((r) => [r.key, r.latency]))
+        setNodes((prev) => prev.map((n) => ({ ...n, latency: map.get(n.key) ?? n.latency })))
       } else if (res && typeof res === 'object') {
-        setNodes((prev) =>
-          prev.map((n) => ({ ...n, latency_ms: res[String(n.id)] ?? n.latency_ms })),
-        )
+        setNodes((prev) => prev.map((n) => ({ ...n, latency: res[n.key] ?? n.latency })))
       }
       toast.success('节点探测完成')
     } catch (e: any) {
@@ -194,7 +192,7 @@ export function UserSub() {
   if (loading && !sub && plans.length === 0) return <LoadingState text="加载订阅与节点…" />
   if (error && !sub) return <ErrorState message={error} onRetry={load} />
 
-  const baseSubUrl = sub?.sub_url || (sub?.token ? `${window.location.origin}/sub/${sub.token}` : '')
+  const baseSubUrl = sub?.url || sub?.formats?.default || sub?.formats?.base64 || ''
 
   return (
     <div className="space-y-5">
@@ -231,16 +229,16 @@ export function UserSub() {
             {plans.map((p) => {
               const pct =
                 p.traffic_limit > 0
-                  ? Math.min(100, Math.round((p.traffic_used / p.traffic_limit) * 100))
+                  ? Math.min(100, Math.round((p.used / p.traffic_limit) * 100))
                   : 0
               return (
                 <Card key={p.id} className="flex flex-col justify-between p-4">
                   <div className="space-y-2.5">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="truncate text-sm font-semibold">{p.package_name}</div>
+                        <div className="truncate text-sm font-semibold">{p.name}</div>
                         <div className="mt-0.5 text-xs text-muted-foreground tabular-nums">
-                          已用 {formatBytes(p.traffic_used)} /{' '}
+                          已用 {formatBytes(p.used)} /{' '}
                           {p.traffic_limit > 0 ? formatBytes(p.traffic_limit) : '不限'}
                         </div>
                       </div>
@@ -255,7 +253,7 @@ export function UserSub() {
                       <div>
                         <dt className="text-muted-foreground">最终到期</dt>
                         <dd className="font-medium tabular-nums">
-                          {p.expires_at ? formatDate(p.expires_at) : '长期'}
+                          {p.expiry_at ? formatDate(p.expiry_at) : '长期'}
                         </dd>
                       </div>
                       <div>
@@ -267,13 +265,13 @@ export function UserSub() {
                     </dl>
                   </div>
 
-                  {!p.is_traffic_pack && (
+                  {p.kind !== 'traffic' && (
                     <div className="mt-3 flex items-center justify-between border-t border-border pt-3 text-xs">
                       <span className="text-muted-foreground">到期自动续费</span>
                       <Switch
                         checked={Boolean(p.auto_renew)}
                         onCheckedChange={(v) => toggleAutoRenew(p, v)}
-                        aria-label={`${p.package_name} 自动续费`}
+                        aria-label={`${p.name} 自动续费`}
                       />
                     </div>
                   )}
@@ -312,7 +310,7 @@ export function UserSub() {
                     variant="secondary"
                     size="sm"
                     onClick={() =>
-                      doCopy(sub?.clash_url || `${baseSubUrl}?client=clash`, 'Clash 订阅')
+                      doCopy(sub?.formats?.clash || `${baseSubUrl}?client=clash`, 'Clash 订阅')
                     }
                   >
                     复制 Clash
@@ -321,7 +319,7 @@ export function UserSub() {
                     variant="secondary"
                     size="sm"
                     onClick={() =>
-                      doCopy(sub?.singbox_url || `${baseSubUrl}?client=singbox`, 'sing-box 订阅')
+                      doCopy(sub?.formats?.singbox || `${baseSubUrl}?client=singbox`, 'sing-box 订阅')
                     }
                   >
                     复制 sing-box
@@ -431,12 +429,12 @@ export function UserSub() {
             <div className="divide-y divide-border">
               {nodes.map((n) => (
                 <div
-                  key={n.id}
+                  key={n.key}
                   className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-sm"
                 >
                   <div className="flex min-w-0 items-center gap-3">
                     <Switch
-                      checked={n.enabled}
+                      checked={!n.disabled}
                       onCheckedChange={() => toggleNode(n)}
                       aria-label={`启用节点 ${n.name}`}
                     />
@@ -444,23 +442,23 @@ export function UserSub() {
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="truncate font-medium">{n.name}</span>
                         {n.protocol && <Badge variant="outline">{n.protocol}</Badge>}
-                        {n.region && (
-                          <span className="text-xs text-muted-foreground">{n.region}</span>
+                        {n.server && (
+                          <span className="text-xs text-muted-foreground">{n.server}</span>
                         )}
                       </div>
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    {typeof n.latency_ms === 'number' && (
-                      <Badge variant={n.latency_ms < 180 ? 'ok' : n.latency_ms < 400 ? 'warn' : 'danger'}>
-                        {n.latency_ms} ms
+                    {typeof n.latency === 'number' && n.latency > 0 && (
+                      <Badge variant={n.latency < 180 ? 'ok' : n.latency < 400 ? 'warn' : 'danger'}>
+                        {n.latency} ms
                       </Badge>
                     )}
-                    {(n.uri || n.config) && (
+                    {n.uri && (
                       <Button
                         variant="outline"
                         size="sm"
-                        onClick={() => doCopy(n.uri || n.config || '', `${n.name} 完整配置`)}
+                        onClick={() => doCopy(n.uri!, `${n.name} 完整配置`)}
                       >
                         <Copy className="h-3.5 w-3.5" /> 复制配置
                       </Button>

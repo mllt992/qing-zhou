@@ -18,11 +18,14 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyS
 interface PointCode {
   id: number
   code?: string
-  code_preview?: string
+  hint?: string
   points: number
+  note?: string
   status: string
-  used_by?: string
-  created_at: number
+  redeemed_username?: string
+  redeemed_at?: number
+  created_at?: number
+  expires_at?: number
 }
 
 interface RegCode {
@@ -295,7 +298,7 @@ export function AdminCodes() {
                               </div>
                             ) : (
                               <span className="text-muted-foreground">
-                                {c.code_preview || '••••'} · 原码不可恢复
+                                {c.hint || '••••'} · 原码不可恢复
                               </span>
                             )}
                           </td>
@@ -315,9 +318,9 @@ export function AdminCodes() {
                               {c.status}
                             </Badge>
                           </td>
-                          <td className="px-3 py-2.5">{c.used_by || '—'}</td>
+                          <td className="px-3 py-2.5">{c.redeemed_username || '—'}</td>
                           <td className="px-3 py-2.5 text-right text-muted-foreground tabular-nums">
-                            {formatDateTime(c.created_at)}
+                            {formatDateTime(c.created_at || c.redeemed_at || 0)}
                           </td>
                           <td className="px-3 py-2.5 text-right">
                             <Button

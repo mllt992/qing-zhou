@@ -11,7 +11,7 @@ import {
   Users,
 } from 'lucide-react'
 import { apiGet, apiList } from '@/api'
-import { formatBytes } from '@/utils/format'
+import { fmtBytes } from '@/utils/format'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -24,17 +24,23 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyS
 interface OverviewStats {
   total_users?: number
   active_users?: number
-  expiring_users?: number
-  churned_users?: number
-  online_servers?: number
-  total_servers?: number
-  unread_alerts?: number
-  points_in?: number
-  points_out?: number
-  traffic_total?: number
-  traffic_up?: number
-  traffic_down?: number
-  package_revenue?: Array<{ name: string; points: number; count: number; traffic?: number }>
+  online?: number
+  online_users?: Array<{ name: string; value: number }>
+  new_today?: number
+  total_traffic?: number
+  packages_on?: number
+  period?: { traffic?: number; new_users?: number; orders?: number; revenue?: number }
+  period_prev?: { traffic?: number; new_users?: number; orders?: number; revenue?: number }
+}
+
+interface PackageStat {
+  package_id: number
+  name: string
+  enabled?: boolean
+  orders?: number
+  revenue?: number
+  traffic?: number
+  active_users?: number
 }
 
 interface UsageRow {
@@ -50,13 +56,17 @@ interface UsageRow {
 export function AdminOverview() {
   const navigate = useNavigate()
   const [tab, setTab] = useState<'overview' | 'analysis'>('overview')
+  const [ovRange, setOvRange] = useState<'7d' | '30d'>('7d')
   const [overview, setOverview] = useState<OverviewStats | null>(null)
-  const [audienceCounts, setAudienceCounts] = useState<any>(null)
+  const [pkgStats, setPkgStats] = useState<PackageStat[]>([])
+  const [dist, setDist] = useState<Record<string, number>>({})
+  const [trafficSeries, setTrafficSeries] = useState<Array<{ date: string; up: number; down: number }>>([])
+  const [monitorSummary, setMonitorSummary] = useState<{ total: number; online: number }>({ total: 0, online: 0 })
   const [alerts, setAlerts] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
-  // 分析筛选状态（切换维度不丢筛选）
+  // 用量分析筛选
   const [period, setPeriod] = useState<'7d' | '30d' | '90d' | 'all' | 'custom'>('7d')
   const [startDate, setStartDate] = useState('')
   const [endDate, setEndDate] = useState('')
@@ -72,30 +82,44 @@ export function AdminOverview() {
   const [usageRows, setUsageRows] = useState<UsageRow[]>([])
   const [usageLoading, setUsageLoading] = useState(false)
 
-  const loadOverview = async () => {
+  const loadOverview = async (r: '7d' | '30d' = ovRange) => {
     setLoading(true)
     setError('')
     try {
-      const [ov, aud, al, us, srvs, pkgs] = await Promise.allSettled([
-        apiGet<OverviewStats>('/api/admin/stats/overview'),
-        apiGet<any>('/api/admin/stats/audience/counts'),
-        apiList<any>('/api/admin/monitor/alerts'),
+      const [ov, pkgs, distRes, trRes, monSrvs, al, us, srvs, pkgList] = await Promise.allSettled([
+        apiGet<OverviewStats>(`/api/admin/stats/overview?range=${r}`),
+        apiList<PackageStat>('/api/admin/stats/packages'),
+        apiGet<any>(`/api/admin/stats/distribution?range=${r}`),
+        apiList<any>(`/api/admin/stats/traffic?range=${r}`),
+        apiList<any>('/api/admin/monitor/servers'),
+        apiList<any>('/api/admin/monitor/alerts?unread=1'),
         apiList<any>('/api/admin/users'),
         apiList<any>('/api/admin/servers'),
         apiList<any>('/api/admin/packages'),
       ])
       if (ov.status === 'fulfilled') setOverview(ov.value || {})
       else throw ov.reason
-      if (aud.status === 'fulfilled') setAudienceCounts(aud.value)
-      if (al.status === 'fulfilled') setAlerts(al.value.filter((a: any) => !a.read))
+      if (pkgs.status === 'fulfilled') setPkgStats(pkgs.value)
+      if (distRes.status === 'fulfilled' && distRes.value?.distribution) {
+        setDist(distRes.value.distribution)
+      }
+      if (trRes.status === 'fulfilled') setTrafficSeries(trRes.value)
+      if (monSrvs.status === 'fulfilled') {
+        const list = monSrvs.value
+        setMonitorSummary({
+          total: list.length,
+          online: list.filter((s: any) => s.status === 'online').length,
+        })
+      }
+      if (al.status === 'fulfilled') setAlerts(al.value)
       if (us.status === 'fulfilled') {
         setUserOpts(us.value.map((u: any) => ({ value: String(u.id), label: u.username })))
       }
       if (srvs.status === 'fulfilled') {
         setMachineOpts(srvs.value.map((s: any) => ({ value: String(s.id), label: s.name })))
       }
-      if (pkgs.status === 'fulfilled') {
-        setPackageOpts(pkgs.value.map((p: any) => ({ value: String(p.id), label: p.name })))
+      if (pkgList.status === 'fulfilled') {
+        setPackageOpts(pkgList.value.map((p: any) => ({ value: String(p.id), label: p.name })))
       }
     } catch (e: any) {
       setError(e?.message || '加载运营工作台失败')
@@ -112,7 +136,7 @@ export function AdminOverview() {
         if (startDate) params.set('start', startDate)
         if (endDate) params.set('end', endDate)
       } else if (period !== 'all') {
-        params.set('days', period.replace('d', ''))
+        params.set('range', period)
       }
       if (selectedUsers.length) params.set('user_ids', selectedUsers.join(','))
       if (selectedMachines.length) params.set('server_ids', selectedMachines.join(','))
@@ -128,7 +152,7 @@ export function AdminOverview() {
       const res = await apiGet<any>(`${endpoint}?${params.toString()}`)
       const rawList: any[] = Array.isArray(res)
         ? res
-        : res?.items || res?.users || res?.packages || res?.machines || res?.sources || []
+        : res?.rows || res?.items || res?.users || res?.packages || res?.machines || res?.sources || []
       setUsageRows(
         rawList.map((r) => ({
           id: r.id ?? r.user_id ?? r.package_id ?? r.server_id,
@@ -148,8 +172,8 @@ export function AdminOverview() {
   }
 
   useEffect(() => {
-    loadOverview()
-  }, [])
+    loadOverview(ovRange)
+  }, [ovRange]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (tab === 'analysis') loadUsage()
@@ -172,7 +196,11 @@ export function AdminOverview() {
   }
 
   if (loading && !overview) return <LoadingState text="加载运营工作台…" />
-  if (error && !overview) return <ErrorState message={error} onRetry={loadOverview} />
+  if (error && !overview) return <ErrorState message={error} onRetry={() => loadOverview(ovRange)} />
+
+  const sumUp = trafficSeries.reduce((s, d) => s + (d.up || 0), 0)
+  const sumDown = trafficSeries.reduce((s, d) => s + (d.down || 0), 0)
+  const periodTraffic = overview?.period?.traffic ?? sumUp + sumDown
 
   return (
     <div className="space-y-4">
@@ -182,9 +210,25 @@ export function AdminOverview() {
           <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">运营工作台</h1>
           <p className="text-xs text-muted-foreground">先看异常告警与续费风险，再按维度分析流量与经营情况</p>
         </div>
-        <Button variant="outline" size="sm" onClick={loadOverview}>
-          <RefreshCw className="h-3.5 w-3.5" /> 刷新
-        </Button>
+        <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1 rounded-md border border-border bg-muted/60 p-0.5 text-xs">
+            {(['7d', '30d'] as const).map((r) => (
+              <button
+                key={r}
+                type="button"
+                onClick={() => setOvRange(r)}
+                className={`rounded px-2 py-1 font-medium ${
+                  ovRange === r ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground'
+                }`}
+              >
+                {r === '7d' ? '近 7 天' : '近 30 天'}
+              </button>
+            ))}
+          </div>
+          <Button variant="outline" size="sm" onClick={() => loadOverview(ovRange)}>
+            <RefreshCw className="h-3.5 w-3.5" /> 刷新
+          </Button>
+        </div>
       </div>
 
       <Tabs value={tab} onValueChange={(v) => setTab(v as any)}>
@@ -194,7 +238,6 @@ export function AdminOverview() {
         </TabsList>
 
         <TabsContent value="overview" className="space-y-4">
-          {/* 异常告警直达条 */}
           {alerts.length > 0 && (
             <Card className="border-amber-500/40 bg-amber-500/5 p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -209,26 +252,23 @@ export function AdminOverview() {
             </Card>
           )}
 
-          {/* 核心 KPI */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <Card className="p-4">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>注册用户 / 有效用户</span>
+                <span>当前在线 / 用户总数</span>
                 <Users className="h-4 w-4" />
               </div>
               <div className="mt-2 text-xl font-semibold tabular-nums">
-                {overview?.total_users ?? 0}{' '}
+                {overview?.online ?? 0}{' '}
                 <span className="text-xs font-normal text-muted-foreground">
-                  / {overview?.active_users ?? audienceCounts?.active ?? 0} 有效
+                  / 总计 {overview?.total_users ?? 0} · 有效 {overview?.active_users ?? 0}
                 </span>
               </div>
-              <div className="mt-1.5 flex items-center gap-2 text-xs">
-                <Badge variant="warn">
-                  待续费 {overview?.expiring_users ?? audienceCounts?.pending_renew ?? 0}
-                </Badge>
-                <Badge variant="default">
-                  流失 {overview?.churned_users ?? audienceCounts?.churned ?? 0}
-                </Badge>
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
+                <Badge variant="ok">今日新增 {overview?.new_today ?? 0}</Badge>
+                {typeof dist.expiring === 'number' && (
+                  <Badge variant="warn">临期 {dist.expiring}</Badge>
+                )}
               </div>
             </Card>
 
@@ -238,7 +278,7 @@ export function AdminOverview() {
                 <Server className="h-4 w-4" />
               </div>
               <div className="mt-2 text-xl font-semibold tabular-nums">
-                {overview?.online_servers ?? 0} / {overview?.total_servers ?? 0}
+                {monitorSummary.online} / {monitorSummary.total}
               </div>
               <div className="mt-1.5">
                 <button
@@ -253,55 +293,50 @@ export function AdminOverview() {
 
             <Card className="p-4">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>累计业务流量</span>
+                <span>{ovRange === '7d' ? '近 7 天' : '近 30 天'}流量</span>
                 <Activity className="h-4 w-4" />
               </div>
               <div className="mt-2 text-xl font-semibold tabular-nums">
-                {formatBytes(overview?.traffic_total ?? 0)}
+                {fmtBytes(periodTraffic)}
               </div>
               <div className="mt-1.5 text-xs text-muted-foreground tabular-nums">
-                上行 {formatBytes(overview?.traffic_up ?? 0)} · 下行{' '}
-                {formatBytes(overview?.traffic_down ?? 0)}
+                累计 {fmtBytes(overview?.total_traffic ?? 0)}（↑{fmtBytes(sumUp)} / ↓{fmtBytes(sumDown)}）
               </div>
             </Card>
 
             <Card className="p-4">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>积分收入 / 支出</span>
+                <span>{ovRange === '7d' ? '近 7 天' : '近 30 天'}积分收入</span>
                 <CreditCard className="h-4 w-4" />
               </div>
               <div className="mt-2 text-xl font-semibold tabular-nums">
-                +{overview?.points_in ?? 0} / -{overview?.points_out ?? 0}
+                {overview?.period?.revenue ?? 0} 积分
               </div>
-              <div className="mt-1.5">
-                <button
-                  type="button"
-                  onClick={() => navigate('/admin/orders')}
-                  className="text-xs text-primary hover:underline"
-                >
-                  查看订单明细
-                </button>
+              <div className="mt-1.5 text-xs text-muted-foreground tabular-nums">
+                {overview?.period?.orders ?? 0} 笔订单 · 在售商品 {overview?.packages_on ?? 0} 个
               </div>
             </Card>
           </div>
 
-          {/* 套餐经营与快捷入口 */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
             <Card className="lg:col-span-7">
               <CardHeader>
                 <CardTitle>套餐收入与用量概况</CardTitle>
-                <CardDescription>按商品汇总开通份数、积分收入与累计流量</CardDescription>
+                <CardDescription>按商品汇总历史订单、积分收入与累计流量</CardDescription>
               </CardHeader>
               <CardContent>
-                {overview?.package_revenue && overview.package_revenue.length > 0 ? (
+                {pkgStats.length > 0 ? (
                   <div className="divide-y divide-border text-xs">
-                    {overview.package_revenue.map((p) => (
-                      <div key={p.name} className="flex items-center justify-between gap-3 py-2.5">
-                        <span className="font-medium">{p.name}</span>
+                    {pkgStats.map((p) => (
+                      <div key={p.package_id} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+                        <div className="flex items-center gap-2 font-medium">
+                          <span>{p.name}</span>
+                          {p.enabled === false && <Badge variant="default">已下架</Badge>}
+                        </div>
                         <div className="flex items-center gap-4 text-muted-foreground tabular-nums">
-                          <span>{p.count} 份</span>
-                          <span>{p.points} 积分</span>
-                          {p.traffic !== undefined && <span>{formatBytes(p.traffic)}</span>}
+                          <span>{p.orders ?? 0} 单</span>
+                          <span className="font-semibold text-foreground">{p.revenue ?? 0} 积分</span>
+                          <span>{fmtBytes(p.traffic ?? 0)}</span>
                         </div>
                       </div>
                     ))}
@@ -343,7 +378,6 @@ export function AdminOverview() {
         </TabsContent>
 
         <TabsContent value="analysis" className="space-y-4">
-          {/* V8.8.1 §4 独立筛选条：时间范围 + 自定义起止紧随同排 + 用户/机器/套餐多选 + 关键词 */}
           <Card className="p-4">
             <div className="flex flex-wrap items-end gap-2.5">
               <div className="grid w-32 gap-1 text-xs">
@@ -361,49 +395,22 @@ export function AdminOverview() {
                 <>
                   <div className="grid w-36 gap-1 text-xs">
                     <span className="font-medium text-muted-foreground">开始日期</span>
-                    <Input
-                      type="date"
-                      value={startDate}
-                      onChange={(e) => setStartDate(e.target.value)}
-                    />
+                    <Input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
                   </div>
                   <div className="grid w-36 gap-1 text-xs">
                     <span className="font-medium text-muted-foreground">结束日期</span>
-                    <Input
-                      type="date"
-                      value={endDate}
-                      onChange={(e) => setEndDate(e.target.value)}
-                    />
+                    <Input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
                   </div>
                 </>
               )}
 
-              <MultiSelectFilter
-                label="用户"
-                options={userOpts}
-                selected={selectedUsers}
-                onChange={setSelectedUsers}
-              />
-              <MultiSelectFilter
-                label="机器"
-                options={machineOpts}
-                selected={selectedMachines}
-                onChange={setSelectedMachines}
-              />
-              <MultiSelectFilter
-                label="套餐"
-                options={packageOpts}
-                selected={selectedPackages}
-                onChange={setSelectedPackages}
-              />
+              <MultiSelectFilter label="用户" options={userOpts} selected={selectedUsers} onChange={setSelectedUsers} />
+              <MultiSelectFilter label="机器" options={machineOpts} selected={selectedMachines} onChange={setSelectedMachines} />
+              <MultiSelectFilter label="套餐" options={packageOpts} selected={selectedPackages} onChange={setSelectedPackages} />
 
               <div className="grid min-w-[140px] flex-1 gap-1 text-xs">
                 <span className="font-medium text-muted-foreground">关键词</span>
-                <Input
-                  value={keyword}
-                  onChange={(e) => setKeyword(e.target.value)}
-                  placeholder="过滤名称…"
-                />
+                <Input value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="过滤名称…" />
               </div>
 
               <Button variant="outline" size="default" onClick={resetFilters}>
@@ -469,14 +476,14 @@ export function AdminOverview() {
                           </Badge>
                         )}
                       </td>
-                      <td className="px-4 py-2.5 text-right tabular-nums">{formatBytes(row.up)}</td>
-                      <td className="px-4 py-2.5 text-right tabular-nums">{formatBytes(row.down)}</td>
+                      <td className="px-4 py-2.5 text-right tabular-nums">{fmtBytes(row.up)}</td>
+                      <td className="px-4 py-2.5 text-right tabular-nums">{fmtBytes(row.down)}</td>
                       <td className="px-4 py-2.5 text-right font-semibold tabular-nums">
-                        {formatBytes(row.total)}
+                        {fmtBytes(row.total)}
                       </td>
                       {dimension === 'users' && (
                         <td className="px-4 py-2.5 text-right tabular-nums">
-                          {formatBytes(row.billable_total ?? row.total)}
+                          {fmtBytes(row.billable_total ?? row.total)}
                         </td>
                       )}
                     </tr>

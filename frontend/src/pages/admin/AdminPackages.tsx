@@ -26,14 +26,17 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyS
 interface AdminPackage {
   id: number
   name: string
+  type?: string
   description?: string
-  features?: string[]
-  traffic_limit?: number
+  highlights?: string[]
+  traffic_bytes?: number
   duration_days?: number
-  points?: number
-  is_traffic_pack?: boolean
+  price_points?: number
+  stock?: number
+  subscribers?: number
   enabled?: boolean
-  retired?: boolean
+  monthly_reset?: boolean
+  options?: Array<{ label?: string; duration_days?: number; price_points: number }>
   sort_order?: number
 }
 
@@ -87,10 +90,10 @@ export function AdminPackages() {
     setEditing(p)
     setName(p.name)
     setDescription(p.description || '')
-    setTrafficGb(p.traffic_limit ? String(Math.round(p.traffic_limit / 1024 ** 3)) : '0')
+    setTrafficGb(p.traffic_bytes ? String(Math.round(p.traffic_bytes / 1024 ** 3)) : '0')
     setDurationDays(String(p.duration_days || 30))
-    setPoints(String(p.points || 0))
-    setIsTrafficPack(Boolean(p.is_traffic_pack))
+    setPoints(String(p.price_points || 0))
+    setIsTrafficPack(p.type === 'traffic')
     setDrawerOpen(true)
   }
 
@@ -104,10 +107,10 @@ export function AdminPackages() {
       const payload = {
         name: name.trim(),
         description: description.trim(),
-        traffic_limit: Math.max(0, Number(trafficGb) || 0) * 1024 ** 3,
+        type: isTrafficPack ? 'traffic' : 'plan',
+        traffic_bytes: Math.max(0, Number(trafficGb) || 0) * 1024 ** 3,
         duration_days: Math.max(1, Number(durationDays) || 30),
-        points: Math.max(0, Number(points) || 0),
-        is_traffic_pack: isTrafficPack,
+        price_points: Math.max(0, Number(points) || 0),
       }
       if (editing) {
         await apiPut(`/api/admin/packages/${editing.id}`, payload)
@@ -126,7 +129,7 @@ export function AdminPackages() {
   }
 
   const toggleStatus = async (p: AdminPackage) => {
-    const isActive = p.enabled !== false && !p.retired
+    const isActive = p.enabled !== false
     try {
       await apiPost(`/api/admin/packages/${p.id}/${isActive ? 'retire' : 'enable'}`)
       toast.success(isActive ? '已下架商品' : '已上架商品')
@@ -200,14 +203,15 @@ export function AdminPackages() {
             /* 同排商品卡等宽，顺序：名称 -> 描述和特点 -> 价格 -> 操作基线对齐 */
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
               {packages.map((pkg, idx) => {
-                const isActive = pkg.enabled !== false && !pkg.retired
+                const isActive = pkg.enabled !== false
+                const isTraffic = pkg.type === 'traffic'
                 return (
                   <Card key={pkg.id} className="flex flex-col p-4">
                     <div className="flex items-start justify-between gap-2">
                       <h2 className="text-base font-semibold leading-snug">{pkg.name}</h2>
                       <div className="flex shrink-0 items-center gap-1">
-                        <Badge variant={pkg.is_traffic_pack ? 'info' : 'outline'}>
-                          {pkg.is_traffic_pack ? '流量包' : '订阅'}
+                        <Badge variant={isTraffic ? 'info' : 'outline'}>
+                          {isTraffic ? '流量包' : '订阅'}
                         </Badge>
                         <Badge variant={isActive ? 'ok' : 'default'}>
                           {isActive ? '在售' : '已下架'}
@@ -221,7 +225,7 @@ export function AdminPackages() {
                         <li className="flex items-center gap-1.5">
                           <Check className="h-3.5 w-3.5 text-[var(--status-ok)]" />
                           <span>
-                            额度：{pkg.traffic_limit ? formatBytes(pkg.traffic_limit) : '不限'}
+                            额度：{pkg.traffic_bytes ? formatBytes(pkg.traffic_bytes) : '不限'}
                           </span>
                         </li>
                         <li className="flex items-center gap-1.5">
@@ -234,7 +238,7 @@ export function AdminPackages() {
                     <div className="mt-4 rounded-md border border-border bg-muted/50 px-3 py-2">
                       <div className="text-[11px] text-muted-foreground">积分价格</div>
                       <div className="text-base font-semibold tabular-nums">
-                        {pkg.points ?? 0} 积分
+                        {pkg.price_points ?? 0} 积分
                       </div>
                     </div>
 

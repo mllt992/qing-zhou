@@ -39,34 +39,42 @@ interface ServerItem {
   id: number
   name: string
   host: string
-  ssh_port?: number
+  port?: number
+  domain?: string
   ssh_user?: string
+  location?: string
   region?: string
   enabled?: boolean
-  online?: boolean
-  tcp_ok?: boolean
+  status?: string
+  local?: boolean
   singbox_version?: string
-  probe_online?: boolean
+  probe_enabled?: boolean
   probe_version?: string
   public_visible?: boolean
-  cpu_pct?: number
-  mem_pct?: number
-  disk_pct?: number
-  load_avg?: string
-  uptime_sec?: number
-  traffic_used?: number
-  traffic_limit?: number
-  net_up_bps?: number
-  net_down_bps?: number
+  month_traffic?: number
+  traffic_limit_bytes?: number
+  metrics?: {
+    cpu_percent?: number
+    mem_used?: number
+    mem_total?: number
+    disk_used?: number
+    disk_total?: number
+    load1?: number
+    uptime?: number
+    net_tx?: number
+    net_rx?: number
+  } | null
 }
 
 interface AlertItem {
   id: number
   server_name?: string
+  type?: string
   message: string
-  level?: string
+  ts?: number
+  first_ts?: number
+  hits?: number
   read?: boolean
-  created_at: number
 }
 
 export function AdminServers() {
@@ -109,7 +117,7 @@ export function AdminServers() {
       const [sRes, mRes, aRes, hRes] = await Promise.allSettled([
         apiList<ServerItem>('/api/admin/servers'),
         apiList<ServerItem>('/api/admin/monitor/servers'),
-        apiList<AlertItem>('/api/admin/monitor/alerts'),
+        apiList<AlertItem>('/api/admin/monitor/alerts?unread=1'),
         apiGet<any>(`/api/admin/monitor/heatmap?range=${range}`),
       ])
       if (sRes.status === 'fulfilled') setServers(sRes.value)
@@ -145,10 +153,10 @@ export function AdminServers() {
     setEditing(s)
     setFormName(s.name)
     setFormHost(s.host)
-    setFormSshPort(String(s.ssh_port || 22))
+    setFormSshPort(String(s.port || 22))
     setFormSshUser(s.ssh_user || 'root')
     setFormSshPass('')
-    setFormRegion(s.region || '')
+    setFormRegion(s.location || s.region || '')
     setDrawerOpen(true)
   }
 
@@ -162,9 +170,9 @@ export function AdminServers() {
       const payload: Record<string, any> = {
         name: formName.trim(),
         host: formHost.trim(),
-        ssh_port: Number(formSshPort) || 22,
+        port: Number(formSshPort) || 22,
         ssh_user: formSshUser.trim() || 'root',
-        region: formRegion.trim(),
+        location: formRegion.trim(),
       }
       if (formSshPass) payload.ssh_password = formSshPass
       if (editing) {
@@ -312,19 +320,27 @@ export function AdminServers() {
                         <div className="flex items-center gap-2">
                           <Server className="h-4 w-4 text-muted-foreground" />
                           <h2 className="text-sm font-semibold">{s.name}</h2>
-                          {s.region && <Badge variant="outline">{s.region}</Badge>}
+                          {(s.location || s.region) && (
+                            <Badge variant="outline">{s.location || s.region}</Badge>
+                          )}
                         </div>
-                        <Badge variant={s.online ? 'ok' : 'warn'}>
-                          {s.online ? '在线' : '离线 / 未探测'}
+                        <Badge variant={s.enabled !== false ? 'ok' : 'default'}>
+                          {s.enabled !== false ? '已启用' : '已停用'}
                         </Badge>
                       </div>
                       <dl className="grid grid-cols-[64px_1fr] gap-y-1 text-xs">
                         <dt className="text-muted-foreground">主机地址</dt>
                         <dd className="font-mono break-all">
-                          {s.host}:{s.ssh_port || 22}
+                          {s.host}:{s.port || 22}
                         </dd>
                         <dt className="text-muted-foreground">SSH 账户</dt>
                         <dd className="font-mono">{s.ssh_user || 'root'}</dd>
+                        {s.domain && (
+                          <>
+                            <dt className="text-muted-foreground">域名</dt>
+                            <dd className="font-mono break-all">{s.domain}</dd>
+                          </>
+                        )}
                       </dl>
                     </div>
 
@@ -357,24 +373,24 @@ export function AdminServers() {
                     <div className="mb-2 font-semibold text-foreground">运行状态信号</div>
                     <dl className="divide-y divide-border">
                       <div className="grid grid-cols-[72px_1fr] items-center py-2">
-                        <dt className="text-muted-foreground">TCP 连通</dt>
+                        <dt className="text-muted-foreground">节点状态</dt>
                         <dd className="flex items-center gap-2">
-                          <Badge variant={s.tcp_ok || s.online ? 'ok' : 'default'}>
-                            {s.tcp_ok || s.online ? '正常' : '未探测'}
+                          <Badge variant={s.enabled !== false ? 'ok' : 'default'}>
+                            {s.enabled !== false ? '已启用' : '已停用'}
                           </Badge>
                         </dd>
                       </div>
                       <div className="grid grid-cols-[72px_1fr] items-center py-2">
                         <dt className="text-muted-foreground">sing-box</dt>
                         <dd className="font-mono">
-                          {s.singbox_version || '未安装 / 未回报'}
+                          {s.singbox_version || '可在左侧点击安装/重装'}
                         </dd>
                       </div>
                       <div className="grid grid-cols-[72px_1fr] items-center py-2">
                         <dt className="text-muted-foreground">监控探针</dt>
                         <dd className="flex items-center gap-2">
-                          <Badge variant={s.probe_online ? 'ok' : 'default'}>
-                            {s.probe_online ? `在线 (${s.probe_version || 'agent'})` : '未部署或中断'}
+                          <Badge variant={s.probe_enabled ? 'ok' : 'default'}>
+                            {s.probe_enabled ? `已启用${s.probe_version ? ` (${s.probe_version})` : ''}` : '未启用'}
                           </Badge>
                         </dd>
                       </div>
@@ -457,65 +473,77 @@ export function AdminServers() {
 
           {/* 2.2 机器可用性与资源卡 */}
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {cards.map((m) => (
-              <Card key={m.id} className="space-y-3 p-4 text-xs">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-sm font-semibold">{m.name}</div>
-                    <div className="text-muted-foreground">{m.region || m.host}</div>
-                  </div>
-                  <Badge variant={m.online || m.probe_online ? 'ok' : 'danger'}>
-                    {m.online || m.probe_online ? '正常' : '离线'}
-                  </Badge>
-                </div>
-
-                {m.online || m.probe_online ? (
-                  <div className="space-y-2">
-                    {[
-                      { label: 'CPU', val: m.cpu_pct ?? 0 },
-                      { label: '内存', val: m.mem_pct ?? 0 },
-                      { label: '磁盘', val: m.disk_pct ?? 0 },
-                    ].map((bar) => (
-                      <div key={bar.label} className="space-y-0.5">
-                        <div className="flex justify-between tabular-nums">
-                          <span className="text-muted-foreground">{bar.label}</span>
-                          <span>{Math.round(bar.val)}%</span>
-                        </div>
-                        <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                          <div
-                            className={`h-full rounded-full ${
-                              bar.val >= 85
-                                ? 'bg-[var(--status-danger)]'
-                                : bar.val >= 65
-                                  ? 'bg-[var(--status-warn)]'
-                                  : 'bg-[var(--status-ok)]'
-                            }`}
-                            style={{ width: `${Math.min(100, bar.val)}%` }}
-                          />
-                        </div>
-                      </div>
-                    ))}
-                    <div className="rounded bg-muted/60 px-2.5 py-1.5 tabular-nums text-muted-foreground">
-                      本周期流量：{formatBytes(m.traffic_used ?? 0)}
-                      {m.traffic_limit ? ` / ${formatBytes(m.traffic_limit)}` : ''}
+            {cards.map((m) => {
+              const isOnline = m.status === 'online'
+              const cpuPct = Math.round(m.metrics?.cpu_percent ?? 0)
+              const memPct =
+                m.metrics && m.metrics.mem_total
+                  ? Math.round(((m.metrics.mem_used || 0) / m.metrics.mem_total) * 100)
+                  : 0
+              const diskPct =
+                m.metrics && m.metrics.disk_total
+                  ? Math.round(((m.metrics.disk_used || 0) / m.metrics.disk_total) * 100)
+                  : 0
+              return (
+                <Card key={m.id} className="space-y-3 p-4 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-semibold">{m.name}</div>
+                      <div className="text-muted-foreground">{m.location || m.host || (m.local ? '面板本机' : '')}</div>
                     </div>
+                    <Badge variant={isOnline ? 'ok' : 'danger'}>
+                      {isOnline ? '在线' : '离线'}
+                    </Badge>
                   </div>
-                ) : (
-                  <p className="rounded bg-muted/60 px-2.5 py-2 text-muted-foreground">
-                    探针离线，不显示伪造实时数值
-                  </p>
-                )}
 
-                <div className="flex items-center justify-between border-t border-border pt-2.5">
-                  <span className="text-muted-foreground">首页公开可见</span>
-                  <Switch
-                    checked={Boolean(m.public_visible)}
-                    onCheckedChange={(v) => togglePublic(m, v)}
-                    aria-label={`${m.name} 首页公开可见`}
-                  />
-                </div>
-              </Card>
-            ))}
+                  {isOnline && m.metrics ? (
+                    <div className="space-y-2">
+                      {[
+                        { label: 'CPU', val: cpuPct },
+                        { label: '内存', val: memPct },
+                        { label: '磁盘', val: diskPct },
+                      ].map((bar) => (
+                        <div key={bar.label} className="space-y-0.5">
+                          <div className="flex justify-between tabular-nums">
+                            <span className="text-muted-foreground">{bar.label}</span>
+                            <span>{bar.val}%</span>
+                          </div>
+                          <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                            <div
+                              className={`h-full rounded-full ${
+                                bar.val >= 85
+                                  ? 'bg-[var(--status-danger)]'
+                                  : bar.val >= 65
+                                    ? 'bg-[var(--status-warn)]'
+                                    : 'bg-[var(--status-ok)]'
+                              }`}
+                              style={{ width: `${Math.min(100, bar.val)}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                      <div className="rounded bg-muted/60 px-2.5 py-1.5 tabular-nums text-muted-foreground">
+                        本周期流量：{formatBytes(m.month_traffic ?? 0)}
+                        {m.traffic_limit_bytes ? ` / ${formatBytes(m.traffic_limit_bytes)}` : ''}
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="rounded bg-muted/60 px-2.5 py-2 text-muted-foreground">
+                      探针离线，不显示伪造实时数值
+                    </p>
+                  )}
+
+                  <div className="flex items-center justify-between border-t border-border pt-2.5">
+                    <span className="text-muted-foreground">首页公开可见</span>
+                    <Switch
+                      checked={Boolean(m.public_visible)}
+                      onCheckedChange={(v) => togglePublic(m, v)}
+                      aria-label={`${m.name} 首页公开可见`}
+                    />
+                  </div>
+                </Card>
+              )
+            })}
           </div>
 
           {/* 2.3 未读告警 */}
@@ -545,7 +573,7 @@ export function AdminServers() {
                         {a.message}
                       </div>
                       <div className="text-muted-foreground tabular-nums">
-                        {formatDateTime(a.created_at)}
+                        {formatDateTime(a.ts || a.first_ts || 0)}
                       </div>
                     </div>
                     <Button variant="outline" size="sm" onClick={() => markAlertRead(a.id)}>

@@ -19,23 +19,21 @@ import {
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
 
 interface PriceTier {
-  months?: number
-  days?: number
+  duration_days?: number
   label?: string
-  points: number
+  price_points: number
 }
 
 interface ShopPackage {
   id: number
   name: string
+  type?: string
   description?: string
-  features?: string[]
-  traffic_limit?: number
-  is_traffic_pack?: boolean
+  highlights?: string[]
+  traffic_bytes?: number
   duration_days?: number
-  points?: number
-  prices?: PriceTier[]
-  tiers?: PriceTier[]
+  price_points?: number
+  options?: PriceTier[]
 }
 
 export function UserShop() {
@@ -67,15 +65,12 @@ export function UserShop() {
   }, [])
 
   const getTiers = (pkg: ShopPackage): PriceTier[] => {
-    const raw = pkg.prices || pkg.tiers
-    if (raw && raw.length > 0) return raw
+    if (pkg.options && pkg.options.length > 0) return pkg.options
     return [
       {
-        days: pkg.duration_days || 30,
-        label: pkg.is_traffic_pack
-          ? `${pkg.duration_days || 30} 天有效`
-          : `${pkg.duration_days || 30} 天`,
-        points: pkg.points ?? 0,
+        duration_days: pkg.duration_days || 30,
+        label: pkg.type === 'traffic' ? `${pkg.duration_days || 30} 天有效` : `${pkg.duration_days || 30} 天`,
+        price_points: pkg.price_points ?? 0,
       },
     ]
   }
@@ -86,8 +81,7 @@ export function UserShop() {
     try {
       await apiPost('/api/user/purchase', {
         package_id: selected.pkg.id,
-        months: selected.tier.months,
-        days: selected.tier.days,
+        duration_days: selected.tier.duration_days,
       })
       toast.success(`已成功开通「${selected.pkg.name}」`)
       setSelected(null)
@@ -135,28 +129,28 @@ export function UserShop() {
                 {/* 1. 名称 */}
                 <div className="flex items-start justify-between gap-2">
                   <h2 className="text-base font-semibold leading-snug">{pkg.name}</h2>
-                  <Badge variant={pkg.is_traffic_pack ? 'info' : 'default'}>
-                    {pkg.is_traffic_pack ? '流量包' : '订阅套餐'}
+                  <Badge variant={pkg.type === 'traffic' ? 'info' : 'default'}>
+                    {pkg.type === 'traffic' ? '流量包' : '订阅套餐'}
                   </Badge>
                 </div>
 
-                {/* 2. 描述和特点（吸收高度差，保证下方价格与操作基线齐平） */}
+                {/* 2. 描述和特点 */}
                 <div className="mt-2.5 flex-1 space-y-2 text-xs text-muted-foreground">
                   {pkg.description && <p className="leading-relaxed">{pkg.description}</p>}
                   <ul className="space-y-1 text-foreground/90">
-                    {pkg.traffic_limit ? (
+                    {pkg.traffic_bytes ? (
                       <li className="flex items-center gap-1.5">
                         <Check className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" />
-                        <span>流量额度：{formatBytes(pkg.traffic_limit)}</span>
+                        <span>流量额度：{formatBytes(pkg.traffic_bytes)}</span>
                       </li>
                     ) : null}
-                    {pkg.is_traffic_pack && pkg.duration_days ? (
+                    {pkg.type === 'traffic' && pkg.duration_days ? (
                       <li className="flex items-center gap-1.5">
                         <Check className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" />
                         <span>有效期：{pkg.duration_days} 天</span>
                       </li>
                     ) : null}
-                    {(pkg.features || []).map((f, i) => (
+                    {(pkg.highlights || []).map((f, i) => (
                       <li key={i} className="flex items-center gap-1.5">
                         <Check className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" />
                         <span>{f}</span>
@@ -175,10 +169,10 @@ export function UserShop() {
                       className="rounded-md border border-border bg-muted/50 px-2.5 py-2 text-left transition-colors hover:border-primary hover:bg-accent/60"
                     >
                       <div className="text-[11px] text-muted-foreground">
-                        {tier.label || (tier.months ? `${tier.months} 个月` : `${tier.days || 30} 天`)}
+                        {tier.label || `${tier.duration_days || 30} 天`}
                       </div>
                       <div className="mt-0.5 text-sm font-semibold text-foreground tabular-nums">
-                        {tier.points} 积分
+                        {tier.price_points} 积分
                       </div>
                     </button>
                   ))}
@@ -211,15 +205,12 @@ export function UserShop() {
               <div className="flex justify-between">
                 <dt className="text-muted-foreground">规格</dt>
                 <dd className="font-medium">
-                  {selected.tier.label ||
-                    (selected.tier.months
-                      ? `${selected.tier.months} 个月`
-                      : `${selected.tier.days || 30} 天`)}
+                  {selected.tier.label || `${selected.tier.duration_days || 30} 天`}
                 </dd>
               </div>
               <div className="flex justify-between">
                 <dt className="text-muted-foreground">需支付积分</dt>
-                <dd className="font-semibold tabular-nums">{selected.tier.points} 积分</dd>
+                <dd className="font-semibold tabular-nums">{selected.tier.price_points} 积分</dd>
               </div>
               <div className="flex justify-between">
                 <dt className="text-muted-foreground">当前可用积分</dt>

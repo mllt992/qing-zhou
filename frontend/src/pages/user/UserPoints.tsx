@@ -13,8 +13,10 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyS
 
 interface PointLog {
   id: number
-  delta: number
+  amount?: number
+  delta?: number
   balance?: number
+  balance_after?: number
   reason?: string
   note?: string
   created_at: number
@@ -36,10 +38,12 @@ export function UserPoints() {
     setLoading(true)
     setError('')
     try {
-      const res = await apiGet<PointLog[] | { logs?: PointLog[]; records?: PointLog[] }>(
-        '/api/user/points',
+      const res = await apiGet<
+        PointLog[] | { transactions?: PointLog[]; logs?: PointLog[]; records?: PointLog[] }
+      >('/api/user/points')
+      setLogs(
+        Array.isArray(res) ? res : res?.transactions || res?.logs || res?.records || [],
       )
-      setLogs(Array.isArray(res) ? res : res?.logs || res?.records || [])
     } catch (e: any) {
       setError(e?.message || '加载积分记录失败')
     } finally {
@@ -128,22 +132,27 @@ export function UserPoints() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {paged.map((row) => (
-                  <tr key={row.id} className="hover:bg-muted/30">
-                    <td className="px-4 py-3 font-medium">{row.reason || row.note || '积分变动'}</td>
-                    <td
-                      className={`px-4 py-3 text-right font-semibold tabular-nums ${
-                        row.delta >= 0 ? 'text-[var(--status-ok)]' : 'text-[var(--status-danger)]'
-                      }`}
-                    >
-                      {row.delta >= 0 ? `+${row.delta}` : row.delta}
-                    </td>
-                    <td className="px-4 py-3 text-right tabular-nums">{row.balance ?? '—'}</td>
-                    <td className="px-4 py-3 text-right text-muted-foreground tabular-nums">
-                      {formatDateTime(row.created_at)}
-                    </td>
-                  </tr>
-                ))}
+                {paged.map((row) => {
+                  const val = row.amount ?? row.delta ?? 0
+                  return (
+                    <tr key={row.id} className="hover:bg-muted/30">
+                      <td className="px-4 py-3 font-medium">{row.note || row.reason || '积分变动'}</td>
+                      <td
+                        className={`px-4 py-3 text-right font-semibold tabular-nums ${
+                          val >= 0 ? 'text-[var(--status-ok)]' : 'text-[var(--status-danger)]'
+                        }`}
+                      >
+                        {val >= 0 ? `+${val}` : val}
+                      </td>
+                      <td className="px-4 py-3 text-right tabular-nums">
+                        {row.balance_after ?? row.balance ?? '—'}
+                      </td>
+                      <td className="px-4 py-3 text-right text-muted-foreground tabular-nums">
+                        {formatDateTime(row.created_at)}
+                      </td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </Card>
