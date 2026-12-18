@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 
 const page = await readFile(new URL('../src/views/UserRouting.vue', import.meta.url), 'utf8')
+const match = await readFile(new URL('../src/components/RoutingMatchField.vue', import.meta.url), 'utf8')
 const sub = await readFile(new URL('../src/views/UserSub.vue', import.meta.url), 'utf8')
 const layout = await readFile(new URL('../src/components/DashboardLayout.vue', import.meta.url), 'utf8')
 const router = await readFile(new URL('../src/router/index.ts', import.meta.url), 'utf8')
@@ -17,6 +18,13 @@ test('user routing page uses tokens and no color literals', () => {
   assert.match(page, /max-width:\s*768px/)
   assert.match(page, /管理员已关闭自建规则/)
   assert.match(page, /aria-label/)
+})
+
+test('user rule editor uses the same match-type field', () => {
+  assert.match(page, /RoutingMatchField/)
+  assert.match(page, /appearance="plain"/)
+  assert.match(match, /匹配类型/)
+  assert.match(match, /匹配内容/)
 })
 
 test('subscription page explains proxy-all and links to routing when capable', () => {

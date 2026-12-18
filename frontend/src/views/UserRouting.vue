@@ -168,23 +168,18 @@
         <n-alert v-if="form.action === 'ai' && view && !view.has_ai_nodes" type="warning" class="block">
           你目前没有 AI 节点，该规则暂不生效。
         </n-alert>
-        <div class="field">
-          <label for="rule-text">内容</label>
-          <n-input
-            id="rule-text"
-            v-model:value="form.text"
-            type="textarea"
-            :autosize="{ minRows: 8, maxRows: 16 }"
-            placeholder="每行一条，例如：openai.com 或 DOMAIN-SUFFIX,openai.com"
-            @update:value="scheduleParse"
-          />
-          <p class="parse-line" aria-live="polite">{{ parseSummary }}</p>
-          <ul v-if="parseIssues.length" class="issues">
-            <li v-for="issue in parseIssues.slice(0, 8)" :key="`${issue.line}-${issue.message}`">
-              {{ issue.line ? `第 ${issue.line} 行：` : '' }}{{ issue.message }}
-            </li>
-          </ul>
-        </div>
+        <RoutingMatchField
+          v-model="form.text"
+          appearance="plain"
+          :autosize="{ minRows: 8, maxRows: 16 }"
+          @update:model-value="scheduleParse"
+        />
+        <p class="parse-line" aria-live="polite">{{ parseSummary }}</p>
+        <ul v-if="parseIssues.length" class="issues">
+          <li v-for="issue in parseIssues.slice(0, 8)" :key="`${issue.line}-${issue.message}`">
+            {{ issue.line ? `第 ${issue.line} 行：` : '' }}{{ issue.message }}
+          </li>
+        </ul>
         <div class="drawer-actions">
           <span v-if="dirtyForm" class="save-state">有未保存的修改</span>
           <n-button @click="drawer = false">取消</n-button>
@@ -204,6 +199,7 @@ import {
 } from 'naive-ui'
 import { apiDelete, apiGet, apiPost, apiPut } from '@/api'
 import RoutingImport from '@/components/RoutingImport.vue'
+import RoutingMatchField from '@/components/RoutingMatchField.vue'
 import { copyText } from '@/utils/clipboard'
 
 interface AdminRule {
