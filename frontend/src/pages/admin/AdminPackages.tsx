@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Edit3, Plus, Power, Trash2 } from 'lucide-react'
 import { apiDelete, apiList, apiPost, apiPut } from '@/api'
 import { formatBytes } from '@/utils/format'
@@ -21,6 +21,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { ProductHighlightsEditor, type HighlightRow } from './ProductHighlightsEditor'
 import { AdminPackageEntitlements } from './AdminPackageEntitlements'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
@@ -73,7 +74,9 @@ export function AdminPackages() {
   const [durationDays, setDurationDays] = useState('30')
   const [points, setPoints] = useState('100')
   const [isTrafficPack, setIsTrafficPack] = useState(false)
-  const [highlights, setHighlights] = useState('')
+  const [highlights, setHighlights] = useState<HighlightRow[]>([])
+  const nextHighlightID = useRef(0)
+  const createHighlight = (text = '') => ({ id: ++nextHighlightID.current, text })
   const [options, setOptions] = useState<PlanOption[]>([])
   const [saving, setSaving] = useState(false)
 
@@ -111,7 +114,7 @@ export function AdminPackages() {
 
   const openCreate = () => {
     setEditing(null)
-    setHighlights('')
+    setHighlights([])
     setOptions([])
     setStock('-1'); setMonthly(true); setMonthlyGb('0'); setAdvance(false); setQueue('')
     setBuyerIds([]); setNodeIds([]); setGroupsTouched({ buyers: false, nodes: false })
@@ -126,7 +129,7 @@ export function AdminPackages() {
 
   const openEdit = (p: AdminPackage) => {
     setEditing(p)
-    setHighlights((p.highlights ?? []).join('\n'))
+    setHighlights((p.highlights ?? []).map(text => createHighlight(text)))
     setOptions(p.options ?? [])
     setStock(String(p.stock ?? -1)); setMonthly(p.monthly_reset ?? false); setMonthlyGb(String((p.monthly_bytes || 0) / GiB)); setAdvance(p.allow_advance ?? false); setQueue(p.queue_key || '')
     setBuyerIds(p.user_group_ids ?? []); setNodeIds(p.group_ids ?? []); setGroupsTouched({ buyers: false, nodes: false })
@@ -171,7 +174,7 @@ export function AdminPackages() {
         queue_key: isTrafficPack ? '' : queue.trim(),
         ...(groupsTouched.buyers ? { user_group_ids: buyerIds } : {}),
         ...(!isTrafficPack && groupsTouched.nodes ? { group_ids: nodeIds } : {}),
-        highlights: highlights.split('\n').map(line => line.trim()).filter(Boolean),
+        highlights: highlights.map(row => row.text.trim()).filter(Boolean),
         options: isTrafficPack ? [] : options,
         duration_days: duration,
         price_points: unitPoints,
@@ -364,10 +367,7 @@ export function AdminPackages() {
                 onChange={(e) => setDescription(e.target.value)}
               />
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="pkg-highlights">商品特点（每行一项）</Label>
-              <Textarea id="pkg-highlights" rows={3} value={highlights} onChange={e => setHighlights(e.target.value)} />
-            </div>
+            <ProductHighlightsEditor rows={highlights} onChange={setHighlights} createRow={createHighlight} disabled={saving} />
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="space-y-1.5">
                 <Label htmlFor="pkg-gb">流量额度 (GB)</Label>
