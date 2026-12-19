@@ -12,13 +12,13 @@ export type PaletteId =
   | 'github'
   | 'apple'
 
-export type SiteThemeBase = 'neutral' | 'mint' | 'ink' | 'sand'
+export type SiteThemeBase = Exclude<PaletteId, 'follow'> | 'mint' | 'ink' | 'sand'
 
 export interface SiteThemeLayout {
   nav: 'left' | 'top'
   density: 'compact' | 'comfortable' | 'spacious'
   width: 'narrow' | 'standard' | 'wide'
-  cards: 'auto' | '2' | '3'
+  cards: 'auto' | '1' | '2' | '3'
 }
 
 export interface SiteThemeConfig {
@@ -96,7 +96,7 @@ export function validateSiteTheme(raw: any): SiteThemeConfig {
   if (!raw || typeof raw !== 'object' || raw.version !== 1) {
     throw new Error('主题配置必须包含 version: 1')
   }
-  const bases: SiteThemeBase[] = ['neutral', 'mint', 'ink', 'sand']
+  const bases: SiteThemeBase[] = ['neutral', 'mint', 'ink', 'sand', 'modern', 'clear-light', 'cyber', 'orient', 'paper', 'enterprise', 'github', 'apple']
   const base: SiteThemeBase = bases.includes(raw.base) ? raw.base : 'neutral'
   const nav = raw.layout?.nav === 'top' ? 'top' : 'left'
   const density = ['compact', 'comfortable', 'spacious'].includes(raw.layout?.density)
@@ -105,7 +105,7 @@ export function validateSiteTheme(raw: any): SiteThemeConfig {
   const width = ['narrow', 'standard', 'wide'].includes(raw.layout?.width)
     ? raw.layout.width
     : 'standard'
-  const cards = ['auto', '2', '3'].includes(raw.layout?.cards) ? raw.layout.cards : 'auto'
+  const cards = ['auto', '1', '2', '3'].includes(raw.layout?.cards) ? raw.layout.cards : 'auto'
   const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 64) : '自定义站点主题'
   return { version: 1, name, base, layout: { nav, density, width, cards } }
 }
@@ -119,6 +119,7 @@ interface ThemeContextValue {
   stopTrialPalette: () => void
 
   siteTheme: SiteThemeConfig
+  syncSiteTheme: (config: SiteThemeConfig | null) => void
   trialSiteTheme: SiteThemeConfig | null
   effectiveSiteTheme: SiteThemeConfig
   hasSiteRollback: boolean
@@ -202,6 +203,10 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     [siteTheme],
   )
 
+  const syncSiteTheme = useCallback((next: SiteThemeConfig | null) => {
+    setSiteTheme(next ? validateSiteTheme(next) : DEFAULT_SITE_THEME)
+  }, [])
+
   const startTrialSiteTheme = useCallback((cfg: SiteThemeConfig) => {
     setTrialSiteTheme(validateSiteTheme(cfg))
   }, [])
@@ -236,6 +241,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       startTrialPalette,
       stopTrialPalette,
       siteTheme,
+      syncSiteTheme,
       trialSiteTheme,
       effectiveSiteTheme,
       hasSiteRollback,
@@ -253,6 +259,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       startTrialPalette,
       stopTrialPalette,
       siteTheme,
+      syncSiteTheme,
       trialSiteTheme,
       effectiveSiteTheme,
       hasSiteRollback,

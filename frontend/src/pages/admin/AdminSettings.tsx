@@ -1,12 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { useLocation } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import {
   Copy,
   Download,
   KeyRound,
   Plus,
   RefreshCw,
-  RotateCcw,
   Save,
   Search,
   Trash2,
@@ -16,13 +15,6 @@ import { apiDelete, apiDownload, apiGet, apiList, apiPost, apiPut } from '@/api'
 import { copyText } from '@/utils/clipboard'
 import { fmtBytes, fmtDateTime } from '@/utils/format'
 import { useConfig } from '@/contexts/ConfigContext'
-import {
-  DEFAULT_SITE_THEME,
-  SITE_BASES,
-  useTheme,
-  validateSiteTheme,
-  type SiteThemeBase,
-} from '@/contexts/ThemeContext'
 import { useToast } from '@/contexts/ToastContext'
 import { BrandMark } from '@/components/shared/BrandMark'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
@@ -33,10 +25,16 @@ import { Select } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { EmptyState, LoadingState } from '@/components/shared/EmptyState'
+import { AdminSiteLayout055 } from './AdminSiteLayout055'
+import { AdminThemePackages055 } from './AdminThemePackages055'
 import { cn } from '@/lib/utils'
 
 type SectionKey =
   | 'site'
+  | 'access'
+  | 'help'
+  | 'refund'
+  | 'alerts'
   | 'homepage'
   | 'appearance'
   | 'subscription'
@@ -53,11 +51,14 @@ const SETTING_GROUPS: { title: string; items: { key: SectionKey; label: string }
     title: '通用设置',
     items: [
       { key: 'site', label: '站点与注册' },
+      { key: 'access', label: '访问地址' },
       { key: 'homepage', label: '首页设置' },
+      { key: 'help', label: '帮助中心' },
       { key: 'appearance', label: '外观主题' },
       { key: 'subscription', label: '订阅模板' },
     ],
   },
+  { title: '用户与计费', items: [{ key: 'refund', label: '退款策略' }] },
   {
     title: '认证与通知',
     items: [
@@ -69,7 +70,8 @@ const SETTING_GROUPS: { title: string; items: { key: SectionKey; label: string }
   {
     title: '运维与安全',
     items: [
-      { key: 'intervals', label: '采集与运维告警' },
+      { key: 'intervals', label: '采集与同步' },
+      { key: 'alerts', label: '监控告警' },
       { key: 'acme', label: 'ACME 与 DNS' },
       { key: 'backup', label: '备份与恢复' },
       { key: 'tokens', label: 'API / MCP Token' },
@@ -85,22 +87,14 @@ export function AdminSettings() {
   const location = useLocation()
   const toast = useToast()
   const { fetchConfig } = useConfig()
-  const {
-    siteTheme,
-    trialSiteTheme,
-    hasSiteRollback,
-    applySiteTheme,
-    startTrialSiteTheme,
-    stopTrialSiteTheme,
-    rollbackSiteTheme,
-    resetSiteTheme,
-  } = useTheme()
-
   const [section, setSection] = useState<SectionKey>(
     location.pathname.includes('api-tokens') ? 'tokens' : 'site',
   )
   const [search, setSearch] = useState('')
   const [settings, setSettings] = useState<Record<string, any>>({})
+  const [original, setOriginal] = useState<Record<string, any>>({})
+  const [settingsLoadError, setSettingsLoadError] = useState(false)
+  const [accessFailures, setAccessFailures] = useState<string[]>([])
   const [oauth, setOauth] = useState<Record<string, any>>({})
   const [defaultTpls, setDefaultTpls] = useState<{ clash?: string; singbox?: string }>({})
   const [backupCfg, setBackupCfg] = useState<Record<string, any>>({})
@@ -112,8 +106,6 @@ export function AdminSettings() {
   const [createdToken, setCreatedToken] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [themeJsonText, setThemeJsonText] = useState('')
-  const [confirmThemeApply, setConfirmThemeApply] = useState<any>(null)
   const iconFileRef = useRef<HTMLInputElement>(null)
 
   const load = async () => {
@@ -128,7 +120,12 @@ export function AdminSettings() {
       apiList<any>('/api/admin/backups'),
       apiList<any>('/api/admin/ops-recipients'),
     ])
-    if (sRes.status === 'fulfilled' && sRes.value) setSettings(sRes.value)
+    if (sRes.status === 'fulfilled' && sRes.value) { setSettings(sRes.value); setOriginal(sRes.value); setSettingsLoadError(false) }
+    else setSettingsLoadError(true)
+    setAccessFailures([
+      ...(oRes.status === 'rejected' ? ['oauth'] : []),
+      ...(bcRes.status === 'rejected' || bsRes.status === 'rejected' ? ['backup'] : []),
+    ])
     if (tRes.status === 'fulfilled') setTokens(tRes.value)
     if (oRes.status === 'fulfilled' && oRes.value) setOauth(oRes.value)
     if (dRes.status === 'fulfilled' && dRes.value) setDefaultTpls(dRes.value)
@@ -143,17 +140,48 @@ export function AdminSettings() {
     load()
   }, [])
 
-  const setField = (key: string, val: any) => setSettings((prev) => ({ ...prev, [key]: val }))
+  const lockedKeys = new Set(String(original._env_keys || '').split(',').filter(Boolean))
+  const changed = Object.entries(settings).filter(([key, value]) => !key.startsWith('_') && !lockedKeys.has(key) && value !== original[key] && value != null)
+  const setField = (key: string, val: any) => {
+    if (!lockedKeys.has(key)) setSettings((prev) => ({ ...prev, [key]: val }))
+  }
+  const numberField = (key: string, label: string, fallback: string, min: number, max?: number, step = 1) => <div className="sys87-field" key={key}>
+    <Label htmlFor={'st-' + key}>{label}</Label>
+    <Input id={'st-' + key} type="number" min={min} max={max} step={step} value={settings[key] ?? fallback} disabled={lockedKeys.has(key)} onChange={(e) => setField(key, e.target.value)} />
+  </div>
+  const invalidField = (key: string, min: number, max?: number, whole = true) => {
+    if (!changed.some(([k]) => k === key)) return false
+    const raw = String(settings[key]).trim(), n = Number(raw)
+    return !raw || !Number.isFinite(n) || n < min || (max != null && n > max) || (whole && !Number.isInteger(n))
+  }
 
   const saveSettings = async () => {
+    if (settingsLoadError || !changed.length) return
+    for (const [key, label, min, max, whole] of [
+      ['refund_fee_percent', '退款手续费', 0, 100, false],
+      ['alert_cpu_threshold', 'CPU 告警', 1, 100, true],
+      ['alert_mem_threshold', '内存告警', 1, 100, true],
+      ['alert_disk_threshold', '磁盘告警', 1, 100, true],
+      ['notify_expiry_days', '到期提前提醒', 1, 30, true],
+      ['notify_traffic_percent', '流量不足阈值', 1, 50, true],
+      ['alert_restart_window_min', '重启统计窗口', 5, 360, true],
+      ['alert_restart_count', '重启告警次数', 2, 50, true],
+      ['points_per_cny', '积分汇率', 1, undefined, true],
+      ['signup_bonus_points', '注册赠送积分', 0, undefined, true],
+      ['default_expiry_days', '新用户默认天数', 0, undefined, true],
+    ] as const) {
+      if (invalidField(key, min, max, whole)) { toast.error(label + '超出允许范围'); return }
+    }
     setSaving(true)
     try {
       const payload: Record<string, string> = {}
-      for (const [k, v] of Object.entries(settings)) {
+      for (const [k, v] of changed) {
         if (k.startsWith('_') || v === undefined || v === null) continue
         payload[k] = typeof v === 'boolean' ? (v ? 'true' : 'false') : String(v)
       }
-      await apiPut('/api/admin/settings', payload)
+      const result = await apiPut<Record<string, any>>('/api/admin/settings', payload)
+      if (result && typeof result === 'object' && !Array.isArray(result)) { setSettings(result); setOriginal(result) }
+      else { setOriginal(settings) }
       await fetchConfig()
       toast.success('系统设置已保存')
     } catch (e: any) {
@@ -192,6 +220,10 @@ export function AdminSettings() {
   const handleIconUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      toast.error('请选择 PNG、JPEG 或 WebP 图片')
+      return
+    }
     if (file.size > 256 * 1024) {
       toast.error('图标文件不能超过 256 KB')
       return
@@ -213,7 +245,7 @@ export function AdminSettings() {
           <h1>系统管理</h1>
           <p>管理站点资料、首页开关、外观主题、订阅模板、外部集成、备份与 API / MCP 凭据</p>
         </div>
-        <Button variant="outline" size="sm" onClick={load}>
+        <Button variant="outline" size="sm" disabled={loading || saving || changed.length > 0} title={changed.length ? '请先保存或放弃改动' : undefined} onClick={load}>
           <RefreshCw className="h-3.5 w-3.5" /> 刷新
         </Button>
       </div>
@@ -261,12 +293,19 @@ export function AdminSettings() {
                   </div>
                 )
               })}
+              <div className="sys88-category"><h3 className="sys88-group-title">部署与版本</h3><div className="sys88-group-items">
+                <Link className="px-2.5 py-1.5 text-xs" to="/admin/setup">部署检查与向导 ↗</Link>
+                <Link className="px-2.5 py-1.5 text-xs" to="/admin/update">版本更新与回滚 ↗</Link>
+              </div></div>
             </div>
           </nav>
         </div>
 
         <div className="sys87-body">
           <div className="sys87-stack">
+            {settingsLoadError && <p role="alert">读取系统设置失败。请重试；当前禁止保存站点设置。</p>}
+            {lockedKeys.size > 0 && <p className="text-xs text-muted-foreground">由运行环境控制的配置为只读：{[...lockedKeys].join('、')}</p>}
+            {accessFailures.includes(section) && <p role="alert">无法读取此分类的当前配置。请刷新后再保存。</p>}
             {section === 'site' && (
               <section className="sys87-panel">
                 <div className="sys87-head">
@@ -306,10 +345,6 @@ export function AdminSettings() {
                     <Label htmlFor="st-name">站点名称</Label>
                     <Input id="st-name" value={settings.site_name || ''} onChange={(e) => setField('site_name', e.target.value)} />
                   </div>
-                  <div className="sys87-field">
-                    <Label htmlFor="st-url">外部访问地址 (public_base)</Label>
-                    <Input id="st-url" value={settings.public_base || ''} onChange={(e) => setField('public_base', e.target.value)} placeholder="https://example.com" />
-                  </div>
                   <div className="sys87-field sys87-full">
                     <Label htmlFor="st-desc">站点描述</Label>
                     <Textarea id="st-desc" rows={2} value={settings.site_description || ''} onChange={(e) => setField('site_description', e.target.value)} />
@@ -334,6 +369,22 @@ export function AdminSettings() {
                     <span>允许用户重置节点凭据</span>
                     <Switch checked={isOn(settings.allow_user_reset_node_creds)} onCheckedChange={(v) => setField('allow_user_reset_node_creds', v ? 'true' : 'false')} />
                   </div>
+                  {numberField('points_per_cny', '积分汇率（积分 / 元）', '10', 1)}
+                  {numberField('default_expiry_days', '新用户默认天数', '30', 0)}
+                </div>
+              </section>
+            )}
+
+            {section === 'access' && <section className="sys87-panel">
+              <div className="sys87-head"><h2>访问地址</h2></div>
+              <div className="sys87-fields">
+                <div className="sys87-field"><Label htmlFor="st-url">面板外部访问地址</Label><Input id="st-url" type="url" value={settings.public_base || ''} disabled={lockedKeys.has('public_base')} onChange={(e) => setField('public_base', e.target.value)} placeholder="https://example.com" /></div>
+                <div className="sys87-field"><Label htmlFor="st-node-host">节点对外地址</Label><Input id="st-node-host" value={settings.node_host_override || ''} onChange={(e) => setField('node_host_override', e.target.value)} /><small>只填写域名或 IP，不填写协议与端口。</small></div>
+              </div>
+            </section>}
+            {section === 'help' && <section className="sys87-panel">
+              <div className="sys87-head"><h2>帮助中心</h2></div>
+              <div className="sys87-fields">
                   <div className="sys87-field">
                     <Label htmlFor="st-help-mode">帮助文档模式</Label>
                     <Select id="st-help-mode" value={settings.help_docs_mode || 'builtin'} onChange={(e) => setField('help_docs_mode', e.target.value)}>
@@ -347,10 +398,18 @@ export function AdminSettings() {
                       <Input id="st-help-url" value={settings.help_docs_url || ''} onChange={(e) => setField('help_docs_url', e.target.value)} />
                     </div>
                   )}
-                </div>
-              </section>
-            )}
-
+              </div>
+            </section>}
+            {section === 'refund' && <section className="sys87-panel">
+              <div className="sys87-head"><h2>退款策略</h2><p>影响之后提交的退款预览；历史退款记录不会重算。</p></div>
+              <div className="sys87-fields">
+                <div className="sys87-field"><Label htmlFor="st-refund-mode">退款方式</Label><Select id="st-refund-mode" value={settings.refund_mode || 'prorated'} onChange={(e) => setField('refund_mode', e.target.value)}><option value="prorated">按剩余比例退款</option><option value="full">全额退款</option></Select></div>
+                {settings.refund_mode !== 'full' && <>
+                  <div className="sys87-field"><Label htmlFor="st-refund-basis">套餐计算基准</Label><Select id="st-refund-basis" value={settings.refund_basis || 'min'} onChange={(e) => setField('refund_basis', e.target.value)}><option value="min">剩余流量与时间取较小值</option><option value="traffic">仅按剩余流量</option><option value="time">仅按剩余时间</option></Select><small>流量包始终按剩余流量计算。</small></div>
+                  {numberField('refund_fee_percent', '手续费 (%)', '0', 0, 100, 0.01)}
+                </>}
+              </div>
+            </section>}
             {section === 'homepage' && (
               <section className="sys87-panel">
                 <div className="sys87-head">
@@ -478,84 +537,7 @@ export function AdminSettings() {
               </section>
             )}
 
-            {section === 'appearance' && (
-              <section className="sys87-panel">
-                <div className="sys87-head">
-                  <div>
-                    <h2>外观主题与站点主题包</h2>
-                    <p>管理员站点主题控制结构与默认底色；个人配色仅覆盖颜色</p>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                  {SITE_BASES.map((b) => (
-                    <button
-                      key={b.id}
-                      type="button"
-                      onClick={() => setConfirmThemeApply({ ...siteTheme, base: b.id as SiteThemeBase })}
-                      className={cn(
-                        'flex items-center gap-2 rounded-md border p-2.5 text-left text-xs',
-                        siteTheme.base === b.id ? 'border-primary bg-accent font-semibold' : 'border-border bg-card',
-                      )}
-                    >
-                      <span className="h-5 w-5 shrink-0 rounded border border-border" style={{ backgroundColor: b.bg }} />
-                      <span className="truncate">{b.name}</span>
-                    </button>
-                  ))}
-                </div>
-                <div className="sys87-field sys87-full pt-2">
-                  <Label>站点主题包 (v1 JSON)</Label>
-                  <Textarea
-                    rows={5}
-                    className="font-mono text-xs"
-                    value={themeJsonText}
-                    onChange={(e) => setThemeJsonText(e.target.value)}
-                    placeholder={JSON.stringify(DEFAULT_SITE_THEME, null, 2)}
-                  />
-                </div>
-                <div className="sys87-actions">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      try {
-                        const cfg = validateSiteTheme(JSON.parse(themeJsonText))
-                        startTrialSiteTheme(cfg)
-                        toast.info(`正在试用「${cfg.name}」`)
-                      } catch (e: any) {
-                        toast.error(e?.message || '主题 JSON 格式错误')
-                      }
-                    }}
-                  >
-                    试用主题包
-                  </Button>
-                  {trialSiteTheme && (
-                    <Button variant="ghost" size="sm" onClick={stopTrialSiteTheme}>
-                      结束试用
-                    </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      try {
-                        setConfirmThemeApply(validateSiteTheme(JSON.parse(themeJsonText)))
-                      } catch (e: any) {
-                        toast.error(e?.message || '主题 JSON 格式错误')
-                      }
-                    }}
-                  >
-                    启用站点主题
-                  </Button>
-                  {hasSiteRollback && (
-                    <Button variant="outline" size="sm" onClick={rollbackSiteTheme}>
-                      <RotateCcw className="h-3.5 w-3.5" /> 回滚
-                    </Button>
-                  )}
-                  <Button variant="ghost" size="sm" onClick={resetSiteTheme}>
-                    恢复内置
-                  </Button>
-                </div>
-              </section>
-            )}
+            {section === 'appearance' && <div className="sys87-stack"><AdminSiteLayout055 /><AdminThemePackages055 /></div>}
 
             {section === 'oauth' && (
               <section className="sys87-panel">
@@ -573,7 +555,7 @@ export function AdminSettings() {
                     >
                       测试连通
                     </Button>
-                    <Button size="sm" disabled={saving} onClick={saveOAuth}>
+                    <Button size="sm" disabled={saving || accessFailures.includes('oauth')} onClick={saveOAuth}>
                       <Save className="h-3.5 w-3.5" /> 保存 OAuth2
                     </Button>
                   </div>
@@ -622,27 +604,28 @@ export function AdminSettings() {
                 <div className="sys87-fields">
                   <div className="sys87-field">
                     <Label>服务器</Label>
-                    <Input value={settings.smtp_host || ''} onChange={(e) => setField('smtp_host', e.target.value)} />
+                    <Input value={settings.smtp_host || ''} disabled={lockedKeys.has('smtp_host')} onChange={(e) => setField('smtp_host', e.target.value)} />
                   </div>
                   <div className="sys87-field">
                     <Label>端口</Label>
-                    <Input value={settings.smtp_port || ''} onChange={(e) => setField('smtp_port', e.target.value)} />
+                    <Input value={settings.smtp_port || ''} disabled={lockedKeys.has('smtp_port')} onChange={(e) => setField('smtp_port', e.target.value)} />
                   </div>
                   <div className="sys87-field">
                     <Label>发信账号</Label>
-                    <Input value={settings.smtp_user || ''} onChange={(e) => setField('smtp_user', e.target.value)} />
+                    <Input value={settings.smtp_user || ''} disabled={lockedKeys.has('smtp_user')} onChange={(e) => setField('smtp_user', e.target.value)} />
                   </div>
                   <div className="sys87-field">
                     <Label>密码 / 授权码</Label>
-                    <SecretInput value={settings.smtp_pass || ''} onChange={(e) => setField('smtp_pass', e.target.value)} />
+                    <SecretInput value={settings.smtp_pass || ''} disabled={lockedKeys.has('smtp_pass')} onChange={(e) => setField('smtp_pass', e.target.value)} />
                   </div>
                   <div className="sys87-field">
                     <Label>发件人地址</Label>
-                    <Input value={settings.smtp_from || ''} onChange={(e) => setField('smtp_from', e.target.value)} />
+                    <Input value={settings.smtp_from || ''} disabled={lockedKeys.has('smtp_from')} onChange={(e) => setField('smtp_from', e.target.value)} />
                   </div>
+                  <div className="sys87-field"><Label htmlFor="st-smtp-from-name">发件人名称</Label><Input id="st-smtp-from-name" value={settings.smtp_from_name || ''} disabled={lockedKeys.has('smtp_from_name')} onChange={(e) => setField('smtp_from_name', e.target.value)} /></div>
                   <div className="sys87-field">
                     <Label>加密方式</Label>
-                    <Select value={settings.smtp_security || 'starttls'} onChange={(e) => setField('smtp_security', e.target.value)}>
+                    <Select value={settings.smtp_security || 'starttls'} disabled={lockedKeys.has('smtp_security')} onChange={(e) => setField('smtp_security', e.target.value)}>
                       <option value="starttls">STARTTLS</option>
                       <option value="tls">SSL / TLS</option>
                       <option value="none">无加密</option>
@@ -675,12 +658,14 @@ export function AdminSettings() {
                 <div className="sys87-fields">
                   <div className="sys87-field sys87-full">
                     <Label>Bot Token</Label>
-                    <SecretInput value={settings.telegram_bot_token || ''} onChange={(e) => setField('telegram_bot_token', e.target.value)} />
+                    <SecretInput value={settings.telegram_bot_token || ''} disabled={lockedKeys.has('telegram_bot_token')} onChange={(e) => setField('telegram_bot_token', e.target.value)} />
                   </div>
                   <div className="sys87-field">
                     <Label>Bot Username（自动获取）</Label>
                     <Input value={settings.telegram_bot_username || ''} disabled />
                   </div>
+                  {numberField('notify_expiry_days', '到期提前提醒（天）', '3', 1, 30)}
+                  {numberField('notify_traffic_percent', '流量不足阈值（%）', '20', 1, 50)}
                 </div>
               </section>
             )}
@@ -707,15 +692,15 @@ export function AdminSettings() {
                 <div className="sys87-fields">
                   <div className="sys87-field">
                     <Label>探针采集间隔（秒）</Label>
-                    <Input type="number" value={settings.probe_interval_seconds ?? '15'} onChange={(e) => setField('probe_interval_seconds', e.target.value)} />
+                    <Input type="number" value={settings.probe_interval_seconds ?? '15'} disabled={lockedKeys.has('probe_interval_seconds')} onChange={(e) => setField('probe_interval_seconds', e.target.value)} />
                   </div>
                   <div className="sys87-field">
                     <Label>流量统计间隔（分钟）</Label>
-                    <Input type="number" value={settings.stats_interval_minutes ?? '5'} onChange={(e) => setField('stats_interval_minutes', e.target.value)} />
+                    <Input type="number" value={settings.stats_interval_minutes ?? '5'} disabled={lockedKeys.has('stats_interval_minutes')} onChange={(e) => setField('stats_interval_minutes', e.target.value)} />
                   </div>
                   <div className="sys87-field">
                     <Label>完整健康检查间隔（分钟）</Label>
-                    <Input type="number" value={settings.reconcile_interval_minutes ?? '15'} onChange={(e) => setField('reconcile_interval_minutes', e.target.value)} />
+                    <Input type="number" value={settings.reconcile_interval_minutes ?? '15'} disabled={lockedKeys.has('reconcile_interval_minutes')} onChange={(e) => setField('reconcile_interval_minutes', e.target.value)} />
                   </div>
                 </div>
                 {opsRecipients.length > 0 && (
@@ -741,6 +726,17 @@ export function AdminSettings() {
               </section>
             )}
 
+            {section === 'alerts' && <section className="sys87-panel">
+              <div className="sys87-head"><h2>监控告警</h2><p>设置超过阈值和重复重启的预警条件。</p></div>
+              <div className="sys87-fields">
+                {numberField('alert_cpu_threshold', 'CPU 告警 (%)', '90', 1, 100)}
+                {numberField('alert_mem_threshold', '内存告警 (%)', '90', 1, 100)}
+                {numberField('alert_disk_threshold', '磁盘告警 (%)', '85', 1, 100)}
+                <div className="sys87-field sys87-switch"><Label htmlFor="st-restart">反复重启保护</Label><Switch id="st-restart" checked={isOn(settings.alert_restart_enabled ?? 'true')} onCheckedChange={(v) => setField('alert_restart_enabled', v ? 'true' : 'false')} /></div>
+                {isOn(settings.alert_restart_enabled ?? 'true') && <>{numberField('alert_restart_window_min', '重启统计窗口（分钟）', '30', 5, 360)}{numberField('alert_restart_count', '重启告警次数', '5', 2, 50)}</>}
+                <div className="sys87-field sys87-full"><Label htmlFor="st-extra-chats">额外告警接收 Chat ID</Label><Textarea id="st-extra-chats" rows={2} value={settings.alert_ops_extra_chats || ''} onChange={(e) => setField('alert_ops_extra_chats', e.target.value)} /><small>逗号或换行分隔；机器人需在目标会话中。</small></div>
+              </div>
+            </section>}
             {section === 'acme' && (
               <section className="sys87-panel">
                 <div className="sys87-head">
@@ -842,7 +838,7 @@ export function AdminSettings() {
                   >
                     测试连接
                   </Button>
-                  <Button size="sm" disabled={saving} onClick={saveBackupConfig}>
+                  <Button size="sm" disabled={saving || accessFailures.includes('backup')} onClick={saveBackupConfig}>
                     <Save className="h-3.5 w-3.5" /> 保存备份设置
                   </Button>
                 </div>
@@ -974,30 +970,20 @@ export function AdminSettings() {
 
             {section !== 'tokens' && section !== 'appearance' && section !== 'backup' && section !== 'oauth' && (
               <div className="sys87-save">
-                <span>修改后点击保存以写入服务端配置</span>
-                <Button size="sm" disabled={saving} onClick={saveSettings}>
-                  <Save className="h-3.5 w-3.5" /> {saving ? '保存中…' : '保存设置'}
-                </Button>
+                <span role="status">{changed.length ? changed.length + ' 项修改未保存' : '无未保存修改'}</span>
+                <div className="flex items-center gap-2">
+                  <Button variant="outline" size="sm" disabled={saving || !changed.length} onClick={() => setSettings(original)}>放弃修改</Button>
+                  <Button size="sm" disabled={saving || loading || settingsLoadError || !changed.length} onClick={saveSettings}>
+                    <Save className="h-3.5 w-3.5" /> {saving ? '保存中…' : '保存设置'}
+                  </Button>
+                </div>
               </div>
             )}
           </div>
         </div>
       </div>
 
-      <ConfirmDialog
-        open={!!confirmThemeApply}
-        onOpenChange={(o) => !o && setConfirmThemeApply(null)}
-        title="确认切换全站默认主题？"
-        description="切换后将更新站点结构与默认底色；已设置个人配色的用户仍保留其个人配色。"
-        confirmText="确认启用"
-        onConfirm={() => {
-          if (confirmThemeApply) {
-            applySiteTheme(confirmThemeApply)
-            toast.success('站点主题已启用')
-          }
-          setConfirmThemeApply(null)
-        }}
-      />
+
     </div>
   )
 }

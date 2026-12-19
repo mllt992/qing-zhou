@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ArrowDown, ArrowUp, Check, Edit3, Plus, Power, RefreshCw, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, Edit3, Plus, Power, Trash2 } from 'lucide-react'
 import { apiDelete, apiList, apiPost, apiPut } from '@/api'
 import { formatBytes } from '@/utils/format'
 import { useToast } from '@/contexts/ToastContext'
@@ -7,6 +7,7 @@ import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
+import { Select } from '@/components/ui/select'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Switch } from '@/components/ui/switch'
@@ -20,8 +21,18 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { AdminPackageEntitlements } from './AdminPackageEntitlements'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
+
+interface PlanOption {
+  days: number
+  price_points: number
+  traffic_bytes: number
+  monthly_bytes?: number
+}
+
+const GiB = 1024 ** 3
 
 interface AdminPackage {
   id: number
@@ -36,13 +47,21 @@ interface AdminPackage {
   subscribers?: number
   enabled?: boolean
   monthly_reset?: boolean
-  options?: Array<{ label?: string; duration_days?: number; price_points: number }>
+  options?: PlanOption[]
   sort_order?: number
+  queue_key?: string
+  monthly_bytes?: number
+  allow_advance?: boolean
+  group_ids?: number[]
+  user_group_ids?: number[]
 }
 
 export function AdminPackages() {
   const toast = useToast()
   const [packages, setPackages] = useState<AdminPackage[]>([])
+  const [tab, setTab] = useState('products')
+  const [query, setQuery] = useState('')
+  const [statusFilter, setStatusFilter] = useState('all')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -54,8 +73,21 @@ export function AdminPackages() {
   const [durationDays, setDurationDays] = useState('30')
   const [points, setPoints] = useState('100')
   const [isTrafficPack, setIsTrafficPack] = useState(false)
+  const [highlights, setHighlights] = useState('')
+  const [options, setOptions] = useState<PlanOption[]>([])
   const [saving, setSaving] = useState(false)
 
+  const [stock, setStock] = useState('-1')
+  const [monthly, setMonthly] = useState(true)
+  const [monthlyGb, setMonthlyGb] = useState('0')
+  const [advance, setAdvance] = useState(false)
+  const [queue, setQueue] = useState('')
+  const [buyerIds, setBuyerIds] = useState<number[]>([])
+  const [nodeIds, setNodeIds] = useState<number[]>([])
+  const [groupsTouched, setGroupsTouched] = useState({ buyers: false, nodes: false })
+  const [groups, setGroups] = useState<{ buyers: Array<{ id: number; name: string }> | null; nodes: Array<{ id: number; name: string }> | null }>({ buyers: null, nodes: null })
+  const [retireTarget, setRetireTarget] = useState<AdminPackage | null>(null)
+  const [retiring, setRetiring] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<AdminPackage | null>(null)
 
   const load = async () => {
@@ -73,10 +105,16 @@ export function AdminPackages() {
 
   useEffect(() => {
     load()
+    apiList<{ id: number; name: string }>('/api/admin/user-groups').then(buyers => setGroups(g => ({ ...g, buyers }))).catch(() => {})
+    apiList<{ id: number; name: string }>('/api/admin/node-groups').then(nodes => setGroups(g => ({ ...g, nodes }))).catch(() => {})
   }, [])
 
   const openCreate = () => {
     setEditing(null)
+    setHighlights('')
+    setOptions([])
+    setStock('-1'); setMonthly(true); setMonthlyGb('0'); setAdvance(false); setQueue('')
+    setBuyerIds([]); setNodeIds([]); setGroupsTouched({ buyers: false, nodes: false })
     setName('')
     setDescription('')
     setTrafficGb('100')
@@ -88,10 +126,14 @@ export function AdminPackages() {
 
   const openEdit = (p: AdminPackage) => {
     setEditing(p)
+    setHighlights((p.highlights ?? []).join('\n'))
+    setOptions(p.options ?? [])
+    setStock(String(p.stock ?? -1)); setMonthly(p.monthly_reset ?? false); setMonthlyGb(String((p.monthly_bytes || 0) / GiB)); setAdvance(p.allow_advance ?? false); setQueue(p.queue_key || '')
+    setBuyerIds(p.user_group_ids ?? []); setNodeIds(p.group_ids ?? []); setGroupsTouched({ buyers: false, nodes: false })
     setName(p.name)
     setDescription(p.description || '')
-    setTrafficGb(p.traffic_bytes ? String(Math.round(p.traffic_bytes / 1024 ** 3)) : '0')
-    setDurationDays(String(p.duration_days || 30))
+    setTrafficGb(p.traffic_bytes ? String(p.traffic_bytes / GiB) : '0')
+    setDurationDays(String(p.duration_days ?? 30))
     setPoints(String(p.price_points || 0))
     setIsTrafficPack(p.type === 'traffic')
     setDrawerOpen(true)
@@ -102,15 +144,37 @@ export function AdminPackages() {
       toast.error('请填写商品名称')
       return
     }
+    const bytes = Math.round(Number(trafficGb) * GiB)
+    const duration = Number(durationDays)
+    const unitPoints = Number(points)
+    const stockLimit = Number(stock)
+    const monthBytes = Math.round(Number(monthlyGb) * GiB)
+    if (!Number.isSafeInteger(bytes) || bytes <= 0 || !Number.isSafeInteger(duration) || duration < (isTrafficPack ? 0 : 1) || !Number.isSafeInteger(unitPoints) || unitPoints < 0 || !Number.isSafeInteger(stockLimit) || stockLimit < -1 || !Number.isSafeInteger(monthBytes) || monthBytes < 0) {
+      toast.error('请填写有效的流量、天数、积分和库存')
+      return
+    }
+    if (!isTrafficPack && (new Set(options.map(o => o.days)).size !== options.length || options.some(o => !Number.isSafeInteger(o.days) || o.days < 1 || !Number.isSafeInteger(o.price_points) || o.price_points < 0 || !Number.isSafeInteger(o.traffic_bytes) || o.traffic_bytes <= 0))) {
+      toast.error('档位天数不能重复，天数、价格和流量须为有效数值')
+      return
+    }
     setSaving(true)
     try {
       const payload = {
         name: name.trim(),
         description: description.trim(),
         type: isTrafficPack ? 'traffic' : 'plan',
-        traffic_bytes: Math.max(0, Number(trafficGb) || 0) * 1024 ** 3,
-        duration_days: Math.max(1, Number(durationDays) || 30),
-        price_points: Math.max(0, Number(points) || 0),
+        traffic_bytes: bytes,
+        stock: stockLimit,
+        monthly_reset: !isTrafficPack && monthly,
+        monthly_bytes: !isTrafficPack && monthly ? monthBytes : 0,
+        allow_advance: !isTrafficPack && monthly && advance,
+        queue_key: isTrafficPack ? '' : queue.trim(),
+        ...(groupsTouched.buyers ? { user_group_ids: buyerIds } : {}),
+        ...(!isTrafficPack && groupsTouched.nodes ? { group_ids: nodeIds } : {}),
+        highlights: highlights.split('\n').map(line => line.trim()).filter(Boolean),
+        options: isTrafficPack ? [] : options,
+        duration_days: duration,
+        price_points: unitPoints,
       }
       if (editing) {
         await apiPut(`/api/admin/packages/${editing.id}`, payload)
@@ -164,44 +228,55 @@ export function AdminPackages() {
     }
   }
 
+  const summary = [
+    ['全部商品', packages.length],
+    ['正在上架', packages.filter(p => p.enabled !== false).length],
+    ['订阅计划', packages.filter(p => p.type === 'plan').length],
+    ['流量包', packages.filter(p => p.type === 'traffic').length],
+    ['专属商品', packages.filter(p => !!p.user_group_ids?.length).length],
+  ] as const
+  const search = query.trim().toLowerCase()
+  const visible = packages.map((pkg, idx) => ({pkg,idx})).filter(({ pkg }) =>
+    (!search || [pkg.name, pkg.description, ...(pkg.highlights ?? [])].some(value => value?.toLowerCase().includes(search))) &&
+    (statusFilter === 'all' || (statusFilter === 'active') === (pkg.enabled !== false)))
   if (loading && packages.length === 0) return <LoadingState text="加载商品管理…" />
   if (error && packages.length === 0) return <ErrorState message={error} onRetry={load} />
 
   return (
-    <div className="g87 g87-stack">
+    <div className="g87">
       <div className="g87-title">
         <div>
           <h1>商品管理</h1>
-          <p>维护订阅套餐与流量包的规格、积分价格、排序与上下架</p>
+          <p>维护商城订阅计划、流量包与已开通权益。</p>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={load}>
-            <RefreshCw className="h-3.5 w-3.5" /> 刷新
-          </Button>
-          <Button size="sm" onClick={openCreate}>
-            <Plus className="h-3.5 w-3.5" /> 新建商品
-          </Button>
+          {tab === 'products' && <Button size="sm" onClick={openCreate}>
+            <Plus className="h-3.5 w-3.5" /> 新增商品
+          </Button>}
         </div>
       </div>
 
-      <Tabs defaultValue="products">
+      <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
-          <TabsTrigger value="products">在售商品 ({packages.length})</TabsTrigger>
+          <TabsTrigger value="products">在售商品</TabsTrigger>
+          <TabsTrigger value="entitlements">已开通权益</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="products">
-          {packages.length === 0 ? (
+        <TabsContent value="products" className="g87-stack">
+          <div className="g87-stats">{summary.map(([label, total]) => <div key={label}><small>{label}</small><b>{total}</b></div>)}</div>
+          <div className="g87-toolbar items-end">
+            <label className="g87-field text-xs">搜索商品<Input placeholder="名称或描述" value={query} onChange={e => setQuery(e.target.value)} /></label>
+            <label className="g87-field text-xs">状态<Select value={statusFilter} onChange={e => setStatusFilter(e.target.value)}><option value="all">全部状态</option><option value="active">正在上架</option><option value="retired">已下架</option></Select></label>
+          </div>
+          {error && <ErrorState message={error} onRetry={load} />}
+          {visible.length === 0 ? (
             <EmptyState
-              title="暂无商品"
-              action={
-                <Button size="sm" onClick={openCreate}>
-                  <Plus className="h-3.5 w-3.5" /> 新建商品
-                </Button>
-              }
+              title={packages.length ? "暂无匹配商品" : "暂无商品"}
+              action={!packages.length ? <Button size="sm" onClick={openCreate}><Plus className="h-3.5 w-3.5" /> 新增商品</Button> : undefined}
             />
           ) : (
-            <div className="g87-cards">
-              {packages.map((pkg, idx) => {
+            <div className="g87-cards qz055-product-cards">
+              {visible.map(({ pkg, idx }) => {
                 const isActive = pkg.enabled !== false
                 const isTraffic = pkg.type === 'traffic'
                 return (
@@ -219,47 +294,43 @@ export function AdminPackages() {
                     </header>
 
                     <div className="g88-product-info text-xs text-muted-foreground">
-                      {pkg.description && <p className="leading-relaxed">{pkg.description}</p>}
-                      <ul className="space-y-1 text-foreground/90">
-                        <li className="flex items-center gap-1.5">
-                          <Check className="h-3.5 w-3.5 text-[var(--status-ok)]" />
-                          <span>额度：{pkg.traffic_bytes ? formatBytes(pkg.traffic_bytes) : '不限'}</span>
-                        </li>
-                        <li className="flex items-center gap-1.5">
-                          <Check className="h-3.5 w-3.5 text-[var(--status-ok)]" />
-                          <span>周期：{pkg.duration_days || 30} 天</span>
-                        </li>
-                      </ul>
+                      <p className="leading-relaxed">{pkg.description || '暂无描述'}</p>
+                      <p className="text-foreground">{isTraffic ? '流量包' : '订阅计划'} · 库存 {pkg.stock == null ? '—' : pkg.stock < 0 ? '不限' : pkg.stock} · {pkg.subscribers ?? 0} 人订阅</p>
+                      <p>{pkg.user_group_ids?.length ? '专属用户组：' + pkg.user_group_ids.map(id => groups.buyers?.find(row => row.id === id)?.name || '#' + id).join('、') : '公开购买'}
+                        {!!pkg.group_ids?.length && ' · 节点：' + pkg.group_ids.map(id => groups.nodes?.find(row => row.id === id)?.name || '#' + id).join('、')}
+                        {pkg.queue_key && ' · 续期组 ' + pkg.queue_key}
+                      </p>
+                      {(pkg.highlights ?? []).length > 0 && <ul className="list-disc space-y-0.5 pl-4 text-foreground">{pkg.highlights!.map((item, i) => <li key={i}>{item}</li>)}</ul>}
                     </div>
 
                     <div className="g88-price-band">
-                      <div className="g87-prices g87-traffic-prices">
-                        <div>
-                          <small className="text-[11px] text-muted-foreground">积分价格</small>
-                          <strong className="text-base font-semibold tabular-nums">
-                            {pkg.price_points ?? 0} 积分
-                          </strong>
-                        </div>
+                      <div className={isTraffic ? 'g87-prices g87-traffic-prices' : 'g87-prices'}>
+                        {(isTraffic || !pkg.options?.length
+                          ? [{ days: pkg.duration_days ?? 30, price_points: pkg.price_points ?? 0, traffic_bytes: pkg.traffic_bytes ?? 0 }]
+                          : pkg.options
+                        ).map((option, i) => (
+                          <div key={i}>
+                            <strong className="text-sm font-semibold tabular-nums">{option.days ? `${option.days} 天` : '长期'}</strong>
+                            <span className="tabular-nums">{option.price_points} 积分</span>
+                            <small>{option.traffic_bytes ? pkg.monthly_reset && !isTraffic
+                              ? '每月 ' + formatBytes(('monthly_bytes' in option ? Number(option.monthly_bytes) : 0) || (pkg.options?.length ? 0 : pkg.monthly_bytes) || Math.floor(option.traffic_bytes / Math.max(1, Math.ceil(option.days / 30))))
+                              : formatBytes(option.traffic_bytes) : '额度未设'}</small>
+                          </div>
+                        ))}
                       </div>
                     </div>
 
-                    <footer className="justify-between">
-                      <div className="flex items-center gap-1">
-                        <Button variant="ghost" size="icon" disabled={idx === 0} onClick={() => reorder(idx, -1)} aria-label="前移">
-                          <ArrowUp className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button variant="ghost" size="icon" disabled={idx === packages.length - 1} onClick={() => reorder(idx, 1)} aria-label="后移">
-                          <ArrowDown className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                      <div className="flex items-center gap-1.5">
+                    <footer>
+                      <div className="flex flex-wrap items-center gap-1">
                         <Button variant="outline" size="sm" onClick={() => openEdit(pkg)}>
                           <Edit3 className="h-3.5 w-3.5" /> 编辑
                         </Button>
-                        <Button variant="outline" size="sm" onClick={() => toggleStatus(pkg)}>
+                        <Button variant="outline" size="sm" onClick={() => isActive ? setRetireTarget(pkg) : toggleStatus(pkg)}>
                           <Power className="h-3.5 w-3.5" /> {isActive ? '下架' : '上架'}
                         </Button>
-                        <Button variant="ghost" size="icon" aria-label={`删除 ${pkg.name}`} onClick={() => setDeleteTarget(pkg)}>
+                        <Button variant="outline" size="icon" className="size-8" disabled={idx === 0 || !!query || statusFilter !== 'all'} onClick={() => reorder(idx, -1)} aria-label="前移"><ArrowUp className="size-3.5" /></Button>
+                        <Button variant="outline" size="icon" className="size-8" disabled={idx === packages.length - 1 || !!query || statusFilter !== 'all'} onClick={() => reorder(idx, 1)} aria-label="后移"><ArrowDown className="size-3.5" /></Button>
+                        <Button variant="ghost" size="icon" className="size-8" aria-label={`删除 ${pkg.name}`} onClick={() => setDeleteTarget(pkg)}>
                           <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
                         </Button>
                       </div>
@@ -270,6 +341,7 @@ export function AdminPackages() {
             </div>
           )}
         </TabsContent>
+        <TabsContent value="entitlements"><AdminPackageEntitlements products={packages} /></TabsContent>
       </Tabs>
 
       <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
@@ -291,6 +363,10 @@ export function AdminPackages() {
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
               />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="pkg-highlights">商品特点（每行一项）</Label>
+              <Textarea id="pkg-highlights" rows={3} value={highlights} onChange={e => setHighlights(e.target.value)} />
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="space-y-1.5">
@@ -326,8 +402,68 @@ export function AdminPackages() {
                 <div className="font-medium">流量包模式</div>
                 <div className="text-muted-foreground">作为一次性流量叠加包，不按订阅周期重置</div>
               </div>
-              <Switch checked={isTrafficPack} onCheckedChange={setIsTrafficPack} />
+              <Switch aria-label="流量包模式" disabled={!!editing} checked={isTrafficPack} onCheckedChange={setIsTrafficPack} />
             </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="grid gap-1 text-xs">库存（-1 为不限）<Input type="number" min="-1" value={stock} onChange={e => setStock(e.target.value)} /></label>
+              {!isTrafficPack && <label className="grid gap-1 text-xs">续期组<Input value={queue} maxLength={64} onChange={e => setQueue(e.target.value)} /></label>}
+            </div>
+            {!isTrafficPack && <div className="space-y-2 rounded-md border border-border p-3 text-xs">
+              <label className="flex items-center justify-between gap-2">按月重置<Switch checked={monthly} onCheckedChange={setMonthly} /></label>
+              {monthly && <>
+                <label className="grid gap-1">每月额度（GB，0 按档位计算）<Input type="number" min="0" step="any" value={monthlyGb} onChange={e => setMonthlyGb(e.target.value)} /></label>
+                <label className="flex items-center justify-between gap-2">允许预支下期流量<Switch checked={advance} onCheckedChange={setAdvance} /></label>
+              </>}
+            </div>}
+            {([
+              ['buyers', '可购用户组（未选表示公开购买）', buyerIds, setBuyerIds],
+              ...(!isTrafficPack ? [['nodes', '套餐节点组', nodeIds, setNodeIds] as const] : []),
+            ] as const).map(([key, label, ids, setIds]) => (
+              <fieldset key={key} className="space-y-2 rounded-md border border-border p-3 text-xs">
+                <legend className="px-1 font-medium">{label}</legend>
+                {groups[key] === null
+                  ? <p className="text-muted-foreground">未能读取分组，本次保存不会更改已绑定分组。</p>
+                  : groups[key]!.length === 0
+                    ? <p className="text-muted-foreground">暂无可选分组。</p>
+                    : <div className="flex flex-wrap gap-x-4 gap-y-2">{groups[key]!.map(group =>
+                      <label key={group.id} className="inline-flex min-h-6 items-center gap-1.5">
+                        <input type="checkbox" checked={ids.includes(group.id)} onChange={e => {
+                          setIds(e.target.checked ? [...ids, group.id] : ids.filter(id => id !== group.id))
+                          setGroupsTouched(old => ({ ...old, [key]: true }))
+                        }} />{group.name}
+                      </label>)}</div>}
+              </fieldset>
+            ))}
+            {!isTrafficPack && (
+              <fieldset className="space-y-2 rounded-md border border-border p-3">
+                <legend className="px-1 text-xs font-medium">订阅价格档位</legend>
+                {options.map((option, i) => (
+                  <div key={i} className="grid grid-cols-[repeat(3,minmax(0,1fr))_auto] items-end gap-2">
+                    {([
+                      ['days', '有效期（天）', option.days],
+                      ['price_points', '积分', option.price_points],
+                      ['traffic_bytes', '流量（GB）', option.traffic_bytes / GiB],
+                    ] as const).map(([key, label, value]) => (
+                      <label key={key} className="min-w-0 space-y-1 text-xs">
+                        <span>{label}</span>
+                        <Input aria-label={`档位 ${i + 1} ${label}`} type="number" min={key === 'days' ? 1 : 0}
+                          step={key === 'traffic_bytes' ? 'any' : 1} value={value}
+                          onChange={e => {
+                            const n = Number(e.target.value)
+                            setOptions(previous => previous.map((row, at) => at === i ? { ...row, [key]: key === 'traffic_bytes' ? Math.round(n * GiB) : n } : row))
+                          }} />
+                      </label>
+                    ))}
+                    <Button variant="ghost" size="icon" aria-label={`移除档位 ${i + 1}`} onClick={() => setOptions(rows => rows.filter((_, at) => at !== i))}>
+                      <Trash2 className="size-4" />
+                    </Button>
+                  </div>
+                ))}
+                <Button variant="outline" size="sm" disabled={options.length >= 8} onClick={() => setOptions(rows => [...rows, { days: (rows[rows.length - 1]?.days ?? 0) + 30, price_points: Math.max(0, Number(points) || 0), traffic_bytes: Math.round(Math.max(0, Number(trafficGb) || 0) * GiB) }])}>
+                  <Plus className="size-3.5" /> 增加价格档位
+                </Button>
+              </fieldset>
+            )}
           </SheetBody>
           <SheetFooter>
             <Button variant="outline" onClick={() => setDrawerOpen(false)}>
@@ -348,6 +484,16 @@ export function AdminPackages() {
         confirmText="确认删除"
         destructive
         onConfirm={handleDelete}
+      />
+      <ConfirmDialog
+        open={!!retireTarget}
+        onOpenChange={open => { if (!open && !retiring) setRetireTarget(null) }}
+        title={`确认下架「${retireTarget?.name ?? ''}」？`}
+        description="商品将停止出售；订阅商品会按现行规则结算退款并收回剩余权益。请先核对受影响用户。"
+        confirmText="确认下架"
+        destructive
+        loading={retiring}
+        onConfirm={async () => { if (!retireTarget || retiring) return; setRetiring(true); await toggleStatus(retireTarget); setRetiring(false); setRetireTarget(null) }}
       />
     </div>
   )

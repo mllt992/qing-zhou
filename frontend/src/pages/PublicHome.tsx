@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Activity,
@@ -19,13 +19,17 @@ import { BrandMark } from '@/components/shared/BrandMark'
 import { AuthDialog } from '@/components/shared/AuthDialog'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
+import { fmtBytes, fmtDateTime } from '@/utils/format'
+import { groupHealthCells, healthCellLabel, rangeSeconds, type PublicHealthTimeline } from '@/utils/monitorTimeline'
 
 interface PublicServer {
-  id: number
+  id?: number
   name: string
   location?: string
   online?: boolean
   status?: string
+  traffic?: { used_bytes: number; limit_bytes: number; sample_count: number; calibrated?: boolean }
+  price?: number
 }
 
 const STEPS = [
@@ -61,12 +65,19 @@ export function PublicHome() {
   const [authOpen, setAuthOpen] = useState(false)
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login')
   const [publicServers, setPublicServers] = useState<PublicServer[]>([])
-  const [heatmap, setHeatmap] = useState<any[]>([])
+  const [statusError, setStatusError] = useState(false)
+  const [timeline, setTimeline] = useState<PublicHealthTimeline>()
+  const [timelineBusy, setTimelineBusy] = useState(false)
+  const [timelineError, setTimelineError] = useState(false)
+  const [networkRange, setNetworkRange] = useState<'6h' | '24h' | '7d' | '30d'>('24h')
+  const [statusRevision, refreshStatus] = useState(0)
+  const directLogin = useRef(searchParams.get('login') === '1')
   const [statusLoading, setStatusLoading] = useState(true)
   const [openFaq, setOpenFaq] = useState<number | null>(0)
 
   useEffect(() => {
     if (searchParams.get('login') === '1') {
+      directLogin.current = true
       setAuthTab('login')
       setAuthOpen(true)
       const next = new URLSearchParams(searchParams)
@@ -81,6 +92,7 @@ export function PublicHome() {
       config.homepage_url &&
       /^https?:\/\//i.test(config.homepage_url) &&
       !isLoggedIn &&
+      !directLogin.current &&
       searchParams.get('login') !== '1'
     ) {
       window.location.replace(config.homepage_url)
@@ -90,33 +102,48 @@ export function PublicHome() {
   useEffect(() => {
     let active = true
     setStatusLoading(true)
-    Promise.allSettled([
-      apiGet<{ servers?: PublicServer[] } | PublicServer[]>('/api/monitor/public'),
-      apiGet<any>('/api/monitor/heatmap'),
-    ]).then(([pubRes, hmRes]) => {
-      if (!active) return
-      if (pubRes.status === 'fulfilled' && pubRes.value) {
-        setPublicServers(Array.isArray(pubRes.value) ? pubRes.value : pubRes.value.servers || [])
-      }
-      if (hmRes.status === 'fulfilled' && hmRes.value) {
-        setHeatmap(Array.isArray(hmRes.value) ? hmRes.value : hmRes.value.servers || [])
-      }
-      setStatusLoading(false)
-    })
+    setStatusError(false)
+    apiGet<{ servers?: PublicServer[] } | PublicServer[]>('/api/monitor/public')
+      .then((value) => {
+        if (!active) return
+        setPublicServers(Array.isArray(value) ? value : value?.servers || [])
+      })
+      .catch(() => {
+        if (!active) return
+        setPublicServers([])
+        setStatusError(true)
+      })
+      .finally(() => { if (active) setStatusLoading(false) })
     return () => {
       active = false
     }
-  }, [])
+  }, [statusRevision])
 
   const isOnline = (s: PublicServer) => s.status === 'online' || s.online === true
   const onlineCount = publicServers.filter(isOnline).length
   const totalCount = publicServers.length
   const showNet = Boolean(config.homepage_network_monitor)
   const showCards = Boolean(config.homepage_server_cards)
+  useEffect(() => {
+    setTimelineError(false)
+    if (!showNet) { setTimeline(undefined); setTimelineBusy(false); return }
+    setTimelineBusy(true)
+    let active = true
+    const end = Math.floor(Date.now() / 1000)
+    apiGet<PublicHealthTimeline>(`/api/monitor/public/health-timeline?from=${end - rangeSeconds[networkRange]}&to=${end}`)
+      .then((next) => { if (active) setTimeline(next) })
+      .catch(() => { if (active) { setTimeline(undefined); setTimelineError(true) } })
+      .finally(() => { if (active) setTimelineBusy(false) })
+    return () => { active = false }
+  }, [showNet, networkRange, statusRevision])
+  const statusBadge = statusLoading ? '正在获取状态…' : statusError ? '状态暂不可用' : totalCount === 0 ? '暂无公开节点' : `${onlineCount} / ${totalCount} 公开节点在线`
   const canRegister = config.registration_open !== false && config.register_mode !== 'closed'
 
   return (
-    <div className="qzpublic" data-site-theme="neutral">
+    <div className="qzpublic" data-site-theme={config.site_layout?.base ?? 'neutral'}
+      data-custom-width={config.site_layout?.layout.width === 'narrow' ? 'reading' : config.site_layout?.layout.width}
+      data-custom-density={config.site_layout?.layout.density}
+      data-custom-cards={config.site_layout ? ({ '1':'single', '2':'double', '3':'triple', auto:undefined } as const)[config.site_layout.layout.cards] : undefined}>
       <a className="qzpublic-skip" href="#qzpublic-main">
         跳到正文
       </a>
@@ -290,54 +317,54 @@ export function PublicHome() {
               <h2>服务状态</h2>
               <p>面板与公开节点实时状态摘要</p>
             </div>
-            <Badge variant={totalCount === 0 || onlineCount === totalCount ? 'ok' : 'warn'}>
-              <Activity size={13} />
-              {statusLoading
-                ? '检测中…'
-                : totalCount > 0
-                  ? `${onlineCount} / ${totalCount} 公开节点在线`
-                  : '服务运行正常'}
-            </Badge>
+            <Button variant="outline" size="sm" disabled={statusLoading} onClick={() => refreshStatus((r) => r + 1)}>刷新状态</Button>
           </div>
 
-          <div className="qzpublic-status">
+          <div className="qzpublic-status" aria-live="polite">
             <div className="qzpublic-status-top">
-              <span className="qzpublic-badgedot">
-                <span />
-                面板与订阅分发服务正常
-              </span>
-              <small>
-                {statusLoading
-                  ? '正在获取状态…'
-                  : totalCount > 0
-                    ? `已公开 ${totalCount} 台节点`
-                    : '登录可查看完整节点列表'}
-              </small>
+              <Badge variant={!statusLoading && !statusError && totalCount > 0 && onlineCount === totalCount ? 'ok' : !statusLoading && (statusError || totalCount > 0) ? 'warn' : 'outline'}>
+                <Activity size={13} /> {statusBadge}
+              </Badge>
+              <small>{statusError ? '暂时无法读取公开状态，请稍后重试。' : '公开节点状态不代表个人线路。'}</small>
             </div>
-            {showNet &&
-              heatmap.slice(0, 6).map((srv: any, idx: number) => (
-                <div key={srv.id ?? idx} className="qzpublic-status-row">
-                  <span className="truncate font-medium">{srv.name}</span>
-                  <div className="qzpublic-heat">
-                    {(srv.slots || Array.from({ length: 36 })).slice(-36).map((sl: any, sIdx: number) => (
-                      <i key={sIdx} className={sl?.level === 1 ? 'qzpublic-warn' : undefined} />
-                    ))}
-                  </div>
-                  <span className="text-muted-foreground">正常</span>
-                </div>
-              ))}
           </div>
 
-          {showCards && publicServers.length > 0 && (
+          {showNet && ((timeline?.machines.length || 0) > 0 || timelineError) && (
+            <section className="qzpublic-machines qzmon-panel mt-3" aria-label="公开网络监控">
+              <div className="qzmon-head"><div><h3>网络监控</h3><p>仅显示允许公开流量的节点；未采样不记为零流量。</p></div>
+                <div className="qzmon-range">{(['6h','24h','7d','30d'] as const).map((range) => <Button key={range} size="sm" variant={networkRange === range ? 'default' : 'outline'} onClick={() => setNetworkRange(range)}>近 {range}</Button>)}</div>
+              </div>
+              {timelineError && <p role="status" className="qzmon-empty">网络采样暂不可用。 <Button size="sm" variant="outline" onClick={() => refreshStatus((r) => r + 1)}>重试</Button></p>}
+              {timelineBusy && <p role="status" className="qzmon-empty">正在更新采样…</p>}
+              {!timelineBusy && timeline?.machines.map((row) => {
+                const cells = groupHealthCells(row.cells || [])
+                const maxBytes = Math.max(1, ...cells.map((cell) => cell.bytes ?? 0))
+                return <div key={row.key} className="qzmon-timeline-row">
+                <b>{row.name}</b>
+                {row.empty || !cells.length ? <span className="text-xs text-muted-foreground">该时段暂无采样</span> : (
+                  <div className="qzmon-cells" style={{ gridTemplateColumns: `repeat(${cells.length},minmax(0,1fr))` }}>
+                    {cells.map((cell) => {
+                      const label = fmtDateTime(cell.first) + (cell.last > cell.first ? ' 至 ' + fmtDateTime(cell.last) : '') + ' · ' + healthCellLabel(cell) + (cell.known ? ' · ' + (cell.partial ? '部分已采样 ' : '') + fmtBytes(cell.bytes ?? 0) : '')
+                      return <span key={cell.ts} role="img" aria-label={label} title={label} className="qzmon-cell" data-kind={cell.state === 'online' ? 'flow' : cell.state} style={cell.state === 'online' ? { opacity: cell.known ? .35 + .65 * Math.min(1, (cell.bytes || 0) / maxBytes) : .55 } : undefined} />
+                    })}
+                  </div>
+                )}
+              </div>})}
+            </section>
+          )}
+
+          {showCards && !statusLoading && !statusError && publicServers.length > 0 && (
             <div className="qzpublic-machines">
               <h3>公开节点</h3>
               <ul>
-                {publicServers.map((s) => (
-                  <li key={s.id}>
+                {publicServers.map((s, idx) => (
+                  <li key={s.id ?? `${s.name}-${idx}`}>
                     <Server size={16} className="shrink-0 text-muted-foreground" />
                     <div>
                       <strong>{s.name}</strong>
                       {s.location && <small>{s.location}</small>}
+                      {s.traffic && ((s.traffic.sample_count ?? 0) > 0 || s.traffic.calibrated) && <small>周期流量 {fmtBytes(s.traffic.used_bytes)}{s.traffic.limit_bytes > 0 ? ' / ' + fmtBytes(s.traffic.limit_bytes) : ''}</small>}
+                      {typeof s.price === 'number' && s.price > 0 && <small>¥{s.price.toFixed(2)} / 月</small>}
                     </div>
                     <Badge variant={isOnline(s) ? 'ok' : 'danger'}>
                       {isOnline(s) ? '在线' : '离线'}

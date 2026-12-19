@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   ArrowRight,
@@ -39,12 +39,22 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { Textarea } from '@/components/ui/textarea'
+import { inboundProtocols, normalizeInboundOptions, readOptions, relayEligible, versionAtLeast } from './inboundOptions881'
+import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
 
 interface SbInbound {
   id: number
   tag: string
   type: string
+  listen?: string
+  options?: string
+  upstream_inbound_id?: number
+  upstream_broken?: boolean
+  repair_note?: string
+  tls_info?: { self_signed?: boolean }
+  tls_warning?: string
   listen_port: number
   server_id?: number
   tls_id?: number
@@ -82,8 +92,18 @@ interface SbEgress {
   host?: string
   port?: number
   username?: string
-  enabled?: boolean
+  udp_mode?: string
+  password?: string
+  connect_timeout_ms?: number
+  tls_enabled?: boolean
+  tls_insecure?: boolean
+  tls_cert_id?: number
+  sni?: string
 }
+
+type EgressCandidate = Pick<SbEgress, 'name' | 'type' | 'host' | 'port' | 'username' | 'password' | 'tls_enabled' | 'sni'> & { type_guessed?: boolean }
+type EgressParse = { items: EgressCandidate[]; errors: { line: number }[]; truncated: number }
+type BatchAction = 'enable' | 'disable' | 'remove' | 'egress-remove'
 
 export function AdminSingbox() {
   const navigate = useNavigate()
@@ -96,27 +116,88 @@ export function AdminSingbox() {
   const [servers, setServers] = useState<any[]>([])
   const [certs, setCerts] = useState<any[]>([])
   const [previewJson, setPreviewJson] = useState('')
+  const [previewServer, setPreviewServer] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [selectedIds, setSelectedIds] = useState<number[]>([])
+  const [topologyId,setTopologyId] = useState<number | null>(null)
+  const [returnToInbound,setReturnToInbound] = useState(false)
+  const [inboundSearch,setInboundSearch] = useState('')
+  const [inboundScope,setInboundScope] = useState<number|null>(null)
+  const [removeIds,setRemoveIds] = useState<number[]>([])
+  const [removing,setRemoving] = useState(false)
+  const [batchAction,setBatchAction] = useState<BatchAction>('remove')
+  const batchLock = useRef(false)
+  const [selectedEgressIds,setSelectedEgressIds] = useState<number[]>([])
+  const [importText,setImportText] = useState('')
+  const [importPreview,setImportPreview] = useState<EgressParse|null>(null)
+  const [importBusy,setImportBusy] = useState(false)
+  const importLock = useRef(false)
+  const askBatch = (action: BatchAction, ids: number[]) => { setBatchAction(action); setRemoveIds(ids) }
+  const closeDrawer = () => { setImportText(''); setImportPreview(null); setDrawerType(null) }
+  const parseEgress = async () => {
+    if (!importText.trim() || importLock.current) return
+    importLock.current = true
+    setImportBusy(true)
+    setImportPreview(null)
+    try {
+      const parsed = await apiPost<EgressParse>('/api/admin/sb/egresses/parse', { text: importText })
+      setImportPreview(parsed)
+      setImportText('')
+    } catch { toast.error('解析失败，请检查链接格式。') }
+    finally { importLock.current = false; setImportBusy(false) }
+  }
+  const importEgress = async () => {
+    if (!importPreview?.items.length || importLock.current) return
+    const existing = new Set(egresses.map(e=>e.name.trim()))
+    const candidates = importPreview.items.map(item=>({...item,name:item.name.trim()}))
+    for (const item of candidates) {
+      if (!item.name || existing.has(item.name)) return toast.error('请填写出口名称并移除重名。')
+      existing.add(item.name)
+    }
+    importLock.current = true
+    setImportBusy(true)
+    let done = 0
+    try {
+      for (const {type_guessed: _guessed,...item} of candidates) {
+        try {
+          const result = await apiPost<{id:number}>('/api/admin/sb/egresses', { ...item, tls_insecure: false })
+          if (!result?.id) break
+          done++
+        } catch { break }
+      }
+      if (done === candidates.length) { closeDrawer(); toast.success(`已导入 ${done} 项出口`) }
+      else {
+        setImportPreview({...importPreview,items:candidates.slice(done)})
+        toast.error(`已导入 ${done} 项，剩余 ${candidates.length-done} 项未确认；请核对列表后重试。`)
+      }
+      await load()
+    } finally { importLock.current = false; setImportBusy(false) }
+  }
+
 
   // 单一抽屉：inbound / tls / egress
-  const [drawerType, setDrawerType] = useState<null | 'inbound' | 'tls' | 'egress'>(null)
+  const [drawerType, setDrawerType] = useState<null | 'inbound' | 'tls' | 'egress' | 'import'>(null)
   const [inForm, setInForm] = useState<Partial<SbInbound>>({})
   const [tlsForm, setTlsForm] = useState<Partial<SbTls>>({})
   const [egForm, setEgForm] = useState<Partial<SbEgress>>({})
   const [saving, setSaving] = useState(false)
+  const [inOptions, setInOptions] = useState<Record<string, any>>({})
+  const [observedVersions, setObservedVersions] = useState<Record<number, string>>({})
+  const [realmMinimum, setRealmMinimum] = useState('1.14.0')
+
 
   const load = async () => {
     setLoading(true)
     setError('')
     try {
-      const [iRes, tRes, eRes, sRes, cRes] = await Promise.allSettled([
+      const [iRes, tRes, eRes, sRes, cRes, versionRes] = await Promise.allSettled([
         apiList<SbInbound>('/api/admin/sb/inbounds'),
         apiList<SbTls>('/api/admin/sb/tls'),
         apiList<SbEgress>('/api/admin/sb/egresses'),
         apiList<any>('/api/admin/servers'),
         apiList<any>('/api/admin/certs'),
+        apiGet<{ nodes: { server_id: number; version: string }[]; realm_min_version?: string }>('/api/admin/nodes/singbox'),
       ])
       if (iRes.status === 'fulfilled') setInbounds(iRes.value)
       else throw iRes.reason
@@ -124,6 +205,10 @@ export function AdminSingbox() {
       if (eRes.status === 'fulfilled') setEgresses(eRes.value)
       if (sRes.status === 'fulfilled') setServers(sRes.value)
       if (cRes.status === 'fulfilled') setCerts(cRes.value)
+      if (versionRes.status === 'fulfilled') {
+        setObservedVersions(Object.fromEntries((versionRes.value?.nodes || []).map(n => [n.server_id, n.version])))
+        setRealmMinimum(versionRes.value?.realm_min_version || '1.14.0')
+      } else setObservedVersions({})
     } catch (e: any) {
       setError(e?.message || '加载入站配置失败')
     } finally {
@@ -138,7 +223,7 @@ export function AdminSingbox() {
   const loadPreview = async () => {
     setPreviewJson('正在生成配置预览…')
     try {
-      const raw = await apiGetRaw<any>('/api/admin/sb/preview')
+      const raw = await apiGetRaw<any>(`/api/admin/sb/preview?server_id=${previewServer}`)
       setPreviewJson(typeof raw === 'string' ? raw : JSON.stringify(raw, null, 2))
     } catch (e: any) {
       setPreviewJson(e?.message || '加载配置预览失败')
@@ -147,9 +232,10 @@ export function AdminSingbox() {
 
   useEffect(() => {
     if (tab === 'preview') loadPreview()
-  }, [tab])
+  }, [tab, previewServer])
 
   const openInboundDrawer = (item?: SbInbound) => {
+    setInOptions(item ? readOptions(item.options) : { flow: 'xtls-rprx-vision' })
     setInForm(
       item
         ? { ...item }
@@ -158,7 +244,9 @@ export function AdminSingbox() {
             type: 'vless',
             listen_port: 443,
             enabled: true,
-            server_id: servers[0]?.id || 0,
+            server_id: 0,
+            listen: '::',
+            upstream_inbound_id: 0,
             tls_id: 0,
             egress_id: 0,
             transport: '',
@@ -178,33 +266,52 @@ export function AdminSingbox() {
   }
 
   const openEgressDrawer = (item?: SbEgress) => {
-    setEgForm(item ? { ...item } : { name: '', type: 'socks', host: '', port: 1080, enabled: true })
+    setEgForm(item ? { ...item } : { name: '', type: 'socks', host: '', port: 1080 })
     setDrawerType('egress')
   }
 
+  const realmVersion = observedVersions[inForm.server_id || 0] || ''
+  const realmAllowed = versionAtLeast(realmVersion, realmMinimum)
+  const setOpt = (path: string, value: any) => setInOptions(prev => {
+    const [top, key] = path.split('.')
+    const next = { ...prev }
+    if (key) {
+      next[top] = { ...(prev[top] || {}) }
+      if (value === undefined) delete next[top][key]
+      else next[top][key] = value
+    } else if (value === undefined) delete next[top]
+    else next[top] = value
+    return next
+  })
   const saveInbound = async () => {
-    if (!inForm.tag?.trim()) {
-      toast.error('请填写入站标识 (tag)')
-      return
+    const tag = inForm.tag?.trim()
+    if (!tag || /\s/.test(tag)) return toast.error('入站标识必填，不能包含空格。')
+    if (!Number.isInteger(inForm.listen_port) || inForm.listen_port! < 1 || inForm.listen_port! > 65535) return toast.error('监听端口须为 1–65535。')
+    if (inForm.type === 'hysteria2' && inOptions.realm) {
+      if (!realmAllowed) return toast.error('请先核对所属服务器的 sing-box 版本。')
+      if (!String(inOptions.realm.server_url || '').trim() || !String(inOptions.realm.realm_id || '').trim()) return toast.error('启用 Realm 时必须填写服务地址和 Realm ID。')
+    }
+    if (inForm.type === 'hysteria2' && inOptions.obfs?.type && !inOptions.obfs.password) return toast.error('启用混淆时必须填写混淆密码。')
+    const payload = {
+      tag, type: inForm.type, server_id: inForm.server_id || 0,
+      listen: inForm.listen || '::', listen_port: inForm.listen_port, enabled: inForm.enabled !== false,
+      tls_id: inForm.type === 'shadowsocks' ? 0 : inForm.tls_id || 0,
+      upstream_inbound_id: inForm.upstream_inbound_id || 0, egress_id: inForm.egress_id || 0,
+      options: JSON.stringify(normalizeInboundOptions(inForm.type || '', inOptions)),
     }
     setSaving(true)
     try {
-      if (inForm.id) {
-        await apiPut(`/api/admin/sb/inbounds/${inForm.id}`, inForm)
-        toast.success('入站配置已更新')
-      } else {
-        await apiPost('/api/admin/sb/inbounds', inForm)
-        toast.success('入站配置已创建')
-      }
+      if (inForm.id) await apiPut(`/api/admin/sb/inbounds/${inForm.id}`, payload)
+      else await apiPost('/api/admin/sb/inbounds', payload)
+      toast.success(inForm.id ? '入站配置已更新' : '入站配置已创建')
       setDrawerType(null)
-      load()
+      await load()
     } catch (e: any) {
       toast.error(e?.message || '保存失败')
     } finally {
       setSaving(false)
     }
   }
-
   const saveTls = async () => {
     if (!tlsForm.name?.trim()) {
       toast.error('请填写 TLS 名称')
@@ -228,10 +335,10 @@ export function AdminSingbox() {
   }
 
   const saveEgress = async () => {
-    if (!egForm.name?.trim()) {
-      toast.error('请填写出口名称')
-      return
-    }
+    if (!egForm.name?.trim() || !egForm.host?.trim()) return toast.error('请填写出口名称和目标主机。')
+    if (!Number.isInteger(egForm.port) || egForm.port! < 1 || egForm.port! > 65535) return toast.error('端口须为 1–65535。')
+    if (egForm.type!=='socks'&&egForm.type!=='http') return toast.error('代理出口只支持 SOCKS5 或 HTTP。')
+    if (!Number.isInteger(egForm.connect_timeout_ms ?? 0) || (egForm.connect_timeout_ms ?? 0) < 0 || (egForm.connect_timeout_ms ?? 0) > 60000) return toast.error('连接超时须为 0–60000 毫秒。')
     setSaving(true)
     try {
       if (egForm.id) {
@@ -249,25 +356,17 @@ export function AdminSingbox() {
     }
   }
 
-  const cloneInboundDisabled = async (item: SbInbound) => {
-    try {
-      const { id: _id, ...rest } = item
-      await apiPost('/api/admin/sb/inbounds', {
-        ...rest,
-        tag: `${item.tag}-copy`,
-        listen_port: (item.listen_port || 443) + 1,
-        enabled: false, // V8.8.1 §5: 克隆默认停用
-      })
-      toast.success('已克隆入站（默认停用）')
-      load()
-    } catch (e: any) {
-      toast.error(e?.message || '克隆失败')
-    }
+  const cloneInboundDisabled = (item: SbInbound) => {
+    const opts = readOptions(item.options)
+    if (item.type==='shadowsocks') delete opts.password
+    setInOptions(opts)
+    setInForm({ ...item, id: undefined, tag: item.tag + '-copy', enabled: false })
+    setDrawerType('inbound')
   }
 
   const toggleInbound = async (item: SbInbound) => {
     try {
-      await apiPut(`/api/admin/sb/inbounds/${item.id}`, { ...item, enabled: !item.enabled })
+      await apiPut(`/api/admin/sb/inbounds/${item.id}`, { enabled: !item.enabled })
       setInbounds((prev) =>
         prev.map((x) => (x.id === item.id ? { ...x, enabled: !x.enabled } : x)),
       )
@@ -310,6 +409,107 @@ export function AdminSingbox() {
   const serverMap = new Map(servers.map((s) => [s.id, s.name]))
   const tlsMap = new Map(tlsList.map((t) => [t.id, t.name]))
   const egressMap = new Map(egresses.map((e) => [e.id, e]))
+
+  const visibleInbounds = inbounds.filter(i => (inboundScope===null || (i.server_id||0)===inboundScope) && (!inboundSearch.trim() || [i.tag,i.type,serverMap.get(i.server_id||0)].some(x=>String(x||'').toLowerCase().includes(inboundSearch.trim().toLowerCase()))))
+  const trace = (ib: SbInbound) => {
+    const labels: string[] = [], seen=new Set<number>()
+    let row:SbInbound|undefined=ib
+    while (row) {
+      if (seen.has(row.id)) return {labels:[...labels,'检测到循环'],active:false}
+      seen.add(row.id)
+      labels.push(row.tag+' · '+(serverMap.get(row.server_id||0)||'面板本机'))
+      if (!row.enabled) return {labels:[...labels,'入站已停用'],active:false}
+      if (row.upstream_broken) return {labels:[...labels,'引用的落地不可用'],active:false}
+      if (row.upstream_inbound_id) {
+        const nextId: number = row.upstream_inbound_id
+        row = inbounds.find(x=>x.id===nextId)
+        if (!row) return {labels:[...labels,'落地不可用'],active:false}
+      } else if (row.egress_id) {
+        const eg=egressMap.get(row.egress_id)
+        return eg ? {labels:[...labels,eg.name,'互联网'],active:true} : {labels:[...labels,'代理出口','代理出口不可用'],active:false}
+      } else return {labels:[...labels,'直连出网'],active:true}
+    }
+    return {labels:[...labels,'入口不可用'],active:false}
+  }
+  const axis = (active:boolean) => <span className="relative inline-flex w-14 items-center justify-center text-muted-foreground" aria-hidden="true">
+    <svg viewBox="0 0 56 16" className="h-4 w-14 overflow-visible">
+      <line x1="2" y1="8" x2="48" y2="8" stroke="currentColor" strokeWidth="1.5" strokeDasharray={active ? undefined : '3 3'}/>
+      <polyline points="44,4 50,8 44,12" fill="none" stroke="currentColor" strokeWidth="1.5"/>
+      {active&&<circle r="2.8" fill="var(--status-ok)" className="qz-flow-pulse" style={{offsetPath:'path("M 2 8 L 48 8")'}}/>}
+    </svg>
+  </span>
+
+  function renderInboundFields() {
+    const type = inForm.type || 'vless'
+    const hasTransport = ['vless','vmess','trojan'].includes(type)
+    const landing = relayEligible(inForm.id || 0, inbounds)
+    const selectedEgress = egressMap.get(inForm.egress_id || 0)
+    const blockedUDP = selectedEgress?.type === 'http' || selectedEgress?.udp_mode === 'block'
+    const eligibleTls = type === 'mixed' ? tlsList.filter(t => t.mode !== 'reality') : tlsList
+    const transport = inOptions.transport?.type || 'tcp'
+    const realm = inOptions.realm
+    const obfs = inOptions.obfs?.type || ''
+    const mux = inOptions.multiplex?.enabled === true
+    const brutal = inOptions.multiplex?.brutal?.enabled === true
+    const get = (path: string) => { const [top,key]=path.split('.'); return key ? inOptions[top]?.[key] : inOptions[top] }
+    const input = (label: string, path: string, type: 'text'|'number'|'password' = 'text', placeholder?: string) =>
+      <label className="grid gap-1.5 text-sm font-medium">{label}<Input type={type} min={type === 'number' ? 0 : undefined} autoComplete={type === 'password' ? 'off' : undefined} placeholder={placeholder} value={get(path) ?? ''} onChange={e=>setOpt(path,type==='number' ? (e.target.value === '' ? undefined : Number(e.target.value)) : e.target.value)}/></label>
+    const select = (label: string, val: string|number|undefined, opts: [string|number,string][], update: (v:string)=>void, disabled=false) =>
+      <label className="grid gap-1.5 text-sm font-medium">{label}<Select disabled={disabled} value={String(val ?? '')} onChange={e=>update(e.target.value)}>{opts.map(([v,n])=><option key={v} value={v}>{n}</option>)}</Select></label>
+    const toggle = (label:string,checked:boolean,update:(v:boolean)=>void,disabled=false) =>
+      <div className="flex min-h-9 items-center justify-between gap-3 rounded-md bg-muted/35 px-2.5 text-sm"><span>{label}</span><Switch aria-label={label} checked={checked} onCheckedChange={update} disabled={disabled}/></div>
+    const section = (title:string, contents:React.ReactNode) => <section className="space-y-2"><h3 className="text-sm font-semibold">{title}</h3><div className="grid gap-3 sm:grid-cols-2">{contents}</div></section>
+    return <>
+      {section('基本设置', <>
+        {select('协议',type,inboundProtocols.map(([v,l])=>[v,l]),v=>{setInForm(f=>({...f,type:v,tls_id:0}));setInOptions(v==='vless'?{flow:'xtls-rprx-vision'}:{})},!!inForm.id)}
+        <label className="grid gap-1.5 text-sm font-medium">入站标识 (tag)<Input value={inForm.tag||''} onChange={e=>setInForm(f=>({...f,tag:e.target.value}))}/></label>
+        {select('监听地址',inForm.listen||'::',[['::','::（IPv6 + IPv4）'],['0.0.0.0','0.0.0.0（仅 IPv4）'],['127.0.0.1','127.0.0.1（仅本机）'],...(!['::','0.0.0.0','127.0.0.1',''].includes(inForm.listen||'')?[[inForm.listen!,inForm.listen!] as [string,string]]:[])],v=>setInForm(f=>({...f,listen:v})))}
+        <label className="grid gap-1.5 text-sm font-medium">监听端口<Input type="number" min={1} max={65535} value={inForm.listen_port ?? ''} onChange={e=>setInForm(f=>({...f,listen_port:e.target.value === '' ? undefined : Number(e.target.value)}))}/></label>
+        {select('所属服务器',inForm.server_id||0,[[0,'面板本机'],...servers.map(x=>[x.id,x.name] as [number,string])],v=>setInForm(f=>({...f,server_id:Number(v)})))}
+        {toggle('启用',inForm.enabled!==false,v=>setInForm(f=>({...f,enabled:v})))}
+        {toggle('TCP Fast Open',!!inOptions.tcp_fast_open,v=>setOpt('tcp_fast_open',v))}
+        {toggle('MPTCP',!!inOptions.tcp_multi_path,v=>setOpt('tcp_multi_path',v))}
+      </>)}
+      {section('出口与 TLS', <>
+        {select('落地 / 中转',inForm.upstream_inbound_id||0,[[0,'直接出网'],...landing.map(x=>[x.id,`${x.tag} · ${x.type.toUpperCase()} @ ${serverMap.get(x.server_id)||'面板本机'}`] as [number,string]),...(inForm.upstream_inbound_id&&!landing.some(r=>r.id===inForm.upstream_inbound_id)?[[inForm.upstream_inbound_id,'原落地（不可新选）'] as [number,string]]:[])],v=>setInForm(f=>({...f,upstream_inbound_id:Number(v),...(Number(v)?{egress_id:0}:{})})))}
+        {select('代理出口',inForm.egress_id||0,[[0,'不使用代理出口'],...egresses.map(x=>[x.id,`${x.name} (${x.type})`] as [number,string])],v=>setInForm(f=>({...f,egress_id:Number(v),...(Number(v)?{upstream_inbound_id:0}:{})})))}
+        {type!=='shadowsocks'&&select('关联 TLS 配置',inForm.tls_id||0,[[0,'不使用 TLS'],...eligibleTls.map(x=>[x.id,`${x.name} (${x.mode})`] as [number,string]),...(inForm.tls_id&&!eligibleTls.some(r=>r.id===inForm.tls_id)?[[inForm.tls_id,'原配置（请核对兼容性）'] as [number,string]]:[])],v=>setInForm(f=>({...f,tls_id:Number(v)})))}
+        {type==='vless'&&!!inForm.tls_id&&select('Flow',inOptions.flow||'none',[['xtls-rprx-vision','xtls-rprx-vision'],['none','关闭']],v=>setOpt('flow',v))}
+        {blockedUDP&&<p className="text-xs text-muted-foreground sm:col-span-2">所选出口不转发 UDP，依赖 UDP 的应用可能连接失败；HTTP 出口不能透传 UDP。</p>}
+        {type==='mixed'&&!inForm.tls_id&&<div className="space-y-2 sm:col-span-2"><p className="text-xs text-muted-foreground">未绑定 TLS 时账号与流量为明文。公网应使用受信任证书，可在证书中心签发后关联；Mixed 不支持 Reality。</p></div>}
+        {type==='mixed'&&!!inForm.tls_id&&(inForm.tls_info?.self_signed||tlsList.find(t=>t.id===inForm.tls_id)?.mode==='selfsigned')&&<p className="text-xs text-muted-foreground sm:col-span-2">当前配置使用自签证书；标准 HTTPS 客户端默认不会信任，建议使用受信任证书。</p>}
+        {type==='mixed'&&inForm.tls_warning&&<p className="text-xs text-muted-foreground sm:col-span-2">{inForm.tls_warning}</p>}
+        {hasTransport&&!inForm.tls_id&&<p className="text-xs text-muted-foreground sm:col-span-2">未配置 TLS，建议核对证书与传输设置。</p>}
+      </>)}
+      {type==='tuic'&&section('TUIC',<>{select('拥塞控制',inOptions.congestion_control||'bbr',[['bbr','bbr'],['cubic','cubic'],['new_reno','new_reno']],v=>setOpt('congestion_control',v))}{toggle('0-RTT',!!inOptions.zero_rtt_handshake,v=>setOpt('zero_rtt_handshake',v))}</>)}
+      {(type==='hysteria2'||type==='hysteria')&&section('带宽',<>{input('上行 Mbps','up_mbps','number')}{input('下行 Mbps','down_mbps','number')}</>)}
+      {type==='hysteria2'&&section('Hysteria2',<>
+        {select('混淆类型',obfs,[['','关闭'],['salamander','salamander'],['gecko','gecko']],v=>setOpt('obfs',v?{...(inOptions.obfs||{}),type:v}:undefined))}
+        {obfs&&input('混淆密码','obfs.password','password')}
+        {obfs==='gecko'&&<>{input('gecko 最小包','obfs.min_packet_size','number','512')}{input('gecko 最大包','obfs.max_packet_size','number','1200')}</>}
+        {select('BBR 配置',inOptions.bbr_profile||'',[['','默认'],['conservative','conservative'],['standard','standard'],['aggressive','aggressive']],v=>setOpt('bbr_profile',v||undefined))}
+        {toggle('关闭 Chrome QUIC 鹦鹉',!!inOptions.disable_chrome_parrot,v=>setOpt('disable_chrome_parrot',v))}
+        {input('跳港间隔','hop_interval','text','如 30s')}{input('跳港间隔上限','hop_interval_max','text','如 60s')}{input('伪装 URL','masquerade','text')}
+        {toggle('Hysteria Realm',!!realm,v=>setOpt('realm',v?{}:undefined),!realmAllowed&&!realm)}
+        <p className="text-xs text-muted-foreground sm:col-span-2">Realm 要求节点 sing-box ≥ {realmMinimum}；当前{realmVersion?'版本 '+realmVersion:'尚未检测到版本'}。开启后请使用支持 Realm 的 sing-box 订阅格式。</p>
+        {realm&&<fieldset className="grid gap-3 sm:col-span-2 sm:grid-cols-2" disabled={!realmAllowed}>
+          {input('Realm 服务地址','realm.server_url','text','https://realm.example.com')}{input('Realm ID','realm.realm_id')}{input('Token','realm.token','password')}
+          <label className="grid gap-1.5 text-sm font-medium">STUN 服务器<Textarea value={Array.isArray(realm.stun_servers)?realm.stun_servers.join('\n'):realm.stun_servers||''} onChange={e=>setOpt('realm.stun_servers',e.target.value)}/></label>
+          {select('IP 版本',realm.ip_version||'',[['','自动'],[4,'IPv4'],[6,'IPv6']],v=>setOpt('realm.ip_version',v?Number(v):undefined))}
+        </fieldset>}
+      </>)}
+      {type==='shadowsocks'&&section('Shadowsocks',select('加密方式',inOptions.method||'2022-blake3-aes-128-gcm',['2022-blake3-aes-128-gcm','2022-blake3-aes-256-gcm','2022-blake3-chacha20-poly1305'].map(x=>[x,x]),v=>setOpt('method',v)))}
+      {type==='anytls'&&section('AnyTLS',<>{input('空闲检查(秒)','idle_session_check_interval','number','30')}{input('空闲超时(秒)','idle_session_timeout','number','30')}{input('最小空闲会话','min_idle_session','number','0')}</>)}
+      {hasTransport&&section('传输与多路复用',<>
+        {select('传输层',transport,[['tcp','TCP'],['ws','WebSocket'],['grpc','gRPC'],['httpupgrade','HTTPUpgrade'],...(!['tcp','ws','grpc','httpupgrade'].includes(transport)?[[transport,transport] as [string,string]]:[])],v=>setOpt('transport',v==='tcp'?undefined:{type:v}))}
+        {['ws','httpupgrade'].includes(transport)&&<>{input('路径','transport.path','text','/')}{input('Host 头','transport.host')}{input('Early Data','transport.max_early_data','number')}</>}
+        {transport==='grpc'&&<>{input('服务名','transport.service_name')}{toggle('Multi Mode',!!inOptions.transport?.multi_mode,v=>setOpt('transport.multi_mode',v))}</>}
+        {toggle('多路复用',mux,v=>setOpt('multiplex',v?{...(inOptions.multiplex||{}),enabled:true}:undefined))}
+        {mux&&toggle('Brutal',brutal,v=>setOpt('multiplex.brutal',v?{...(inOptions.multiplex?.brutal||{}),enabled:true}:undefined))}
+        {mux&&brutal&&<><label className="grid gap-1.5 text-sm font-medium">Brutal 上行<Input type="number" min={0} value={inOptions.multiplex.brutal.up_mbps ?? ''} onChange={e=>setOpt('multiplex.brutal',{...inOptions.multiplex.brutal,up_mbps:Number(e.target.value)})}/></label><label className="grid gap-1.5 text-sm font-medium">Brutal 下行<Input type="number" min={0} value={inOptions.multiplex.brutal.down_mbps ?? ''} onChange={e=>setOpt('multiplex.brutal',{...inOptions.multiplex.brutal,down_mbps:Number(e.target.value)})}/></label></>}
+      </>)}
+    </>
+  }
 
   return (
     <div className="space-y-4">
@@ -376,37 +576,22 @@ export function AdminSingbox() {
         {/* 1. 入站代理 */}
         <TabsContent value="inbounds" className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs text-muted-foreground">
-              高频动作行内直达，低频操作归入「更多」；批量操作在勾选后出现
+            <div className="flex flex-wrap items-center gap-2">
+              <Input aria-label="搜索入站" placeholder="名称、协议或服务器" value={inboundSearch} onChange={e=>setInboundSearch(e.target.value)} className="w-auto max-w-full"/>
+              <Select aria-label="筛选服务器" value={inboundScope===null?'all':String(inboundScope)} onChange={e=>setInboundScope(e.target.value==='all'?null:Number(e.target.value))}><option value="all">所有服务器</option><option value="0">面板本机</option>{servers.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</Select>
             </div>
             <div className="flex items-center gap-2">
-              {selectedIds.length > 0 && (
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  onClick={async () => {
-                    for (const id of selectedIds) {
-                      try {
-                        await apiDelete(`/api/admin/sb/inbounds/${id}`)
-                      } catch {}
-                    }
-                    setSelectedIds([])
-                    toast.success('已批量删除所选入站')
-                    load()
-                  }}
-                >
-                  <Trash2 className="h-3.5 w-3.5" /> 批量删除 ({selectedIds.length})
-                </Button>
-              )}
+              {selectedIds.length > 0 && <><Button size="sm" variant="ghost" onClick={()=>setSelectedIds([])}>清除选择</Button><DropdownMenu><DropdownMenuTrigger asChild><Button size="sm" variant="outline">批量操作（{selectedIds.length}）</Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={()=>askBatch('enable',selectedIds)}>批量启用</DropdownMenuItem><DropdownMenuItem onSelect={()=>askBatch('disable',selectedIds)}>批量停用</DropdownMenuItem><DropdownMenuSeparator/><DropdownMenuItem onSelect={()=>askBatch('remove',selectedIds)}>批量删除</DropdownMenuItem></DropdownMenuContent></DropdownMenu></>}
               <Button size="sm" onClick={() => openInboundDrawer()}>
                 <Plus className="h-3.5 w-3.5" /> 新建入站
               </Button>
             </div>
           </div>
 
-          {inbounds.length === 0 ? (
+          {!!visibleInbounds.length && <label className="flex items-center gap-2 text-sm"><Checkbox checked={visibleInbounds.every(i=>selectedIds.includes(i.id))} onCheckedChange={on=>{const ids=visibleInbounds.map(i=>i.id);setSelectedIds(prev=>on?[...new Set([...prev,...ids])]:prev.filter(id=>!ids.includes(id)))}}/>全选当前结果</label>}
+          {visibleInbounds.length === 0 ? (
             <EmptyState
-              title="暂无入站配置"
+              title={inbounds.length ? "没有符合条件的入站" : "暂无入站配置"}
               action={
                 <Button size="sm" onClick={() => openInboundDrawer()}>
                   <Plus className="h-3.5 w-3.5" /> 新建入站
@@ -415,7 +600,7 @@ export function AdminSingbox() {
             />
           ) : (
             <Card className="divide-y divide-border">
-              {inbounds.map((item) => (
+              {visibleInbounds.map((item) => (
                 <div
                   key={item.id}
                   className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
@@ -468,6 +653,7 @@ export function AdminSingbox() {
                     <Button variant="outline" size="sm" onClick={() => openInboundDrawer(item)}>
                       <Edit3 className="h-3.5 w-3.5" /> 编辑
                     </Button>
+                    <Button variant="ghost" size="sm" onClick={()=>{setTopologyId(item.id);setReturnToInbound(true);setTab('topology')}}>查看链路</Button>
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button variant="ghost" size="icon" aria-label={`更多操作 ${item.tag}`}>
@@ -493,15 +679,7 @@ export function AdminSingbox() {
                         <DropdownMenuSeparator />
                         <DropdownMenuItem
                           destructive
-                          onClick={async () => {
-                            try {
-                              await apiDelete(`/api/admin/sb/inbounds/${item.id}`)
-                              toast.success('已删除入站')
-                              load()
-                            } catch (e: any) {
-                              toast.error(e?.message || '删除失败')
-                            }
-                          }}
+                          onSelect={()=>askBatch('remove',[item.id])}
                         >
                           <Trash2 className="h-3.5 w-3.5" /> 删除入站
                         </DropdownMenuItem>
@@ -570,125 +748,63 @@ export function AdminSingbox() {
             <div className="text-xs text-muted-foreground">
               箭头指示下一跳方向；有效链路显示单光点动效（不代表实时流量），停用或缺失链路保持静态
             </div>
-            <Button size="sm" onClick={() => openEgressDrawer()}>
+            <div className="flex flex-wrap items-center gap-2"><Button variant="outline" size="sm" onClick={()=>setDrawerType('import')}>粘贴批量导入</Button><Button size="sm" onClick={() => openEgressDrawer()}>
               <Plus className="h-3.5 w-3.5" /> 新建代理出口
-            </Button>
+            </Button></div>
           </div>
 
           <Card className="p-4 space-y-3">
-            <h2 className="text-sm font-semibold">入口 → 出口链路视图</h2>
-            {inbounds.length === 0 ? (
-              <EmptyState title="暂无链路" />
-            ) : (
-              <div className="space-y-2.5">
-                {inbounds.map((ib) => {
-                  const eg = ib.egress_id ? egressMap.get(ib.egress_id) : null
-                  const isActiveFlow = ib.enabled && (!ib.egress_id || Boolean(eg && eg.enabled !== false))
-                  return (
-                    <div
-                      key={ib.id}
-                      className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2.5 text-xs"
-                    >
-                      <span className="rounded bg-card px-2.5 py-1 font-medium border border-border">
-                        {ib.tag} ({ib.type})
-                      </span>
-                      <span className="relative inline-flex w-14 items-center justify-center text-muted-foreground">
-                        <svg viewBox="0 0 56 16" className="h-4 w-14 overflow-visible">
-                          <line
-                            x1="2"
-                            y1="8"
-                            x2="48"
-                            y2="8"
-                            stroke="currentColor"
-                            strokeWidth="1.5"
-                            strokeDasharray={isActiveFlow ? undefined : '3 3'}
-                          />
-                          <polyline
-                            points="44,4 50,8 44,12"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.5"
-                          />
-                          {isActiveFlow && (
-                            <circle
-                              r="2.8"
-                              fill="var(--status-ok)"
-                              className="qz-flow-pulse"
-                              style={{ offsetPath: 'path("M 2 8 L 48 8")' }}
-                            />
-                          )}
-                        </svg>
-                      </span>
-                      <span className="rounded bg-card px-2.5 py-1 font-medium border border-border">
-                        {eg ? `${eg.name} (${eg.type})` : '直连出站 (direct)'}
-                      </span>
-                      {!ib.enabled && <Badge variant="default">已停用</Badge>}
-                    </div>
-                  )
-                })}
-              </div>
-            )}
+            <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-sm font-semibold">入口 → 出口链路视图</h2>{returnToInbound&&<Button variant="ghost" size="sm" onClick={()=>{setTab('inbounds');setReturnToInbound(false)}}>返回入站代理</Button>}</div>
+            {inbounds.length===0?<EmptyState title="暂无链路"/>:<>
+              <Select aria-label="当前入站" value={topologyId&&inbounds.some(i=>i.id===topologyId)?String(topologyId):String(inbounds[0].id)} onChange={e=>setTopologyId(Number(e.target.value))}>
+                {inbounds.map(ib=><option key={ib.id} value={ib.id}>{ib.tag}</option>)}
+              </Select>
+              {(() => {
+                const selected = inbounds.find(i=>i.id===topologyId)||inbounds[0]
+                const {labels,active} = trace(selected)
+                return <ol aria-label={selected.tag+' 链路方向'} className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2.5 text-xs">
+                  {labels.map((l,i)=><li key={i} className="flex items-center gap-2">{i>0&&axis(active)}<span className="break-all rounded border border-border bg-card px-2.5 py-1 font-medium">{l}</span></li>)}
+                </ol>
+              })()}
+            </>}
           </Card>
 
+          {egresses.length>0 && <div className="flex flex-wrap items-center gap-3 text-sm"><label className="flex items-center gap-2"><Checkbox checked={egresses.every(eg=>selectedEgressIds.includes(eg.id))} onCheckedChange={on=>setSelectedEgressIds(on?egresses.map(eg=>eg.id):[])}/>全选出口</label>{selectedEgressIds.length>0&&<><Button size="sm" variant="ghost" onClick={()=>setSelectedEgressIds([])}>清除出口选择</Button><Button size="sm" variant="outline" onClick={()=>askBatch('egress-remove',selectedEgressIds)}>删除所选出口（{selectedEgressIds.length}）</Button></>}</div>}
           {egresses.length > 0 && (
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               {egresses.map((eg) => (
-                <Card key={eg.id} className="flex items-center justify-between gap-3 p-4 text-xs">
-                  <div>
+                <Card key={eg.id} className="flex flex-wrap items-center justify-between gap-3 p-4 text-xs">
+                  <Checkbox aria-label={`选择出口 ${eg.name}`} checked={selectedEgressIds.includes(eg.id)} onCheckedChange={on=>setSelectedEgressIds(prev=>on?[...prev,eg.id]:prev.filter(id=>id!==eg.id))}/>
+                  <div className="min-w-0 flex-1 break-all">
                     <div className="font-semibold text-sm">{eg.name}</div>
                     <div className="text-muted-foreground font-mono">
                       {eg.type}://{eg.host}:{eg.port}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={async () => {
-                        try {
-                          const res = await apiPost<any>(`/api/admin/sb/egresses/${eg.id}/test`, {})
-                          toast.success(res?.ok === false ? `测试失败：${res?.error}` : `出口连通正常${res?.latency_ms ? ` (${res.latency_ms}ms)` : ''}`)
-                        } catch (e: any) {
-                          toast.error(e?.message || '出口测试失败')
-                        }
-                      }}
-                    >
-                      测试
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={async () => {
-                        try {
-                          await apiPost(`/api/admin/sb/egresses/${eg.id}/clone`, {})
-                          toast.success('已克隆出口代理')
-                          load()
-                        } catch (e: any) {
-                          toast.error(e?.message || '克隆失败')
-                        }
-                      }}
-                    >
-                      克隆
-                    </Button>
-                    <Button variant="outline" size="sm" onClick={() => openEgressDrawer(eg)}>
-                      编辑
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      aria-label={`删除出口 ${eg.name}`}
-                      onClick={async () => {
-                        try {
-                          await apiDelete(`/api/admin/sb/egresses/${eg.id}`)
-                          toast.success('已删除出口')
-                          load()
-                        } catch (e: any) {
-                          toast.error(e?.message || '删除失败')
-                        }
-                      }}
-                    >
-                      <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
-                    </Button>
+                    <Button variant="outline" size="sm" onClick={()=>openEgressDrawer(eg)}>编辑</Button>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={`${eg.name} 更多操作`}><MoreHorizontal className="h-4 w-4"/></Button></DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem onSelect={async()=>{
+                          try {
+                            const result=await apiPost<{ok:boolean;latency_ms?:number}>(`/api/admin/sb/egresses/${eg.id}/test`,{})
+                            if(result?.ok===true) toast.success(`出口连通正常${typeof result.latency_ms==='number'?`（${result.latency_ms} 毫秒）`:''}`)
+                            else toast.error('出口连通检测未通过。')
+                          }catch{toast.error('无法完成出口连通检测。')}
+                        }}>连通检测</DropdownMenuItem>
+                        <DropdownMenuItem onSelect={async()=>{
+                          try {
+                            const cloned=await apiPost<{id:number}>(`/api/admin/sb/egresses/${eg.id}/clone`,{})
+                            if(!cloned?.id) return toast.error('未确认克隆结果，请刷新列表核对。')
+                            toast.success('已克隆出口代理')
+                            await load()
+                          }catch{toast.error('克隆失败。')}
+                        }}>克隆</DropdownMenuItem>
+                        <DropdownMenuSeparator/>
+                        <DropdownMenuItem destructive onSelect={()=>askBatch('egress-remove',[eg.id])}>删除</DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   </div>
                 </Card>
               ))}
@@ -700,7 +816,7 @@ export function AdminSingbox() {
         <TabsContent value="preview">
           <Card className="p-4 space-y-3">
             <div className="flex items-center justify-between">
-              <div className="text-xs text-muted-foreground">当前生成的 sing-box 运行配置预览</div>
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">预览服务器<Select aria-label="预览服务器" value={previewServer} onChange={e=>setPreviewServer(Number(e.target.value))}><option value="0">面板本机</option>{servers.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</Select></label>
               <Button variant="outline" size="sm" onClick={loadPreview}>
                 <RefreshCw className="h-3.5 w-3.5" /> 重新生成
               </Button>
@@ -712,8 +828,31 @@ export function AdminSingbox() {
         </TabsContent>
       </Tabs>
 
-      {/* 单一独立抽屉：入站 / TLS / 出口编辑 */}
-      <Sheet open={drawerType !== null} onOpenChange={(o) => !o && setDrawerType(null)}>
+      <ConfirmDialog open={removeIds.length>0} onOpenChange={o=>{if(!o&&!batchLock.current)setRemoveIds([])}} destructive={batchAction.endsWith('remove')} loading={removing}
+        title={`确认${batchAction==='enable'?'启用':batchAction==='disable'?'停用':'删除'} ${removeIds.length} 个${batchAction==='egress-remove'?'代理出口':'入站'}？`}
+        description={batchAction==='egress-remove'?'正在被入站使用的出口不会删除。':'此操作可能影响所选入站关联的节点或中转，包括其他筛选结果中的选项。'}
+        onConfirm={async()=>{
+          if(batchLock.current)return
+          batchLock.current=true;setRemoving(true)
+          const failed:number[]=[]
+          const egress=batchAction==='egress-remove'
+          const deleting=batchAction.endsWith('remove')
+          try{
+            for (const id of removeIds) {
+              try{
+                const path=`/api/admin/sb/${egress?'egresses':'inbounds'}/${id}`
+                if(deleting) await apiDelete(path)
+                else await apiPut(path,{enabled:batchAction==='enable'})
+              }catch{failed.push(id)}
+            }
+            if(failed.length)toast.error(`已处理 ${removeIds.length-failed.length} 项，失败 ${failed.length} 项。`)
+            else toast.success(`已处理 ${removeIds.length} 项`)
+            const selection=egress?setSelectedEgressIds:setSelectedIds
+            selection(prev=>prev.filter(id=>!removeIds.includes(id)||failed.includes(id)))
+            setRemoveIds([]);await load()
+          }finally{batchLock.current=false;setRemoving(false)}
+        }}/>
+      <Sheet open={drawerType !== null} onOpenChange={o=>{if(!o&&!importLock.current)closeDrawer()}}>
         <SheetContent size="lg">
           {drawerType === 'inbound' && (
             <>
@@ -722,136 +861,7 @@ export function AdminSingbox() {
                 <SheetDescription>按协议条件显示对应传输、TLS、Realm 与出口配置</SheetDescription>
               </SheetHeader>
               <SheetBody className="space-y-4">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="ib-tag">入站标识 (tag)</Label>
-                    <Input
-                      id="ib-tag"
-                      value={inForm.tag || ''}
-                      onChange={(e) => setInForm({ ...inForm, tag: e.target.value })}
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="ib-proto">协议</Label>
-                    <Select
-                      id="ib-proto"
-                      value={inForm.type || 'vless'}
-                      onChange={(e) => setInForm({ ...inForm, type: e.target.value })}
-                    >
-                      <option value="vless">VLESS</option>
-                      <option value="vmess">VMess</option>
-                      <option value="trojan">Trojan</option>
-                      <option value="hysteria2">Hysteria2</option>
-                      <option value="shadowsocks">Shadowsocks</option>
-                      <option value="anytls">AnyTLS</option>
-                      <option value="tuic">TUIC</option>
-                    </Select>
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="ib-port">监听端口</Label>
-                    <Input
-                      id="ib-port"
-                      type="number"
-                      value={inForm.listen_port ?? 443}
-                      onChange={(e) =>
-                        setInForm({ ...inForm, listen_port: Number(e.target.value) || 443 })
-                      }
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="ib-srv">部署服务器</Label>
-                    <Select
-                      id="ib-srv"
-                      value={String(inForm.server_id || 0)}
-                      onChange={(e) => setInForm({ ...inForm, server_id: Number(e.target.value) })}
-                    >
-                      <option value="0">面板本机</option>
-                      {servers.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name}
-                        </option>
-                      ))}
-                    </Select>
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="ib-tls">关联 TLS 配置</Label>
-                    <Select
-                      id="ib-tls"
-                      value={String(inForm.tls_id || 0)}
-                      onChange={(e) => setInForm({ ...inForm, tls_id: Number(e.target.value) })}
-                    >
-                      <option value="0">不使用 TLS</option>
-                      {tlsList.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name} ({t.mode})
-                        </option>
-                      ))}
-                    </Select>
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="ib-eg">出站链路</Label>
-                    <Select
-                      id="ib-eg"
-                      value={String(inForm.egress_id || 0)}
-                      onChange={(e) => setInForm({ ...inForm, egress_id: Number(e.target.value) })}
-                    >
-                      <option value="0">直连出站 (direct)</option>
-                      {egresses.map((e) => (
-                        <option key={e.id} value={e.id}>
-                          {e.name} ({e.type})
-                        </option>
-                      ))}
-                    </Select>
-                  </div>
-                </div>
-
-                {/* Hysteria2 专项字段：Realm 地址与 Realm ID */}
-                {inForm.type === 'hysteria2' && (
-                  <div className="grid grid-cols-1 gap-3 rounded-lg border border-border bg-muted/30 p-3 sm:grid-cols-2">
-                    <div className="space-y-1.5">
-                      <Label htmlFor="ib-realm-host">Realm 中转地址（可选）</Label>
-                      <Input
-                        id="ib-realm-host"
-                        value={inForm.realm_host || ''}
-                        onChange={(e) => setInForm({ ...inForm, realm_host: e.target.value })}
-                        placeholder="relay.example.com:8443"
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="ib-realm-id">Realm ID（可选）</Label>
-                      <Input
-                        id="ib-realm-id"
-                        value={inForm.realm_id || ''}
-                        onChange={(e) => setInForm({ ...inForm, realm_id: e.target.value })}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {inForm.type === 'vless' && (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="space-y-1.5">
-                      <Label htmlFor="ib-flow">Flow</Label>
-                      <Select
-                        id="ib-flow"
-                        value={inForm.flow || ''}
-                        onChange={(e) => setInForm({ ...inForm, flow: e.target.value })}
-                      >
-                        <option value="xtls-rprx-vision">xtls-rprx-vision</option>
-                        <option value="">无</option>
-                      </Select>
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="ib-ws">WS 路径（可选）</Label>
-                      <Input
-                        id="ib-ws"
-                        value={inForm.ws_path || ''}
-                        onChange={(e) => setInForm({ ...inForm, ws_path: e.target.value })}
-                        placeholder="/ws"
-                      />
-                    </div>
-                  </div>
-                )}
+                {renderInboundFields()}
               </SheetBody>
               <SheetFooter>
                 <Button variant="outline" onClick={() => setDrawerType(null)}>
@@ -960,6 +970,17 @@ export function AdminSingbox() {
             </>
           )}
 
+          {drawerType === 'import' && <>
+            <SheetHeader><SheetTitle>粘贴导入代理出口</SheetTitle><SheetDescription>先解析，再核对类型和名称。未通过解析的行不会导入。</SheetDescription></SheetHeader>
+            <SheetBody className="space-y-3">
+              <label className="grid gap-1.5 text-sm">代理出口链接或地址列表<Textarea value={importText} disabled={importBusy} autoComplete="off" onChange={e=>{setImportText(e.target.value);setImportPreview(null)}}/></label>
+              <Button variant="outline" disabled={importBusy||!importText.trim()} onClick={parseEgress}>解析</Button>
+              {importPreview?.errors.map(x=><p key={x.line} className="text-sm">第 {x.line} 行：无法解析</p>)}
+              {!!importPreview?.truncated&&<p className="text-sm">超出的 {importPreview.truncated} 行未解析，请另行导入。</p>}
+              {importPreview?.items.map((item,index)=><div key={index} className="space-y-1 rounded-md border p-3 text-sm"><label className="grid gap-1.5">出口名称 · 第 {index+1} 项<Input disabled={importBusy} value={item.name} onChange={e=>setImportPreview(prev=>prev&&({...prev,items:prev.items.map((x,i)=>i===index?{...x,name:e.target.value}:x)}))}/></label><p className="break-all">{item.type}{item.type_guessed?'（推断）':''} · {item.host}:{item.port}{item.tls_enabled?' · TLS':''}</p></div>)}
+            </SheetBody>
+            <SheetFooter><Button variant="outline" disabled={importBusy} onClick={closeDrawer}>取消</Button><Button disabled={importBusy||!importPreview?.items.length} onClick={importEgress}>确认导入 {importPreview?.items.length||0} 条</Button></SheetFooter>
+          </>}
           {drawerType === 'egress' && (
             <>
               <SheetHeader>
@@ -981,13 +1002,10 @@ export function AdminSingbox() {
                     <Select
                       id="eg-proto"
                       value={egForm.type || 'socks'}
-                      onChange={(e) => setEgForm({ ...egForm, type: e.target.value })}
+                      onChange={(e) => setEgForm({ ...egForm, type: e.target.value, ...(e.target.value==='http'?{udp_mode:egForm.udp_mode==='passthrough'?'':egForm.udp_mode}:{tls_enabled:false,tls_insecure:false}) })}
                     >
                       <option value="socks">SOCKS5</option>
                       <option value="http">HTTP</option>
-                      <option value="shadowsocks">Shadowsocks</option>
-                      <option value="vless">VLESS</option>
-                      <option value="trojan">Trojan</option>
                     </Select>
                   </div>
                   <div className="space-y-1.5">
@@ -1003,10 +1021,26 @@ export function AdminSingbox() {
                     <Input
                       id="eg-port"
                       type="number"
-                      value={egForm.port ?? 1080}
-                      onChange={(e) => setEgForm({ ...egForm, port: Number(e.target.value) || 1080 })}
+                      min={1}
+                      max={65535}
+                      value={egForm.port ?? ''}
+                      onChange={(e) => setEgForm({ ...egForm, port: e.target.value === '' ? undefined : Number(e.target.value) })}
                     />
                   </div>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="grid gap-1.5 text-sm">用户名<Input value={egForm.username||''} onChange={e=>setEgForm(f=>({...f,username:e.target.value}))} autoComplete="off"/></label>
+                  <label className="grid gap-1.5 text-sm">密码<Input type="password" value={egForm.password||''} onChange={e=>setEgForm(f=>({...f,password:e.target.value}))} autoComplete="new-password"/></label>
+                  <label className="grid gap-1.5 text-sm">UDP 策略<Select value={egForm.udp_mode||''} onChange={e=>setEgForm(f=>({...f,udp_mode:e.target.value}))}><option value="">自动（按类型）</option>{egForm.type==='socks'&&<option value="passthrough">透传</option>}<option value="block">阻断 UDP</option></Select></label>
+                  <label className="grid gap-1.5 text-sm">连接超时（毫秒）<Input type="number" min={0} max={60000} placeholder="0 使用默认" value={egForm.connect_timeout_ms??''} onChange={e=>setEgForm(f=>({...f,connect_timeout_ms:e.target.value===''?undefined:Number(e.target.value)}))}/></label>
+                  {egForm.type==='http'&&<>
+                    <div className="flex items-center justify-between gap-2 text-sm">TLS 加密<Switch aria-label="TLS 加密" checked={!!egForm.tls_enabled} onCheckedChange={tls_enabled=>setEgForm(f=>({...f,tls_enabled,...(!tls_enabled?{tls_insecure:false}:{} )}))}/></div>
+                    {egForm.tls_enabled&&<>
+                      <label className="grid gap-1.5 text-sm">SNI<Input value={egForm.sni||''} onChange={e=>setEgForm(f=>({...f,sni:e.target.value}))}/></label>
+                      <label className="grid gap-1.5 text-sm">信任证书<Select value={egForm.tls_cert_id||0} onChange={e=>setEgForm(f=>({...f,tls_cert_id:Number(e.target.value)}))}><option value="0">系统信任库</option>{certs.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</Select></label>
+                      {egForm.tls_insecure&&<div className="space-y-1 text-xs"><p>此出口当前跳过 TLS 验证。可恢复验证后保存。</p><Button size="sm" variant="outline" onClick={()=>setEgForm(f=>({...f,tls_insecure:false}))}>恢复证书验证</Button></div>}
+                    </>}
+                  </>}
                 </div>
               </SheetBody>
               <SheetFooter>

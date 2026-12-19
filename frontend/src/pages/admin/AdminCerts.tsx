@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Copy, Download, FileCheck2, Plus, RefreshCw, RotateCw, Trash2 } from 'lucide-react'
-import { apiDelete, apiDownload, apiList, apiPost } from '@/api'
+import { apiDelete, apiDownload, apiList, apiPost, apiPut } from '@/api'
 import { copyText } from '@/utils/clipboard'
 import { fmtDate } from '@/utils/format'
 import { useToast } from '@/contexts/ToastContext'
@@ -8,6 +8,8 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Select } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
@@ -33,6 +35,9 @@ interface CertItem {
   days_left?: number
   status?: string
   auto_renew?: boolean
+  acme_method?: string
+  acme_profile?: string
+  decrypt_failed?: boolean
   last_error?: string
 }
 
@@ -47,10 +52,71 @@ export function AdminCerts() {
   const [name, setName] = useState('')
   const [domain, setDomain] = useState('')
   const [sans, setSans] = useState('')
+  const [method, setMethod] = useState<'dns-cf'|'http-01'|'webroot'>('dns-cf')
+  const [webroot, setWebroot] = useState('')
+  const [profile, setProfile] = useState<'auto'|'compatible'|'modern'>('auto')
+  const [days, setDays] = useState('365')
+
   const [certPem, setCertPem] = useState('')
   const [keyPem, setKeyPem] = useState('')
   const [saving, setSaving] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<CertItem | null>(null)
+  const [manage, setManage] = useState<{ mode: 'metadata' | 'reissue'; cert: CertItem } | null>(null)
+  const [manageName,setManageName] = useState('')
+  const [manageRenew,setManageRenew] = useState(false)
+  const [manageMethod,setManageMethod] = useState('')
+  const [manageProfile,setManageProfile] = useState('')
+  const [manageWebroot,setManageWebroot] = useState('')
+  const [manageBusy,setManageBusy] = useState(false)
+  const manageLock=useRef(false)
+
+  const openManage = (mode:'metadata'|'reissue', cert:CertItem) => {
+    if (manageLock.current) return
+    setManageName(cert.name)
+    setManageRenew(cert.auto_renew === true)
+    setManageMethod(cert.acme_method || 'dns-cf')
+    setManageProfile(cert.acme_profile || 'auto')
+    setManageWebroot('')
+    setManage({mode,cert})
+  }
+
+  const saveManagement = async () => {
+    if (!manage || manageLock.current) return
+    const {mode,cert}=manage
+    if (mode==='metadata' && !manageName.trim()) return toast.error('请填写备注名。')
+    if (mode==='reissue') {
+      if (!cert.domain || !['dns-cf','http-01','webroot'].includes(manageMethod) || !['auto','compatible','modern'].includes(manageProfile)) return toast.error('请核对域名、验证方式和兼容策略。')
+      if (manageMethod==='webroot'&&!manageWebroot.trim()) return toast.error('请填写站点根目录。')
+      if (manageMethod!=='dns-cf'&&cert.domain.startsWith('*.')) return toast.error('通配符域名须使用 DNS 验证。')
+    }
+    manageLock.current=true;setManageBusy(true)
+    try {
+      const path=`/api/admin/certs/${cert.id}`
+      const result=mode==='metadata'
+        ? await apiPut<CertItem>(path,{name:manageName.trim(),...(cert.source==='acme'?{auto_renew:manageRenew}:{})})
+        : await apiPost<CertItem>(`${path}/reissue`,{method:manageMethod,acme_profile:manageProfile,...(manageMethod==='webroot'?{webroot:manageWebroot.trim()}:{})},{timeoutMs:5*60_000})
+      if (result?.id!==cert.id) { toast.error('未能确认结果，请返回列表刷新核对。'); return }
+      setCerts(list=>list.map(item=>item.id===result.id?result:item))
+      toast.success(mode==='metadata'?'证书设置已保存':'证书已重新签发')
+      setManage(null)
+      setManageWebroot('')
+    } catch {
+      toast.error(mode==='metadata'?'保存证书设置失败。':'重新签发未完成，请检查验证方式和证书记录后再试。')
+    } finally { manageLock.current=false;setManageBusy(false) }
+  }
+
+  const renewNow = async (cert:CertItem) => {
+    if (manageLock.current) return
+    manageLock.current=true;setManageBusy(true)
+    try {
+      const result=await apiPost<CertItem>(`/api/admin/certs/${cert.id}/renew`,undefined,{timeoutMs:5*60_000})
+      if (result?.id!==cert.id) return toast.error('未能确认续期结果，请刷新核对。')
+      setCerts(list=>list.map(item=>item.id===result.id?result:item))
+      toast.success('证书已续期')
+    } catch { toast.error('续期失败，请检查验证设置和证书记录。') }
+    finally { manageLock.current=false;setManageBusy(false) }
+  }
+
 
   const load = async () => {
     setLoading(true)
@@ -69,7 +135,19 @@ export function AdminCerts() {
     load()
   }, [])
 
+  const openCreate = () => {
+    setMode('acme')
+    setName(''); setDomain(''); setSans(''); setCertPem(''); setKeyPem('')
+    setMethod('dns-cf'); setWebroot(''); setProfile('auto'); setDays('365')
+    setDrawerOpen(true)
+  }
+
   const handleCreate = async () => {
+    if (mode === 'paste' && (!name.trim() || !certPem.trim() || !keyPem.trim())) return toast.error('请填写名称、证书链和私钥。')
+    if (mode !== 'paste' && !domain.trim()) return toast.error('请填写域名。')
+    if (mode === 'acme' && method === 'webroot' && !webroot.trim()) return toast.error('请填写站点根目录。')
+    if (mode === 'acme' && method !== 'dns-cf' && domain.trim().startsWith('*.')) return toast.error('通配符域名须使用 DNS 验证。')
+    if (mode === 'selfsigned' && (!Number.isInteger(Number(days)) || Number(days) < 1 || Number(days) > 3650)) return toast.error('有效期须为 1–3650 天。')
     setSaving(true)
     try {
       const sanList = sans
@@ -79,25 +157,26 @@ export function AdminCerts() {
       if (mode === 'acme') {
         await apiPost(
           '/api/admin/certs/acme',
-          { name: name.trim() || domain.trim(), domain: domain.trim(), method: 'dns-cf' },
+          { name: name.trim() || domain.trim(), domain: domain.trim(), method, acme_profile: profile, ...(method === 'webroot' ? { webroot: webroot.trim() } : {}) },
           { timeoutMs: 5 * 60_000 },
         )
       } else if (mode === 'selfsigned') {
         await apiPost('/api/admin/certs/self-signed', {
           name: name.trim() || domain.trim(),
           server_name: domain.trim(),
-          days: 365,
+          days: Number(days),
           sans: sanList,
         })
       } else {
         await apiPost('/api/admin/certs/paste', {
           name: name.trim(),
-          cert_pem: certPem,
-          key_pem: keyPem,
+          certificate: certPem,
+          key: keyPem,
         })
       }
       toast.success('证书已创建')
       setDrawerOpen(false)
+      setCertPem(''); setKeyPem('')
       load()
     } catch (e: any) {
       toast.error(e?.message || '创建证书失败')
@@ -125,7 +204,7 @@ export function AdminCerts() {
           <Button variant="outline" size="sm" onClick={load}>
             <RefreshCw className="h-3.5 w-3.5" /> 刷新
           </Button>
-          <Button size="sm" onClick={() => setDrawerOpen(true)}>
+          <Button size="sm" onClick={openCreate}>
             <Plus className="h-3.5 w-3.5" /> 新建 / 导入证书
           </Button>
         </div>
@@ -142,6 +221,7 @@ export function AdminCerts() {
                   <FileCheck2 size={16} className="text-muted-foreground" />
                   <strong className="text-sm">{c.name}</strong>
                   {c.source && <Badge variant="outline">{c.source}</Badge>}
+                  {c.source==='acme' && typeof c.auto_renew==='boolean' && <Badge variant="outline">自动续期：{c.auto_renew?'开启':'关闭'}</Badge>}
                   {c.not_after && (
                     <Badge
                       variant={
@@ -183,22 +263,11 @@ export function AdminCerts() {
               </div>
 
               <div className="qn-actions">
-                {c.source === 'acme' && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() =>
-                      apiPost(`/api/admin/certs/${c.id}/renew`, undefined, { timeoutMs: 5 * 60_000 })
-                        .then(() => {
-                          toast.success('已发起续期')
-                          load()
-                        })
-                        .catch((e) => toast.error(e?.message || '续期失败'))
-                    }
-                  >
-                    <RotateCw className="h-3.5 w-3.5" /> 续期
-                  </Button>
-                )}
+                <Button variant="outline" size="sm" disabled={manageBusy||c.decrypt_failed} onClick={()=>openManage('metadata',c)}>编辑设置</Button>
+                {c.source === 'acme' && <>
+                  <Button variant="outline" size="sm" disabled={manageBusy} onClick={()=>renewNow(c)}><RotateCw className="h-3.5 w-3.5" /> 续期</Button>
+                  <Button variant="ghost" size="sm" disabled={manageBusy} onClick={()=>openManage('reissue',c)}>重新签发</Button>
+                </>}
                 <Button
                   variant="outline"
                   size="sm"
@@ -224,7 +293,7 @@ export function AdminCerts() {
         </div>
       )}
 
-      <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
+      <Sheet open={drawerOpen} onOpenChange={open=>{if(saving)return;setDrawerOpen(open);if(!open){setCertPem('');setKeyPem('')}}}>
         <SheetContent size="md">
           <SheetHeader>
             <SheetTitle>新建 / 导入证书</SheetTitle>
@@ -250,11 +319,22 @@ export function AdminCerts() {
                     <Label htmlFor="ct-domain">域名</Label>
                     <Input id="ct-domain" value={domain} onChange={(e) => setDomain(e.target.value)} />
                   </div>
+                  {mode === 'acme' && <>
+                    <div className="qn-field qn-wide"><Label htmlFor="ct-method">验证方式</Label><Select id="ct-method" value={method} onChange={e=>setMethod(e.target.value as typeof method)}>
+                      <option value="dns-cf">Cloudflare DNS（DNS-01）</option><option value="http-01">HTTP-01 独立验证</option><option value="webroot">Webroot（网站根目录）</option>
+                    </Select></div>
+                    {method==='webroot'&&<div className="qn-field qn-wide"><Label htmlFor="ct-webroot">站点根目录</Label><Input id="ct-webroot" value={webroot} onChange={e=>setWebroot(e.target.value)}/></div>}
+                    <div className="qn-field qn-wide"><Label htmlFor="ct-profile">证书兼容策略</Label><Select id="ct-profile" value={profile} onChange={e=>setProfile(e.target.value as typeof profile)}>
+                      <option value="auto">自动</option><option value="compatible">兼容优先</option><option value="modern">现代客户端</option>
+                    </Select></div>
+                    <p className="qn-wide text-xs text-muted-foreground">{method==='dns-cf'?'Cloudflare 凭据由系统设置管理。':'需由面板主机对公网提供验证；通配符域名只支持 DNS 验证。'}</p>
+                  </>}
                   {mode === 'selfsigned' && (
+                    <>
                     <div className="qn-field qn-wide">
                       <Label htmlFor="ct-sans">附加 SAN（可选）</Label>
                       <Textarea id="ct-sans" rows={2} value={sans} onChange={(e) => setSans(e.target.value)} />
-                    </div>
+                    </div><div className="qn-field qn-wide"><Label htmlFor="ct-days">有效天数</Label><Input id="ct-days" type="number" min={1} max={3650} value={days} onChange={e=>setDays(e.target.value)}/></div></>
                   )}
                 </>
               )}
@@ -273,8 +353,31 @@ export function AdminCerts() {
             </div>
           </SheetBody>
           <SheetFooter>
-            <Button variant="outline" onClick={() => setDrawerOpen(false)}>取消</Button>
+            <Button variant="outline" disabled={saving} onClick={() => {setDrawerOpen(false);setCertPem('');setKeyPem('')}}>返回证书列表</Button>
             <Button onClick={handleCreate} disabled={saving}>{saving ? '处理中…' : '创建证书'}</Button>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
+
+      <Sheet open={!!manage} onOpenChange={open=>{if(!open&&!manageLock.current){setManage(null);setManageWebroot('')}}}>
+        <SheetContent size="md">
+          <SheetHeader>
+            <SheetTitle>{manage?.mode==='metadata'?'编辑证书设置':'重新签发 ACME 证书'}</SheetTitle>
+            <SheetDescription>{manage?.mode==='metadata'?'只更新备注名和续期设置，不更换证书。':`为 ${manage?.cert.domain||'当前证书'} 重新签发。成功后替换原证书，保留原证书 ID 和 TLS 引用。`}</SheetDescription>
+          </SheetHeader>
+          <SheetBody className="space-y-4">
+            {manage?.mode==='metadata' ? <>
+              <label className="grid gap-1.5 text-sm">备注名<Input value={manageName} disabled={manageBusy} onChange={e=>setManageName(e.target.value)}/></label>
+              {manage.cert.source==='acme'&&<label className="flex items-center gap-2 text-sm"><Switch aria-label="自动续期" checked={manageRenew} disabled={manageBusy} onCheckedChange={setManageRenew}/>自动续期</label>}
+            </> : <>
+              <label className="grid gap-1.5 text-sm">验证方式<Select value={manageMethod} disabled={manageBusy} onChange={e=>setManageMethod(e.target.value)}><option value="dns-cf">Cloudflare DNS（DNS-01）</option><option value="http-01">HTTP-01 独立验证</option><option value="webroot">Webroot（网站根目录）</option></Select></label>
+              {manageMethod==='webroot'&&<label className="grid gap-1.5 text-sm">站点根目录<Input value={manageWebroot} disabled={manageBusy} onChange={e=>setManageWebroot(e.target.value)}/></label>}
+              <label className="grid gap-1.5 text-sm">证书兼容策略<Select value={manageProfile} disabled={manageBusy} onChange={e=>setManageProfile(e.target.value)}><option value="auto">自动</option><option value="compatible">兼容优先</option><option value="modern">现代客户端</option></Select></label>
+            </>}
+          </SheetBody>
+          <SheetFooter>
+            <Button variant="outline" disabled={manageBusy} onClick={()=>{setManage(null);setManageWebroot('')}}>返回证书列表</Button>
+            <Button disabled={manageBusy} onClick={saveManagement}>{manageBusy?'处理中…':manage?.mode==='metadata'?'保存设置':'确认重新签发'}</Button>
           </SheetFooter>
         </SheetContent>
       </Sheet>

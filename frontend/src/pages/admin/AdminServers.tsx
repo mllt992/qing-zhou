@@ -1,7 +1,12 @@
-import { useEffect, useState } from 'react'
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   Activity,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  ArrowDown,
+  ChevronDown,
   AlertTriangle,
   BellOff,
   CheckCircle2,
@@ -14,13 +19,15 @@ import {
   Trash2,
 } from 'lucide-react'
 import { apiDelete, apiGet, apiList, apiPost, apiPut } from '@/api'
-import { fmtBytes, fmtDateTime } from '@/utils/format'
+import { fmtBytes, fmtDateTime, toLocalDatetimeInput } from '@/utils/format'
+import { availabilityLabel, groupHealthCells, healthCellLabel, rangeSeconds, type AvailabilityHeatmap, type HealthTimeline, type TrafficStatus } from '@/utils/monitorTimeline'
 import { useToast } from '@/contexts/ToastContext'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input, SecretInput } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
+import { Select } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   Sheet,
@@ -33,6 +40,7 @@ import {
 } from '@/components/ui/sheet'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
+import { MachineTrafficHistory } from './MachineTrafficHistory'
 
 interface ServerItem {
   id: number
@@ -40,6 +48,16 @@ interface ServerItem {
   host: string
   port?: number
   domain?: string
+  host_v6?: string
+  domain_v6?: string
+  last_seen?: number
+  updated_at?: number
+  use_sudo?: boolean
+  ssh_key_path?: string
+  config_path?: string
+  systemd_unit?: string
+  sing_box_bin?: string
+  v2ray_listen?: string
   ssh_user?: string
   location?: string
   enabled?: boolean
@@ -49,7 +67,15 @@ interface ServerItem {
   probe_enabled?: boolean
   probe_version?: string
   public_visible?: boolean
-  month_traffic?: number
+  home_visibility?: 'public' | 'admin' | 'hidden'
+  public_show_traffic?: boolean
+  public_show_price?: boolean
+  provider?: string
+  spec?: string
+  price?: number
+  notes?: string
+  expiry_date?: number
+  month_traffic?: { total: number; rx: number; tx: number; sample_count: number; calibrated: boolean }
   traffic_limit_bytes?: number
   metrics?: {
     cpu_percent?: number
@@ -61,6 +87,8 @@ interface ServerItem {
     uptime?: number
     net_tx?: number
     net_rx?: number
+    ts?: number
+    tcp_connections?: number
   } | null
 }
 
@@ -74,23 +102,68 @@ interface AlertItem {
   hits?: number
 }
 
+type NodeVersion = { server_id: number; name: string; version?: string; checked_at?: number; error?: string; upgrading?: boolean; upgrade_error?: string; too_old?: boolean; upgradable?: boolean; has_vision_framing_fix?: boolean; has_transport_read_buffer_fix?: boolean; has_trojan_handshake_fix?: boolean }
+type TCPResult = { state: 'reachable' | 'unreachable' | 'unavailable'; port?: number; ms?: number; checked_at: number; reason?: string }
+const tcpReasons: Record<string, string> = {
+  server_disabled: '已停用 · 未检测',
+  no_tcp_inbound: '没有支持检测的已启用 TCP 入站',
+  target_unavailable: '未取得可检测的公网地址',
+  busy: '检测繁忙，请稍后重试',
+  connection_failed: '面板无法连通该入站端口',
+  timeout: '面板连接超时',
+}
+const tcpKey = (s: ServerItem) => [s.host, s.updated_at, s.enabled].join('|')
+type VersionReport = { nodes?: NodeVersion[]; min_supported?: string; current_release_version?: string }
+type DNSDraft = { s: ServerItem; domain: string; domain_v6: string; sync_v4: boolean; sync_v6: boolean }
+type RelayView = { enabled: boolean; per_user_enabled: boolean; cumulative_enabled: boolean }
+type MonitoringSummary = { total_servers?: number; online?: number; offline?: number; alerts_unread?: number; summary?: { total_mem_used?: number; total_mem_total?: number; total_disk_used?: number; total_disk_total?: number } }
+type AssetsDraft = Pick<ServerItem, 'provider' | 'location' | 'spec' | 'price' | 'notes' | 'expiry_date' | 'traffic_limit_bytes' | 'public_show_price' | 'public_show_traffic' | 'probe_enabled'>
+const displayBytes = (n?: number) => typeof n === 'number' && Number.isFinite(n) ? fmtBytes(n) : '—'
+const displayRate = (n?: number) => typeof n === 'number' && Number.isFinite(n) ? fmtBytes(n) + '/s' : '—'
+const displayUptime = (n?: number) => typeof n !== 'number' ? '—' : `${Math.floor(n / 86400)} 天 ${Math.floor(n % 86400 / 3600)} 小时`
+
 export function AdminServers() {
   const location = useLocation()
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const toast = useToast()
 
-  const initialTab =
-    location.pathname.includes('/monitor') || searchParams.get('tab') === 'monitor'
-      ? 'monitor'
-      : 'servers'
-  const [tab, setTab] = useState<'servers' | 'monitor'>(initialTab)
+  const { id: routeId } = useParams()
+  const tab = location.pathname.includes('/monitor') || searchParams.get('tab') === 'monitor' ? 'monitor' : 'servers'
+  const selectedId = routeId != null && /^-?\d+$/.test(routeId) ? Number(routeId) : null
   const [range, setRange] = useState<'6h' | '24h' | '7d' | '30d'>('24h')
-
+  const [availableRange, setAvailableRange] = useState<'1h' | '6h' | '24h' | '7d'>('24h')
+  const [timeline, setTimeline] = useState<HealthTimeline>()
+  const [availability, setAvailability] = useState<AvailabilityHeatmap>()
+  const [summary, setSummary] = useState<MonitoringSummary>()
+  const [monitorError, setMonitorError] = useState('')
+  const [chartError, setChartError] = useState('')
+  const [history, setHistory] = useState<TrafficStatus>()
+  const [assets, setAssets] = useState<{ id: number; name: string; local?: boolean; form: AssetsDraft } | null>(null)
+  const [assetsSaving, setAssetsSaving] = useState(false)
+  const [confirmAlerts, setConfirmAlerts] = useState(false)
+  const [confirmBusy, setConfirmBusy] = useState(false)
+  const [confirmOp, setConfirmOp] = useState<{ s: ServerItem; kind: 'rebuild' | 'upgrade' } | null>(null)
+  const [refresh, setRefresh] = useState(0)
+  const lastLoad = useRef(0)
+  const lastChart = useRef(0)
+  const [versions, setVersions] = useState<VersionReport>()
+  const [relay, setRelay] = useState<RelayView>()
+  const [relayConfirm, setRelayConfirm] = useState<boolean | null>(null)
+  const [dns, setDNS] = useState<DNSDraft | null>(null)
+  const [dnsConfirm, setDNSConfirm] = useState(false)
+  const [dnsSaving, setDNSSaving] = useState(false)
+  const [enableConfirm, setEnableConfirm] = useState<{ s: ServerItem; enabled: boolean } | null>(null)
+  const [connections, setConnections] = useState<Record<number, { status: string; ts: number }>>({})
+  const [tcpResults, setTCPResults] = useState<Record<number, TCPResult & { configKey: string }>>({})
+  const [tcpPending, setTCPPending] = useState<number | null>(null)
+  const [tcpConfirm, setTCPConfirm] = useState(false)
+  const [tcpBatch, setTCPBatch] = useState(false)
+  const tcpController = useRef<AbortController | null>(null)
+  useEffect(() => () => tcpController.current?.abort(), [tab])
   const [servers, setServers] = useState<ServerItem[]>([])
   const [monitorServers, setMonitorServers] = useState<ServerItem[]>([])
   const [alerts, setAlerts] = useState<AlertItem[]>([])
-  const [heatmap, setHeatmap] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -102,37 +175,63 @@ export function AdminServers() {
   const [formUser, setFormUser] = useState('root')
   const [formPass, setFormPass] = useState('')
   const [formLoc, setFormLoc] = useState('')
+  const [formExtra, setFormExtra] = useState<Record<string, string | boolean>>({})
   const [saving, setSaving] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<ServerItem | null>(null)
 
   const load = async () => {
+    const token = ++lastLoad.current
     setLoading(true)
     setError('')
-    try {
-      const [sRes, mRes, aRes, hRes] = await Promise.allSettled([
-        apiList<ServerItem>('/api/admin/servers'),
-        apiList<ServerItem>('/api/admin/monitor/servers'),
-        apiList<AlertItem>('/api/admin/monitor/alerts?unread=1'),
-        apiGet<any>(`/api/admin/monitor/heatmap?range=${range}`),
-      ])
-      if (sRes.status === 'fulfilled') setServers(sRes.value)
-      else throw sRes.reason
-      if (mRes.status === 'fulfilled') setMonitorServers(mRes.value)
-      if (aRes.status === 'fulfilled') setAlerts(aRes.value)
-      if (hRes.status === 'fulfilled' && hRes.value) {
-        setHeatmap(Array.isArray(hRes.value) ? hRes.value : hRes.value.servers || [])
-      }
-    } catch (e: any) {
-      setError(e?.message || '加载服务器失败')
-    } finally {
-      setLoading(false)
-    }
+    setMonitorError('')
+    const [sRes, mRes, aRes, dRes, vRes, rRes] = await Promise.allSettled([
+      apiList<ServerItem>('/api/admin/servers'),
+      apiList<ServerItem>('/api/admin/monitor/servers'),
+      apiList<AlertItem>('/api/admin/monitor/alerts?unread=1'),
+      apiGet<MonitoringSummary>('/api/admin/monitor/dashboard'),
+      apiGet<VersionReport>('/api/admin/nodes/singbox'),
+      apiGet<RelayView>('/api/admin/relay-metering'),
+    ])
+    if (token !== lastLoad.current) return
+    if (sRes.status === 'fulfilled') setServers(sRes.value)
+    else setError(sRes.reason?.message || '加载服务器失败')
+    if (mRes.status === 'fulfilled') setMonitorServers(mRes.value)
+    if (aRes.status === 'fulfilled') setAlerts(aRes.value)
+    if (dRes.status === 'fulfilled') setSummary(dRes.value)
+    if (vRes.status === 'fulfilled') setVersions(vRes.value)
+    if (rRes.status === 'fulfilled') setRelay(rRes.value)
+    if ([mRes, aRes, dRes].some((r) => r.status === 'rejected')) setMonitorError('部分监控数据暂不可用，可重试。')
+    setLoading(false)
   }
 
   useEffect(() => {
-    load()
-  }, [range]) // eslint-disable-line react-hooks/exhaustive-deps
+    void load()
+    return () => { lastLoad.current += 1 }
+  }, [refresh]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    if (tab !== 'monitor') return
+    const token = ++lastChart.current
+    const end = Math.floor(Date.now() / 1000)
+    setChartError('')
+    setTimeline(undefined)
+    setAvailability(undefined)
+    setHistory(undefined)
+    Promise.allSettled([
+      apiGet<HealthTimeline>(`/api/admin/monitor/health-timeline?from=${end - rangeSeconds[range]}&to=${end}`),
+      apiGet<AvailabilityHeatmap>(`/api/admin/monitor/heatmap?range=${availableRange}`),
+      selectedId == null ? Promise.resolve(null) : apiGet<TrafficStatus>(`/api/admin/monitor/servers/${selectedId}/traffic-status?from=${end - rangeSeconds[range]}&to=${end}`),
+    ]).then(([flow, health, details]) => {
+      if (token !== lastChart.current) return
+      if (flow.status === 'fulfilled') setTimeline(flow.value)
+      if (health.status === 'fulfilled') setAvailability(health.value)
+      if (details.status === 'fulfilled' && details.value) setHistory(details.value)
+      if ([flow, health, details].some((r) => r.status === 'rejected')) setChartError('部分历史采样暂不可用，可重试。')
+    })
+    return () => { lastChart.current += 1 }
+  }, [tab, range, availableRange, selectedId, refresh])
+
+  const setExtra = (name: string, value: string | boolean) => setFormExtra((p) => ({ ...p, [name]: value }))
   const openCreate = () => {
     setEditing(null)
     setFormName('')
@@ -141,6 +240,7 @@ export function AdminServers() {
     setFormUser('root')
     setFormPass('')
     setFormLoc('')
+    setFormExtra({ enabled: true })
     setDrawerOpen(true)
   }
 
@@ -152,12 +252,15 @@ export function AdminServers() {
     setFormUser(s.ssh_user || 'root')
     setFormPass('')
     setFormLoc(s.location || '')
+    setFormExtra({ enabled: s.enabled !== false, use_sudo: s.use_sudo ?? false, host_v6: s.host_v6 || '', domain: s.domain || '', domain_v6: s.domain_v6 || '',
+      ssh_key_path: s.ssh_key_path || '', config_path: s.config_path || '', systemd_unit: s.systemd_unit || '', sing_box_bin: s.sing_box_bin || '', v2ray_listen: s.v2ray_listen || '' })
     setDrawerOpen(true)
   }
 
   const handleSave = async () => {
-    if (!formName.trim() || !formHost.trim()) {
-      toast.error('请填写名称和主机地址')
+    const port = Number(formPort)
+    if (!formName.trim() || !formHost.trim() || !Number.isInteger(port) || port < 1 || port > 65535) {
+      toast.error('请填写名称、主机地址和 1–65535 的 SSH 端口')
       return
     }
     setSaving(true)
@@ -168,7 +271,9 @@ export function AdminServers() {
         port: Number(formPort) || 22,
         ssh_user: formUser.trim() || 'root',
         location: formLoc.trim(),
+        ...formExtra,
       }
+      for (const key of ['ssh_key', 'ssh_key_pass', 'sudo_password']) { if (!payload[key]) delete payload[key] }
       if (formPass) payload.ssh_password = formPass
       if (editing) {
         await apiPut(`/api/admin/servers/${editing.id}`, payload)
@@ -189,10 +294,91 @@ export function AdminServers() {
   if (loading && servers.length === 0) return <LoadingState text="加载服务器与监控…" />
   if (error && servers.length === 0) return <ErrorState message={error} onRetry={load} />
 
-  const monList = monitorServers.length > 0 ? monitorServers : servers
-  const onlineCount = monList.filter((m) => m.status === 'online').length
-  const offlineCount = monList.length - onlineCount
+  const monList = selectedId == null ? monitorServers : monitorServers.filter((m) => m.id === selectedId)
+  const onlineCount = summary?.online
+  const offlineCount = summary?.offline
+  const openAssets = (m: ServerItem) => setAssets({ id: m.id, name: m.name, local: m.local, form: { provider: m.provider || '', location: m.location || '', spec: m.spec || '', price: m.price ?? 0, notes: m.notes || '', expiry_date: m.expiry_date || 0, traffic_limit_bytes: m.traffic_limit_bytes || 0, public_show_traffic: m.public_show_traffic ?? true, public_show_price: m.public_show_price ?? true, probe_enabled: m.probe_enabled ?? false } })
+  const setAssetField = <K extends keyof AssetsDraft,>(key: K, value: AssetsDraft[K]) => setAssets((draft) => draft && ({ ...draft, form: { ...draft.form, [key]: value } }))
+  const saveAssets = async () => {
+    if (!assets) return
+    setAssetsSaving(true)
+    try {
+      const { probe_enabled, ...form } = assets.form
+      await apiPut(`/api/admin/servers/${assets.id}/monitor`, assets.local ? form : { ...form, probe_enabled })
+      setAssets(null)
+      toast.success('已保存资产')
+      void load()
+    } catch (e: any) {
+      toast.error(e?.message || '资产保存失败')
+    } finally { setAssetsSaving(false) }
+  }
+  const saveVisibility = async (m: ServerItem, v: 'public' | 'admin' | 'hidden' | boolean) => {
+    try {
+      await apiPut(`/api/admin/servers/${m.id}/monitor`, m.local ? { home_visibility: v } : { public_visible: v })
+      setMonitorServers((prev) => prev.map((x) => x.id === m.id ? { ...x, public_visible: v === true || v === 'public', ...(typeof v === 'string' ? { home_visibility: v } : {}) } : x))
+      toast.success(v === true || v === 'public' ? '已允许首页公开' : '已从公开首页隐藏')
+    } catch (e: any) { toast.error(e?.message || '更新失败') }
+  }
   const probeEnabledCount = servers.filter((s) => s.probe_enabled).length
+
+  const versionFor = (id: number) => versions?.nodes?.find((v) => v.server_id === id)
+  const localVersion = versionFor(0)
+  const saveOrder = async (i: number, delta: number) => {
+    const to = i + delta
+    if (to < 0 || to >= servers.length) return
+    const rows = [...servers]
+    ;[rows[i],rows[to]] = [rows[to],rows[i]]
+    try {
+      await apiPost('/api/admin/servers/reorder', { ids: rows.map((s) => s.id) })
+      setServers(rows)
+    } catch (e: any) { toast.error(e?.message || '排序保存失败') }
+  }
+  const refreshVersions = async () => {
+    try { await apiPost('/api/admin/nodes/singbox/refresh'); toast.success('已开始检测内核；完成后刷新查看结果。') }
+    catch (e: any) { toast.error(e?.message || '内核检测未启动') }
+  }
+  const checkTCP = async (targets: ServerItem[], batch = false) => {
+    if (tcpController.current || !targets.length) return
+    const controller = new AbortController()
+    tcpController.current = controller
+    setTCPConfirm(false)
+    setTCPBatch(batch)
+    try {
+      for (const target of targets) {
+        if (controller.signal.aborted) break
+        setTCPPending(target.id)
+        let result: TCPResult
+        try {
+          const response = await apiPost<TCPResult>(`/api/admin/servers/${target.id}/tcp-check`, undefined, { signal: controller.signal, timeoutMs: 6500 })
+          result = response && ['reachable', 'unreachable', 'unavailable'].includes(response.state)
+            ? response : { state: 'unavailable', checked_at: 0, reason: '未取得检测结果' }
+        } catch (error: any) {
+          result = { state: 'unavailable', checked_at: 0, reason: error?.message || '未取得检测结果，请稍后重试' }
+        }
+        if (controller.signal.aborted) break
+        setTCPResults((previous) => ({ ...previous, [target.id]: { ...result, configKey: tcpKey(target) } }))
+      }
+    } finally {
+      tcpController.current = null
+      setTCPPending(null)
+      setTCPBatch(false)
+    }
+  }
+  const tcpTargets = servers.filter((server) => server.id > 0 && server.enabled !== false)
+  const openDNS = (s: ServerItem) => setDNS({ s, domain: s.domain || '', domain_v6: s.domain_v6 || '', sync_v4: false, sync_v6: false })
+  const saveDNS = async () => {
+    if (!dns) return
+    setDNSSaving(true)
+    try {
+      const { s, ...body } = dns
+      await apiPost(`/api/admin/servers/${s.id}/dns`, body)
+      setDNSConfirm(false)
+      setDNS(null)
+      toast.success('域名已保存')
+      void load()
+    } catch (e: any) { toast.error(e?.message || '保存域名失败') }
+    finally { setDNSSaving(false) }
+  }
 
   return (
     <div className="sv88-board">
@@ -221,11 +407,11 @@ export function AdminServers() {
           <span>服务器总数</span>
         </div>
         <div data-tone="good">
-          <strong>{onlineCount}</strong>
+          <strong>{onlineCount ?? '—'}</strong>
           <span>在线节点</span>
         </div>
-        <div data-tone={offlineCount > 0 ? 'warn' : 'good'}>
-          <strong>{offlineCount}</strong>
+        <div data-tone={offlineCount == null ? 'neutral' : offlineCount > 0 ? 'warn' : 'good'}>
+          <strong>{offlineCount ?? '—'}</strong>
           <span>离线 / 未报</span>
         </div>
         <div data-tone="good">
@@ -233,7 +419,7 @@ export function AdminServers() {
           <span>已启用探针</span>
         </div>
         <div data-tone={alerts.length > 0 ? 'warn' : 'good'}>
-          <strong>{alerts.length}</strong>
+          <strong>{summary?.alerts_unread ?? '—'}</strong>
           <span>未读告警</span>
         </div>
       </section>
@@ -241,8 +427,11 @@ export function AdminServers() {
       <Tabs
         value={tab}
         onValueChange={(v) => {
-          setTab(v as any)
-          setSearchParams(v === 'monitor' ? { tab: 'monitor' } : {}, { replace: true })
+          if (location.pathname !== '/admin/servers' && v === 'servers') {
+            navigate('/admin/servers')
+          } else {
+            setSearchParams(v === 'monitor' ? { tab: 'monitor' } : {}, { replace: true })
+          }
         }}
       >
         <TabsList>
@@ -253,6 +442,21 @@ export function AdminServers() {
         </TabsList>
 
         <TabsContent value="servers">
+          <details className="sv88-disclosure">
+            <summary><ChevronDown size={14}/><strong>中转链路计量</strong><small>{relay && typeof relay.per_user_enabled === 'boolean' ? relay.per_user_enabled ? '逐用户统计已启用' : '逐用户统计未启用' : '状态暂不可用'}</small></summary>
+            <div className="sv88-disclosed"><p>逐用户统计仅适用于支持的中转协议。机器流量和用户扣量仍分开，不重复计入。{relay && !relay.enabled && ' 启用中转链路计量后可设置逐用户统计。'}</p>
+              {typeof relay?.per_user_enabled === 'boolean' && <Switch aria-label="逐用户中转统计" disabled={!relay.enabled} checked={relay.per_user_enabled} onCheckedChange={setRelayConfirm} />}
+            </div>
+          </details>
+          <header className="sv88-toolbar mt-3"><div><h2>服务器列表</h2>{versions?.min_supported && <Badge variant="outline">内核要求 ≥ {versions.min_supported}</Badge>}</div><div className="flex flex-wrap items-center gap-2">
+            {tcpBatch ? <Button size="sm" variant="outline" onClick={() => tcpController.current?.abort()}>停止 TCP 检测</Button> : <Button size="sm" variant="outline" disabled={!tcpTargets.length || tcpPending != null} onClick={() => setTCPConfirm(true)}>全部 TCP 检测</Button>}
+            <Button size="sm" variant="outline" onClick={() => void refreshVersions()}>重新检测内核</Button>
+          </div></header>
+          <details className="sv88-disclosure">
+            <summary><ChevronDown size={14}/><strong>状态检测说明</strong></summary>
+            <div className="sv88-disclosed"><p>TCP 只从面板验证各已启用服务器的一条已配置入站，不验证 SSH、内核或实际用户链路。未取得结果不等于阻断，探针状态单独显示。</p></div>
+          </details>
+          {versions?.current_release_version && <div className="mb-2 text-xs text-muted-foreground">当前发布内核 {versions.current_release_version}</div>}
           {servers.length === 0 ? (
             <EmptyState
               title="暂无远程服务器"
@@ -264,11 +468,15 @@ export function AdminServers() {
             />
           ) : (
             <div className="sv88-list">
-              {servers.map((s, idx) => (
-                <article
+              {servers.map((s, idx) => {
+                const version = versionFor(s.id)
+                const savedTCP = tcpResults[s.id]
+                const tcp = savedTCP?.configKey === tcpKey(s) ? savedTCP : undefined
+                const tone = s.enabled === false ? 'neutral' : version?.error || version?.too_old || s.status === 'error' ? 'warn' : connections[s.id]?.status === 'SSH 已连通' ? 'good' : 'neutral'
+                return <article
                   key={s.id}
                   className="sv88-server"
-                  data-tone={s.enabled !== false ? 'good' : 'warn'}
+                  data-tone={tone}
                 >
                   <div className="sv88-asset">
                     <div className="sv88-assethead">
@@ -277,15 +485,17 @@ export function AdminServers() {
                         <h3>{s.name}</h3>
                         {s.location && <Badge variant="outline">{s.location}</Badge>}
                       </div>
-                      <Badge variant={s.enabled !== false ? 'ok' : 'default'}>
-                        {s.enabled !== false ? '已启用' : '已停用'}
-                      </Badge>
+                      <div className="sv88-control">
+                        <Button size="sm" variant="ghost" aria-label={'上移 ' + s.name} disabled={idx === 0} onClick={() => void saveOrder(idx, -1)}><ArrowUp size={14} /></Button>
+                        <Button size="sm" variant="ghost" aria-label={'下移 ' + s.name} disabled={idx === servers.length - 1} onClick={() => void saveOrder(idx, 1)}><ArrowDown size={14} /></Button>
+                        <Switch aria-label={'启用 ' + s.name} checked={s.enabled !== false} onCheckedChange={(enabled) => setEnableConfirm({ s, enabled })} />
+                      </div>
                     </div>
 
                     <dl className="sv88-address">
                       <dt>主机地址</dt>
                       <dd className="font-mono">
-                        {s.host}:{s.port || 22}
+                        {s.host.includes(':') ? '[' + s.host + ']' : s.host}:{s.port || 22}
                       </dd>
                       <dt>SSH 用户</dt>
                       <dd className="font-mono">{s.ssh_user || 'root'}</dd>
@@ -295,43 +505,35 @@ export function AdminServers() {
                           <dd className="font-mono">{s.domain}</dd>
                         </>
                       )}
+                      {s.host_v6 && <><dt>IPv6 接入</dt><dd className="font-mono">{s.host_v6}</dd></>}
+                      {s.domain_v6 && <><dt>IPv6 域名</dt><dd className="font-mono">{s.domain_v6}</dd></>}
                     </dl>
 
                     <div className="sv88-cardactions">
                       <Button
                         variant="outline"
                         size="sm"
-                        onClick={() =>
-                          apiPost(`/api/admin/servers/${s.id}/test`)
-                            .then(() => {
-                              toast.success(`「${s.name}」连通性探测成功`)
-                              load()
-                            })
-                            .catch((e) => toast.error(e?.message || '探测失败'))
-                        }
+                        disabled={s.enabled === false}
+                        onClick={async () => {
+                          setConnections((p) => ({ ...p, [s.id]: { status: '正在检测', ts: Math.floor(Date.now() / 1000) } }))
+                          try {
+                            await apiPost(`/api/admin/servers/${s.id}/test`)
+                            setConnections((p) => ({ ...p, [s.id]: { status: 'SSH 已连通', ts: Math.floor(Date.now() / 1000) } }))
+                            toast.success(`「${s.name}」SSH 连通`)
+                            void load()
+                          } catch (e: any) {
+                            setConnections((p) => ({ ...p, [s.id]: { status: 'SSH 检测失败', ts: Math.floor(Date.now() / 1000) } }))
+                            toast.error(e?.message || '探测失败')
+                          }
+                        }}
                       >
-                        探测连通
+                        SSH 检测
                       </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() =>
-                          apiPost(`/api/admin/servers/${s.id}/rebuild`)
-                            .then(() => toast.success(`已向「${s.name}」触发配置下发`))
-                            .catch((e) => toast.error(e?.message || '下发失败'))
-                        }
-                      >
-                        下发配置
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() =>
-                          apiPost(`/api/admin/nodes/${s.id}/singbox/upgrade`)
-                            .then(() => toast.success(`已发起「${s.name}」sing-box 安装/重装`))
-                            .catch((e) => toast.error(e?.message || '操作失败'))
-                        }
-                      >
+                      <Button variant="outline" size="sm" onClick={() => navigate(`/admin/monitor/${s.id}`)}>流量分析</Button>
+                      <Button variant="outline" size="sm" onClick={() => navigate(`/admin/setup?from=servers&server=${s.id}`)}>配置向导</Button>
+                      <Button variant="outline" size="sm" onClick={() => openDNS(s)}>子域名</Button>
+                      <Button variant="outline" size="sm" onClick={() => setConfirmOp({ s, kind: 'rebuild' })}>下发配置</Button>
+                      <Button variant="outline" size="sm" disabled={version?.upgradable === false || version?.upgrading} onClick={() => setConfirmOp({ s, kind: 'upgrade' })}>
                         <Terminal className="h-3.5 w-3.5" /> 安装/重装内核
                       </Button>
                       <Button variant="ghost" size="sm" onClick={() => openEdit(s)}>
@@ -353,18 +555,29 @@ export function AdminServers() {
                       <h4>
                         <Server className="h-3.5 w-3.5" /> 运行信号
                       </h4>
-                      <span className="sv88-dottext" data-tone={s.enabled !== false ? 'good' : 'warn'}>
-                        {s.enabled !== false ? '正常纳管' : '已停用'}
+                      <span className="sv88-dottext" data-tone={tone}>
+                        {s.enabled === false ? '已停用' : connections[s.id]?.status || (s.status === 'error' ? '连接异常' : '已启用')}
                       </span>
                     </header>
                     <dl>
                       <div>
                         <dt>TCP 连通</dt>
-                        <dd>{s.enabled !== false ? '已配置' : '已停用'}</dd>
+                        <dd className="flex min-w-0 flex-wrap items-center gap-2">
+                          <span role="status" className="sv88-dottext" data-tone={tcp?.state === 'reachable' ? 'good' : tcp?.state === 'unreachable' ? 'warn' : 'neutral'} title={tcp?.reason ? tcpReasons[tcp.reason] || tcp.reason : undefined}>
+                            {s.enabled === false ? '已停用 · 未检测' : tcpPending === s.id ? '检测中…' : tcp?.state === 'reachable' ? `TCP 可达${typeof tcp.ms === 'number' ? ' · ' + Math.round(tcp.ms) + ' ms' : ''}` : tcp?.state === 'unreachable' ? '面板侧未连通' : tcp ? (tcp.reason && (tcpReasons[tcp.reason] || tcp.reason)) || '未取得检测结果' : '尚未检测'}
+                          </span>
+                          {tcp?.port ? <small>端口 {tcp.port}</small> : null}
+                          {tcp?.checked_at ? <small>{fmtDateTime(tcp.checked_at)}</small> : null}
+                          <Button size="sm" variant="ghost" disabled={s.enabled === false || tcpPending != null || tcpBatch} aria-label={`TCP 检测：${s.name}`} onClick={() => void checkTCP([s])}>{tcp ? '重测' : '检测'}</Button>
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>SSH 连通</dt>
+                        <dd>{s.enabled === false ? '已停用' : connections[s.id]?.status || '尚未检测'}{connections[s.id] && ' · ' + fmtDateTime(connections[s.id].ts)}</dd>
                       </div>
                       <div>
                         <dt>内核</dt>
-                        <dd className="font-mono">{s.singbox_version || '可一键安装/重装'}</dd>
+                        <dd className="font-mono">{version?.version || s.singbox_version || '暂无版本记录'}{version?.upgrading ? ' · 正在安装' : ''}{version?.too_old ? ' · 低于最低版本' : ''}</dd>
                       </div>
                       <div>
                         <dt>监控探针</dt>
@@ -374,15 +587,29 @@ export function AdminServers() {
                             : '未启用'}
                         </dd>
                       </div>
+                      {version?.checked_at ? <div><dt>版本检查</dt><dd>{fmtDateTime(version.checked_at)}</dd></div> : null}
+                      {version?.error || version?.upgrade_error ? <div><dt>检查结果</dt><dd className="text-[var(--status-warn)]">{version.error || version.upgrade_error}</dd></div> : null}
+                      {version?.version && <div><dt>能力标记</dt><dd>{[version.has_vision_framing_fix && 'Vision', version.has_transport_read_buffer_fix && 'WS / HTTPUpgrade', version.has_trojan_handshake_fix && 'Trojan'].filter(Boolean).join(' · ') || '未记录'}</dd></div>}
                     </dl>
                   </div>
                 </article>
-              ))}
+              })}
             </div>
           )}
+          {localVersion && <article className="sv88-local mt-3"><div><h3>{localVersion.name}<Badge variant="outline">本机</Badge></h3><small>{localVersion.version || '暂无版本记录'}{localVersion.checked_at ? ' · 检查于 ' + fmtDateTime(localVersion.checked_at) : ''}</small></div><div className="flex items-center gap-2"><Button size="sm" variant="outline" onClick={() => navigate('/admin/monitor/0')}>本机监控</Button><Button size="sm" variant="outline" disabled={localVersion.upgradable === false || localVersion.upgrading} onClick={() => setConfirmOp({ s: { id: 0, name: localVersion.name, host: '' }, kind: 'upgrade' })}>安装 / 更新内核</Button></div></article>}
         </TabsContent>
 
         <TabsContent value="monitor" className="space-y-4">
+          {selectedId != null && <div className="flex flex-wrap items-center gap-2"><Button size="sm" variant="outline" onClick={() => navigate('/admin/servers?tab=monitor')}><ArrowLeft size={14} /> 返回监控总览</Button><strong>{monList[0]?.name || '机器详情'}</strong></div>}
+          {monitorError && <p role="status" className="qzmon-empty">{monitorError} <Button size="sm" variant="outline" onClick={() => setRefresh((r) => r + 1)}>重试</Button></p>}
+          {selectedId == null ? <div className="qzmon-kpis">
+            <div className="qzmon-card"><span>服务器</span><strong>{summary?.total_servers ?? '—'}</strong></div>
+            <div className="qzmon-card"><span>在线 / 离线</span><strong>{summary?.online ?? '—'} / {summary?.offline ?? '—'}</strong></div>
+            <div className="qzmon-card"><span>未读告警</span><strong>{summary?.alerts_unread ?? '—'}</strong></div>
+            <div className="qzmon-card"><span>内存总量</span><strong>{displayBytes(summary?.summary?.total_mem_used)} / {displayBytes(summary?.summary?.total_mem_total)}</strong></div>
+            <div className="qzmon-card"><span>磁盘总量</span><strong>{displayBytes(summary?.summary?.total_disk_used)} / {displayBytes(summary?.summary?.total_disk_total)}</strong></div>
+          </div> : null}
+
           <section className="qzmon-panel">
             <div className="qzmon-head">
               <div>
@@ -417,36 +644,54 @@ export function AdminServers() {
               </span>
             </div>
 
-            {heatmap.length === 0 ? (
-              <p className="qzmon-empty">暂无网络监控采样</p>
-            ) : (
-              heatmap.map((row: any, idx: number) => (
-                <div key={row.id ?? idx} className="qzmon-timeline-row">
-                  <b>{row.name}</b>
-                  <div className="qzmon-cells">
-                    {(row.slots || Array.from({ length: 24 })).slice(-24).map((slot: any, sIdx: number) => (
-                      <span
-                        key={sIdx}
-                        className="qzmon-cell"
-                        data-kind={slot?.kind || (slot?.level > 0 ? 'flow' : 'none')}
-                      />
-                    ))}
+            {chartError && <p role="status" className="qzmon-empty">{chartError} <Button size="sm" variant="outline" onClick={() => setRefresh((r) => r + 1)}>重试</Button></p>}
+            {(timeline?.machines || []).filter((row) => selectedId == null || row.server_id === selectedId).map((row) => {
+              const cells = groupHealthCells(row.cells || [])
+              const maxBytes = Math.max(1, ...cells.map((cell) => cell.bytes ?? 0))
+              return <div key={row.server_id} className="qzmon-timeline-row">
+                <button type="button" className="text-left hover:underline" onClick={() => navigate(`/admin/monitor/${row.server_id}`)}>{row.name}</button>
+                {row.empty || !cells.length ? <span className="text-muted-foreground">该时段暂无采样</span> : (
+                  <div className="qzmon-cells" style={{ gridTemplateColumns: `repeat(${cells.length}, minmax(0,1fr))` }}>
+                    {cells.map((slot) => {
+                      const title = fmtDateTime(slot.first) + (slot.last > slot.first ? ' 至 ' + fmtDateTime(slot.last) : '') + ' · ' + healthCellLabel(slot) + (slot.known ? ' · ' + (slot.partial ? '部分已采样 ' : '') + fmtBytes(slot.bytes ?? 0) : '')
+                      const kind = slot.state === 'online' ? 'flow' : slot.state
+                      return <span key={slot.ts} role="img" aria-label={title} title={title} className="qzmon-cell" data-kind={kind} style={kind === 'flow' ? { opacity: slot.known ? 0.35 + 0.65 * Math.min(1, (slot.bytes || 0) / maxBytes) : 0.55 } : undefined} />
+                    })}
                   </div>
-                </div>
-              ))
-            )}
+                )}
+              </div>
+            })}
+            {timeline?.machines.length === 0 && <p className="qzmon-empty">暂无网络监控采样</p>}
+          </section>
+          {selectedId != null && history && <MachineTrafficHistory report={history} />}
+          <section className="qzmon-panel" aria-label="机器可用性">
+            <div className="qzmon-head"><div><h3>机器可用性</h3><p>负载分级，独立于网络采样和流量。</p></div><div className="qzmon-range">
+              {(['1h', '6h', '24h', '7d'] as const).map((r) => <Button key={r} size="sm" variant={r === availableRange ? 'default' : 'outline'} onClick={() => setAvailableRange(r)}>近 {r}</Button>)}
+            </div></div>
+            {availability?.servers.length === 0 && <p className="qzmon-empty">暂无机器负载记录</p>}
+            {availability?.servers.map((row, i) => {
+              if (selectedId != null && row.id !== selectedId) return null
+              const states = availability.matrix[i] || []
+              return <div key={row.id} className="qzmon-timeline-row"><b>{row.name}</b><div className="qzmon-cells" style={{ gridTemplateColumns: `repeat(${Math.max(1, availability.buckets.length)},minmax(0,1fr))` }}>
+                {availability.buckets.map((ts, n) => <span key={ts} role="img" aria-label={availabilityLabel(states[n])} title={fmtDateTime(ts) + ' · ' + availabilityLabel(states[n])} className="qzmon-cell" style={{ background: ['var(--status-ok)', 'var(--status-warn)', 'var(--status-danger)'][states[n]] || 'var(--muted)' }} />)}
+              </div></div>
+            })}
+            <p className="mt-2 text-xs text-muted-foreground">正常 · 高负载 · 严重负载 · 离线或无数据</p>
           </section>
 
           <div className="qzmon-cards">
             {monList.map((m) => {
               const online = m.status === 'online'
-              const cpu = Math.round(m.metrics?.cpu_percent ?? 0)
+              const trend = selectedId == null ? groupHealthCells((timeline?.machines || []).find(row => row.server_id === m.id)?.cells || [], 28) : []
+              const maxTrend = Math.max(1, ...trend.map(slot => slot.bytes ?? 0))
+              const disabled = !m.local && m.probe_enabled === false
+              const cpu = typeof m.metrics?.cpu_percent === 'number' ? Math.round(m.metrics.cpu_percent) : undefined
               const mem = m.metrics?.mem_total
                 ? Math.round(((m.metrics.mem_used || 0) / m.metrics.mem_total) * 100)
-                : 0
+                : undefined
               const disk = m.metrics?.disk_total
                 ? Math.round(((m.metrics.disk_used || 0) / m.metrics.disk_total) * 100)
-                : 0
+                : undefined
               return (
                 <article key={m.id} className="qzmon-card">
                   <header className="flex items-start justify-between gap-2">
@@ -454,7 +699,7 @@ export function AdminServers() {
                       <h3>{m.name}</h3>
                       <p>{m.location || m.host || (m.local ? '面板本机' : '')}</p>
                     </div>
-                    <Badge variant={online ? 'ok' : 'danger'}>{online ? '在线' : '离线'}</Badge>
+                    <Badge variant={online ? 'ok' : disabled || !m.last_seen ? 'outline' : 'danger'}>{online ? '在线' : disabled ? '未启用' : !m.last_seen ? '尚未采样' : '离线'}</Badge>
                   </header>
 
                   {online && m.metrics ? (
@@ -468,52 +713,59 @@ export function AdminServers() {
                           key={label as string}
                           className="qzmon-meter"
                           data-tone={
-                            (val as number) >= 85 ? 'danger' : (val as number) >= 65 ? 'warn' : 'ok'
+                            typeof val !== 'number' ? 'neutral' : val >= 85 ? 'danger' : val >= 65 ? 'warn' : 'ok'
                           }
                         >
                           <div>
                             <span>{label}</span>
-                            <strong className="tabular-nums">{val}%</strong>
+                            <strong className="tabular-nums">{typeof val === 'number' ? val + '%' : '—'}</strong>
                           </div>
                           <div className="qzmon-meter-track">
-                            <span style={{ width: `${Math.min(100, val as number)}%` }} />
+                            {typeof val === 'number' && <span style={{ width: `${Math.max(0, Math.min(100, val))}%` }} />}
                           </div>
                         </div>
                       ))}
+                      <dl className="grid grid-cols-2 gap-1 text-xs">
+                        <div>上行 {displayRate(m.metrics.net_tx)}</div><div>下行 {displayRate(m.metrics.net_rx)}</div>
+                        <div>负载 {m.metrics.load1 ?? '—'}</div><div>运行时长 {displayUptime(m.metrics.uptime)}</div>
+                      </dl>
                       <div className="qzmon-traffic">
                         <p className="tabular-nums">
-                          本周期流量：{fmtBytes(m.month_traffic ?? 0)}
+                          本周期流量：{m.month_traffic && (m.month_traffic.sample_count > 0 || m.month_traffic.calibrated) ? fmtBytes(m.month_traffic.total) : '暂无有效数据'}
                           {m.traffic_limit_bytes ? ` / ${fmtBytes(m.traffic_limit_bytes)}` : ''}
                         </p>
                       </div>
                     </div>
                   ) : (
-                    <p className="qzmon-empty">探针离线，不显示伪造实时数值</p>
+                    <div><p className="qzmon-empty">{disabled ? '探针未启用' : !m.last_seen ? '尚未收到探针采样' : online ? '暂无有效资源采样' : '探针离线 · 最近上报 ' + fmtDateTime(m.last_seen)}</p>
+                    {m.month_traffic && (m.month_traffic.sample_count > 0 || m.month_traffic.calibrated) && <p className="text-xs">周期已计量流量 {fmtBytes(m.month_traffic.total)}</p>}</div>
                   )}
 
+                  {trend.length > 0 && <div className="qzmon-trend">
+                    <h4 className="text-xs">整机流量趋势 · 近 {range}</h4>
+                    <div className="qzmon-cells" style={{ gridTemplateColumns: `repeat(${trend.length}, minmax(0,1fr))` }}>
+                      {trend.map(slot => {
+                        const kind = slot.state === 'gap' ? 'gap' : slot.state === 'online' && slot.known ? 'flow' : 'bridge'
+                        return <span key={slot.ts} className="qzmon-cell" data-kind={kind} title={fmtDateTime(slot.first) + ' · ' + healthCellLabel(slot) + (slot.known ? ' · ' + displayBytes(slot.bytes) : '')} style={kind === 'flow' ? { opacity: 0.3 + 0.7 * ((slot.bytes ?? 0) / maxTrend) } : undefined} />
+                      })}
+                    </div>
+                  </div>}
                   <div className="qzmon-actions justify-between border-t border-border pt-2">
-                    <span className="text-xs text-muted-foreground">首页公开可见</span>
-                    <Switch
-                      checked={Boolean(m.public_visible)}
-                      onCheckedChange={async (v) => {
-                        try {
-                          await apiPut(`/api/admin/servers/${m.id}/monitor`, { public_visible: v })
-                          setMonitorServers((prev) =>
-                            prev.map((x) => (x.id === m.id ? { ...x, public_visible: v } : x)),
-                          )
-                          toast.success(v ? '已允许首页公开' : '已从首页隐藏')
-                        } catch (e: any) {
-                          toast.error(e?.message || '更新失败')
-                        }
-                      }}
-                    />
+                    <span className="text-xs text-muted-foreground">{m.local ? '本机首页显示' : '首页公开可见'}</span>
+                    {m.local ? <Select aria-label="本机首页显示" value={m.home_visibility ?? 'admin'} onChange={(e) => { const v = e.target.value; if (v === 'public' || v === 'admin' || v === 'hidden') void saveVisibility(m, v) }}>
+                      <option value="public">公开显示</option><option value="admin">仅管理员</option><option value="hidden">不显示</option>
+                    </Select> : <Switch aria-label={m.name + '首页公开可见'} checked={Boolean(m.public_visible)} onCheckedChange={(v) => void saveVisibility(m, v)} />}
+                  </div>
+                  <div className="qzmon-actions">
+                    {selectedId == null && <Button size="sm" variant="outline" onClick={() => navigate(`/admin/monitor/${m.id}`)}>查看详情<ArrowRight size={14} /></Button>}
+                    <Button size="sm" variant="outline" onClick={() => openAssets(m)}>编辑资产</Button>
                   </div>
                 </article>
               )
             })}
           </div>
 
-          <section className="qzmon-panel">
+          {selectedId == null && <section className="qzmon-panel">
             <div className="qzmon-head">
               <h3>
                 <AlertTriangle size={16} /> 未读告警 ({alerts.length})
@@ -522,15 +774,7 @@ export function AdminServers() {
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={async () => {
-                    try {
-                      await apiPost('/api/admin/monitor/alerts/read-all')
-                      setAlerts([])
-                      toast.success('已忽略全部未读告警')
-                    } catch (e: any) {
-                      toast.error(e?.message || '操作失败')
-                    }
-                  }}
+                  onClick={() => setConfirmAlerts(true)}
                 >
                   <BellOff className="h-3.5 w-3.5" /> 全部忽略
                 </Button>
@@ -555,8 +799,11 @@ export function AdminServers() {
                       size="sm"
                       variant="outline"
                       onClick={async () => {
-                        await apiPost(`/api/admin/monitor/alerts/${a.id}/read`)
-                        setAlerts((prev) => prev.filter((x) => x.id !== a.id))
+                        try {
+                          await apiPost(`/api/admin/monitor/alerts/${a.id}/read`)
+                          setAlerts((prev) => prev.filter((x) => x.id !== a.id))
+                          setSummary((p) => p && { ...p, alerts_unread: Math.max(0, (p.alerts_unread || 0) - 1) })
+                        } catch (e: any) { toast.error(e?.message || '忽略告警失败') }
                       }}
                     >
                       忽略
@@ -565,10 +812,78 @@ export function AdminServers() {
                 ))}
               </div>
             )}
-          </section>
+          </section>}
         </TabsContent>
       </Tabs>
 
+      <Sheet open={!!dns} onOpenChange={(open) => { if (!open) setDNS(null) }}>
+        <SheetContent size="md"><SheetHeader><SheetTitle>配置子域名：{dns?.s.name}</SheetTitle><SheetDescription>域名用于客户端接入，不改变服务器 SSH 地址。</SheetDescription></SheetHeader>
+          {dns && <SheetBody className="space-y-3">
+            <div className="space-y-1.5"><Label htmlFor="sv-dns-v4">主子域名</Label><Input id="sv-dns-v4" value={dns.domain} onChange={(e) => setDNS({ ...dns, domain: e.target.value })} /></div>
+            <div className="space-y-1.5"><Label htmlFor="sv-dns-v6">IPv6 子域名</Label><Input id="sv-dns-v6" value={dns.domain_v6} onChange={(e) => setDNS({ ...dns, domain_v6: e.target.value })} /></div>
+            <div className="flex items-center justify-between gap-2"><Label htmlFor="sv-sync-v4">同步 Cloudflare A 记录</Label><Switch id="sv-sync-v4" checked={dns.sync_v4} onCheckedChange={(sync_v4) => setDNS({ ...dns, sync_v4 })} /></div>
+            <div className="flex items-center justify-between gap-2"><Label htmlFor="sv-sync-v6">同步 Cloudflare AAAA 记录</Label><Switch id="sv-sync-v6" checked={dns.sync_v6} onCheckedChange={(sync_v6) => setDNS({ ...dns, sync_v6 })} /></div>
+          </SheetBody>}
+          <SheetFooter><Button variant="outline" onClick={() => setDNS(null)}>取消</Button><Button disabled={dnsSaving} onClick={() => dns?.sync_v4 || dns?.sync_v6 ? setDNSConfirm(true) : void saveDNS()}>{dns?.sync_v4 || dns?.sync_v6 ? '保存并同步 DNS' : '仅保存域名'}</Button></SheetFooter>
+        </SheetContent>
+      </Sheet>
+      <ConfirmDialog open={dnsConfirm} loading={dnsSaving} onOpenChange={setDNSConfirm} title="同步此服务器的 DNS？" description={`目标：${dns?.s.name || ''}。会请求 Cloudflare 更新所选 DNS 记录。`} onConfirm={saveDNS} />
+      <ConfirmDialog open={!!enableConfirm} loading={confirmBusy} onOpenChange={(open) => !open && setEnableConfirm(null)} title={enableConfirm?.enabled ? '启用服务器？' : '停用服务器？'} description={`目标：${enableConfirm?.s.name || ''}。可能改变对应节点的订阅输出。`} onConfirm={async () => {
+        if (!enableConfirm) return
+        setConfirmBusy(true)
+        try {
+          await apiPut(`/api/admin/servers/${enableConfirm.s.id}`, { enabled: enableConfirm.enabled })
+          setEnableConfirm(null); await load()
+        } catch (e: any) { toast.error(e?.message || '更新失败') }
+        finally { setConfirmBusy(false) }
+      }} />
+      <ConfirmDialog open={relayConfirm != null} loading={confirmBusy} onOpenChange={(open) => !open && setRelayConfirm(null)} title={relayConfirm ? '开启逐用户中转统计？' : '关闭逐用户中转统计？'} description="此变更可能重新下发节点配置并中断正在使用的连接，不改变套餐与机器分开记账的口径。" onConfirm={async () => {
+        if (relayConfirm == null || !relay) return
+        setConfirmBusy(true)
+        try {
+          await apiPut('/api/admin/relay-metering', { enabled: relay.enabled, cumulative_enabled: relay.cumulative_enabled, per_user_enabled: relayConfirm, confirm: true })
+          setRelayConfirm(null); toast.success('已保存中转统计设置'); await load()
+        } catch (e: any) { toast.error(e?.message || '中转统计设置保存失败') }
+        finally { setConfirmBusy(false) }
+      }} />
+
+      <Sheet open={!!assets} onOpenChange={(open) => { if (!open) setAssets(null) }}>
+        <SheetContent size="md">
+          <SheetHeader><SheetTitle>编辑资产：{assets?.name}</SheetTitle><SheetDescription>维护机器资料和首页可公开的信息。</SheetDescription></SheetHeader>
+          {assets && <SheetBody className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {(['provider', 'location', 'spec', 'notes'] as const).map((key, idx) => <div key={key} className="space-y-1.5"><Label htmlFor={'asset-'+key}>{['提供商', '地区', '规格', '备注'][idx]}</Label><Input id={'asset-'+key} value={assets.form[key]} onChange={(e) => setAssetField(key, e.target.value)} /></div>)}
+            <div className="space-y-1.5"><Label htmlFor="asset-expiry">到期时间</Label><Input id="asset-expiry" type="datetime-local" value={toLocalDatetimeInput(assets.form.expiry_date)} onChange={(e) => setAssetField('expiry_date', e.target.value ? Math.floor(new Date(e.target.value).getTime() / 1000) : 0)} /></div>
+            <div className="space-y-1.5"><Label htmlFor="asset-price">月费 (¥)</Label><Input id="asset-price" type="number" min={0} step="0.01" value={assets.form.price} onChange={(e) => setAssetField('price', +e.target.value)} /></div>
+            <div className="space-y-1.5"><Label htmlFor="asset-cap">周期流量上限 (GB)</Label><Input id="asset-cap" type="number" min={0} value={(assets.form.traffic_limit_bytes || 0) / 1024 ** 3} onChange={(e) => setAssetField('traffic_limit_bytes', Math.round(+e.target.value * 1024 ** 3))} /></div>
+            {(['public_show_traffic','public_show_price','probe_enabled'] as const).map((key,i) => assets.local && key === 'probe_enabled' ? null : <div className="flex items-center justify-between gap-2" key={key}><Label htmlFor={'asset-'+key}>{['公开流量', '公开价格', '启用探针'][i]}</Label><Switch id={'asset-'+key} checked={Boolean(assets.form[key])} onCheckedChange={(v) => setAssetField(key, v)} /></div>)}
+          </SheetBody>}
+          <SheetFooter><Button variant="outline" onClick={() => setAssets(null)}>取消</Button><Button onClick={() => void saveAssets()} disabled={assetsSaving}>{assetsSaving ? '保存中…' : '保存资产'}</Button></SheetFooter>
+        </SheetContent>
+      </Sheet>
+
+      <ConfirmDialog open={tcpConfirm} onOpenChange={setTCPConfirm} title="检测已启用的服务器？" confirmText="开始检测" description={`依次检测 ${tcpTargets.length} 台已启用服务器的已配置入站，不修改服务器配置；可随时停止剩余检测。`} onConfirm={() => checkTCP(tcpTargets, true)} />
+      <ConfirmDialog open={confirmAlerts} onOpenChange={setConfirmAlerts} title="忽略全部未读告警？" loading={confirmBusy} description="此操作会将当前未读机器告警标记为已处理，不会改变机器采样或配置。" onConfirm={async () => {
+        setConfirmBusy(true)
+        try {
+          await apiPost('/api/admin/monitor/alerts/read-all')
+          setAlerts([])
+          setSummary((p) => p && { ...p, alerts_unread: 0 })
+          setConfirmAlerts(false)
+          toast.success('已忽略全部未读告警')
+        } catch (e: any) { toast.error(e?.message || '操作失败') }
+        finally { setConfirmBusy(false) }
+      }} />
+      <ConfirmDialog open={!!confirmOp} loading={confirmBusy} onOpenChange={(open) => !open && setConfirmOp(null)} title={confirmOp?.kind === 'rebuild' ? '下发服务器配置？' : '安装或重装内核？'} description={`目标：${confirmOp?.s.name ?? ''}。操作可能影响现有连接。`} onConfirm={async () => {
+        if (!confirmOp) return
+        setConfirmBusy(true)
+        try {
+          const { s, kind } = confirmOp
+          await apiPost(kind === 'rebuild' ? `/api/admin/servers/${s.id}/rebuild` : `/api/admin/nodes/${s.id}/singbox/upgrade`)
+          setConfirmOp(null)
+          toast.success(`已向「${s.name}」提交请求`)
+        } catch (e: any) { toast.error(e?.message || '操作失败') }
+        finally { setConfirmBusy(false) }
+      }} />
       <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
         <SheetContent size="md">
           <SheetHeader>
@@ -601,6 +916,12 @@ export function AdminServers() {
                 <Label htmlFor="sv-pass">SSH 密码（留空不修改）</Label>
                 <SecretInput id="sv-pass" value={formPass} onChange={(e) => setFormPass(e.target.value)} />
               </div>
+              {([['host_v6','IPv6 订阅地址'], ['domain','对外域名'], ['domain_v6','IPv6 对外域名'], ['ssh_key_path','SSH 私钥路径'], ['config_path','配置文件路径'], ['systemd_unit','systemd 单元'], ['sing_box_bin','内核命令路径'], ['v2ray_listen','统计监听地址']] as const).map(([key,label]) => <div key={key} className="space-y-1.5"><Label htmlFor={'sv-'+key}>{label}</Label><Input id={'sv-'+key} value={String(formExtra[key] ?? '')} onChange={(e) => setExtra(key,e.target.value)} /></div>)}
+              <div className="flex items-center justify-between gap-2"><Label htmlFor="sv-use-sudo">使用 sudo</Label><Switch id="sv-use-sudo" checked={Boolean(formExtra.use_sudo)} onCheckedChange={(v)=>setExtra('use_sudo',v)} /></div>
+              {formExtra.use_sudo && <div className="space-y-1.5"><Label htmlFor="sv-sudo-pass">sudo 密码（留空不修改）</Label><SecretInput id="sv-sudo-pass" value={String(formExtra.sudo_password ?? '')} onChange={(e) => setExtra('sudo_password',e.target.value)} /></div>}
+              <div className="space-y-1.5"><Label htmlFor="sv-ssh-key">SSH 私钥（留空不修改）</Label><SecretInput id="sv-ssh-key" value={String(formExtra.ssh_key ?? '')} onChange={(e) => setExtra('ssh_key',e.target.value)} /></div>
+              <div className="space-y-1.5"><Label htmlFor="sv-ssh-passphrase">SSH 私钥口令（留空不修改）</Label><SecretInput id="sv-ssh-passphrase" value={String(formExtra.ssh_key_pass ?? '')} onChange={(e) => setExtra('ssh_key_pass',e.target.value)} /></div>
+              <div className="flex items-center justify-between gap-2"><Label htmlFor="sv-enabled">启用此服务器</Label><Switch id="sv-enabled" checked={formExtra.enabled !== false} onCheckedChange={(v)=>setExtra('enabled',v)} /></div>
             </div>
           </SheetBody>
           <SheetFooter>

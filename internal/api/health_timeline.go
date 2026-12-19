@@ -40,7 +40,7 @@ func (a *API) serveHealthTimeline(w http.ResponseWriter, r *http.Request, public
 		return
 	}
 	latest, _ := a.st.GetLatestMetricsForAll()
-	machines, err := a.healthMachines(latest, publicOnly)
+	machines, hiddenTraffic, err := a.healthMachines(latest, publicOnly)
 	if err != nil {
 		fail(w, 500, "查询机器失败")
 		return
@@ -55,6 +55,19 @@ func (a *API) serveHealthTimeline(w http.ResponseWriter, r *http.Request, public
 		fail(w, 500, "查询机器健康时间线失败")
 		return
 	}
+	if publicOnly {
+		w.Header().Set("Cache-Control", "no-store")
+		for i := range tl.Machines {
+			machine := &tl.Machines[i]
+			if hiddenTraffic[machine.ServerID] {
+				machine.MaxBytes = 0
+				for j := range machine.Cells {
+					machine.Cells[j].Known = false
+					machine.Cells[j].Bytes = 0
+				}
+			}
+		}
+	}
 	ok(w, tl)
 }
 
@@ -65,18 +78,20 @@ func (a *API) serveHealthTimeline(w http.ResponseWriter, r *http.Request, public
 // publicOnly limits the rows to what /api/monitor/public already shows:
 // probe enabled and public_visible, the panel itself included only if it too
 // is marked public.
-func (a *API) healthMachines(latest map[int64]*store.ServerMetrics, publicOnly bool) ([]store.HealthMachine, error) {
+func (a *API) healthMachines(latest map[int64]*store.ServerMetrics, publicOnly bool) ([]store.HealthMachine, map[int64]bool, error) {
 	servers, err := a.serversWithLocal(latest)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := make([]store.HealthMachine, 0, len(servers)+1)
 	hasLocal := false
+	hiddenTraffic := map[int64]bool{}
 	for _, sv := range servers {
 		if publicOnly {
 			if !sv.ProbeEnabled || !sv.PublicVisible {
 				continue
 			}
+			hiddenTraffic[sv.ID] = !sv.PublicShowTraffic
 		} else if sv.ID == store.LocalNodeID {
 			hasLocal = true
 		} else if !sv.ProbeEnabled {
@@ -95,5 +110,5 @@ func (a *API) healthMachines(latest map[int64]*store.ServerMetrics, publicOnly b
 			ID: store.LocalNodeID, Name: store.LocalNodeName, Local: true,
 		}}, out...)
 	}
-	return out, nil
+	return out, hiddenTraffic, nil
 }

@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { RefreshCw, RotateCcw, Search, Trash2 } from 'lucide-react'
-import { apiDelete, apiGet, apiList, apiPost } from '@/api'
+import { apiDelete, apiGet, apiPost } from '@/api'
 import { formatDateTime } from '@/utils/format'
 import { useToast } from '@/contexts/ToastContext'
 import { Card } from '@/components/ui/card'
@@ -38,6 +38,11 @@ interface AdminOrder {
 export function AdminOrders() {
   const toast = useToast()
   const [orders, setOrders] = useState<AdminOrder[]>([])
+  const [groups, setGroups] = useState<Array<{ key: string; count: number; points: number }>>([])
+  const [total, setTotal] = useState(0)
+  const [selectedGroup, setSelectedGroup] = useState<string | null>(null)
+  const [groupPage, setGroupPage] = useState(1)
+  const [revision, refresh] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [groupTab, setGroupTab] = useState<'list' | 'package' | 'status'>('list')
@@ -47,55 +52,64 @@ export function AdminOrders() {
   const [pageSize, setPageSize] = useState(10)
 
   const [detailOrder, setDetailOrder] = useState<AdminOrder | null>(null)
-  const [refundPreview, setRefundPreview] = useState<any>(null)
+  const [refundPreview, setRefundPreview] = useState<{ orderId: number; points: number } | null>(null)
+  const [quoteError, setQuoteError] = useState('')
+  const [confirmRefund, setConfirmRefund] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<AdminOrder | null>(null)
+  const [deleting, setDeleting] = useState(false)
   const [refunding, setRefunding] = useState(false)
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
 
-  const load = async () => {
+  const load = () => refresh(n => n + 1)
+  useEffect(() => {
+    const ctrl = new AbortController()
     setLoading(true)
     setError('')
-    try {
-      const list = await apiList<AdminOrder>('/api/admin/orders')
-      setOrders(list)
-    } catch (e: any) {
-      setError(e?.message || '加载订单列表失败')
-    } finally {
-      setLoading(false)
-    }
-  }
+    const timer = window.setTimeout(() => {
+      const params = new URLSearchParams({ page: String(page), page_size: String(pageSize), q: query.trim() })
+      if (groupTab !== 'list') params.set('group_by', groupTab)
+      if (selectedGroup !== null) params.set('group', selectedGroup)
+      apiGet<{ orders: AdminOrder[]; total: number; groups: Array<{ key: string; count: number; points: number }> }>('/api/admin/orders?' + params, { signal: ctrl.signal })
+        .then(data => {
+          if (ctrl.signal.aborted) return
+          if (!Array.isArray(data?.orders)) throw new Error('订单接口未返回分页数据')
+          const lastPage = Math.max(1, Math.ceil(data.total / pageSize))
+          if (page > lastPage) { setPage(lastPage); return }
+          setOrders(data.orders)
+          setGroups(data.groups ?? [])
+          setTotal(data.total)
+        })
+        .catch(e => { if (!ctrl.signal.aborted) setError(e?.message || '加载订单列表失败') })
+        .finally(() => { if (!ctrl.signal.aborted) setLoading(false) })
+    }, query ? 180 : 0)
+    return () => { window.clearTimeout(timer); ctrl.abort() }
+  }, [query, page, pageSize, groupTab, selectedGroup, revision])
 
-  useEffect(() => {
-    load()
-  }, [])
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return orders
-    return orders.filter(
-      (o) =>
-        String(o.id).includes(q) ||
-        (o.username || '').toLowerCase().includes(q) ||
-        (o.name || '').toLowerCase().includes(q),
-    )
-  }, [orders, query])
-
-  useEffect(() => {
-    setPage(1)
-  }, [query, groupTab])
-
-  const openDetail = async (o: AdminOrder) => {
+  const openDetail = (o: AdminOrder) => {
     setDetailOrder(o)
     setRefundPreview(null)
-    if (o.status !== 'refunded') {
-      try {
-        const preview = await apiGet<any>(`/api/admin/orders/${o.id}/refund-preview`)
-        setRefundPreview(preview)
-      } catch {}
-    }
+    setQuoteError('')
+    setConfirmRefund(false)
   }
 
+  useEffect(() => {
+    if (!detailOrder || detailOrder.status === 'refunded') return
+    const controller = new AbortController()
+    const orderId = detailOrder.id
+    apiGet<{ refund_points: number }>(`/api/admin/orders/${orderId}/refund-preview`, { signal: controller.signal })
+      .then((preview) => {
+        if (controller.signal.aborted) return
+        if (!preview || !Number.isFinite(preview.refund_points)) throw new Error('未收到有效退款测算')
+        setRefundPreview({ orderId, points: preview.refund_points })
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setQuoteError(e?.message || '读取退款测算失败')
+      })
+    return () => controller.abort()
+  }, [detailOrder])
+
   const handleDirectRefund = async () => {
-    if (!detailOrder) return
+    if (!detailOrder || refundPreview?.orderId !== detailOrder.id || !confirmRefund || refunding) return
     setRefunding(true)
     try {
       await apiPost(`/api/admin/orders/${detailOrder.id}/refund`, {})
@@ -121,38 +135,34 @@ export function AdminOrders() {
   }
 
   const handleBatchDelete = async () => {
+    if (deleting) return
+    setDeleting(true)
+    const failed: number[] = []
     for (const id of selectedIds) {
       try {
         await apiDelete(`/api/admin/orders/${id}`)
-      } catch {}
+      } catch {
+        failed.push(id)
+      }
     }
-    toast.success(`已批量删除 ${selectedIds.length} 条订单`)
-    setSelectedIds([])
+    const deleted = selectedIds.length - failed.length
+    if (deleted > 0) toast.success(`已删除 ${deleted} 条订单`)
+    if (failed.length) toast.error(`${failed.length} 条订单未删除，已保留勾选`)
+    setSelectedIds(failed)
     setBatchDeleteOpen(false)
+    setDeleting(false)
     load()
   }
 
-  if (loading && orders.length === 0) return <LoadingState text="加载订单管理…" />
-  if (error && orders.length === 0) return <ErrorState message={error} onRetry={load} />
-
-  const paged = filtered.slice((page - 1) * pageSize, page * pageSize)
-
-  const groupedBy = (key: 'name' | 'status') => {
-    const map = new Map<string, AdminOrder[]>()
-    for (const o of filtered) {
-      const k = (o[key] || '未分类') as string
-      if (!map.has(k)) map.set(k, [])
-      map.get(k)!.push(o)
-    }
-    return Array.from(map.entries())
-  }
+  const paged = orders
+  const groupList = groupTab !== 'list' && selectedGroup === null
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">订单管理</h1>
-          <p className="text-xs text-muted-foreground">查看订单详情、管理员直接退款、按套餐或状态分组统计</p>
+          <p className="text-xs text-muted-foreground">搜索全部订单、管理员直接退款、按套餐或状态分组</p>
         </div>
         <Button variant="outline" size="sm" onClick={load}>
           <RefreshCw className="h-3.5 w-3.5" /> 刷新
@@ -164,27 +174,34 @@ export function AdminOrders() {
           <Search className="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => { setQuery(e.target.value); setPage(1); setSelectedGroup(null); setSelectedIds([]) }}
             placeholder="搜索订单号、用户名或套餐…"
             className="pl-8"
           />
         </div>
-        {selectedIds.length > 0 && (
+        {!loading && !error && selectedIds.length > 0 && (
           <Button variant="destructive" size="sm" onClick={() => setBatchDeleteOpen(true)}>
             <Trash2 className="h-3.5 w-3.5" /> 批量删除 ({selectedIds.length})
           </Button>
         )}
       </div>
 
-      <Tabs value={groupTab} onValueChange={(v) => setGroupTab(v as any)}>
+      <Tabs value={groupTab} onValueChange={(v) => { setGroupTab(v as typeof groupTab); setSelectedGroup(null); setSelectedIds([]); setPage(1) }}>
         <TabsList>
-          <TabsTrigger value="list">订单列表 ({filtered.length})</TabsTrigger>
+          <TabsTrigger value="list">订单列表</TabsTrigger>
           <TabsTrigger value="package">按套餐分组</TabsTrigger>
           <TabsTrigger value="status">按状态分组</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="list">
-          {filtered.length === 0 ? (
+        <TabsContent value={groupTab}>
+          {selectedGroup !== null && <Button variant="outline" size="sm" className="mb-3" onClick={() => { setSelectedGroup(null); setPage(groupPage); setSelectedIds([]) }}>返回分组 · {selectedGroup}</Button>}
+          {loading ? <LoadingState text="正在加载订单…" /> : error ? <ErrorState message={error} onRetry={load} /> : groupList ? (
+            groups.length ? <div className="space-y-2">{groups.map(group =>
+              <Card key={group.key} className="flex flex-wrap items-center justify-between gap-2 p-3 text-xs">
+                <strong>{group.key}</strong><span className="text-muted-foreground">{group.count} 单 · 实付 {group.points} 积分</span>
+                <Button variant="outline" size="sm" onClick={() => { setGroupPage(page); setSelectedGroup(group.key); setPage(1) }}>查看订单</Button>
+              </Card>)}<Pagination page={page} pageSize={pageSize} total={total} onPageChange={setPage} onPageSizeChange={setPageSize} /></div> : <EmptyState title="暂无匹配分组" />
+          ) : orders.length === 0 ? (
             <EmptyState title="暂无匹配订单" />
           ) : (
             <>
@@ -262,7 +279,7 @@ export function AdminOrders() {
                               variant="ghost"
                               size="icon"
                               aria-label="删除订单"
-                              onClick={() => handleDelete(o.id)}
+                              onClick={() => setDeleteTarget(o)}
                             >
                               <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
                             </Button>
@@ -276,7 +293,7 @@ export function AdminOrders() {
               <Pagination
                 page={page}
                 pageSize={pageSize}
-                total={filtered.length}
+                total={total}
                 onPageChange={setPage}
                 onPageSizeChange={setPageSize}
               />
@@ -284,29 +301,6 @@ export function AdminOrders() {
           )}
         </TabsContent>
 
-        <TabsContent value="package" className="space-y-3">
-          {groupedBy('name').map(([pkgName, list]) => (
-            <Card key={pkgName} className="p-4 text-xs">
-              <div className="flex items-center justify-between font-semibold">
-                <span>{pkgName}</span>
-                <span className="tabular-nums text-muted-foreground">
-                  {list.length} 单 · 合计 {list.reduce((s, o) => s + (o.price_points || 0), 0)} 积分
-                </span>
-              </div>
-            </Card>
-          ))}
-        </TabsContent>
-
-        <TabsContent value="status" className="space-y-3">
-          {groupedBy('status').map(([status, list]) => (
-            <Card key={status} className="p-4 text-xs">
-              <div className="flex items-center justify-between font-semibold">
-                <span>{status}</span>
-                <span className="tabular-nums text-muted-foreground">{list.length} 单</span>
-              </div>
-            </Card>
-          ))}
-        </TabsContent>
       </Tabs>
 
       {/* 订单详情与管理员直接退款抽屉 */}
@@ -341,20 +335,21 @@ export function AdminOrders() {
                 <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 space-y-1.5">
                   <div className="font-semibold text-[var(--status-warn)]">退款测算预览</div>
                   <p className="text-muted-foreground">
-                    预计退还积分：<strong className="text-foreground tabular-nums">{refundPreview.refund_points ?? detailOrder.price_points ?? 0}</strong>
+                    预计退还积分：<strong className="text-foreground tabular-nums">{refundPreview.points}</strong>
                   </p>
-                  {refundPreview.reason && <p className="text-muted-foreground">{refundPreview.reason}</p>}
                 </div>
               )}
+              {quoteError && <p role="alert" className="text-[var(--status-danger)]">退款测算失败：{quoteError}</p>}
+              {confirmRefund && refundPreview && <p role="status">确认退还预计 {refundPreview.points} 积分，并回收该订单对应权益？</p>}
             </SheetBody>
           )}
           <SheetFooter>
-            <Button variant="outline" onClick={() => setDetailOrder(null)}>
-              关闭
+            <Button variant="outline" onClick={() => confirmRefund ? setConfirmRefund(false) : setDetailOrder(null)}>
+              {confirmRefund ? '取消退款' : '返回订单列表'}
             </Button>
             {detailOrder && detailOrder.status !== 'refunded' && (
-              <Button variant="destructive" disabled={refunding} onClick={handleDirectRefund}>
-                <RotateCcw className="h-3.5 w-3.5" /> {refunding ? '退款中…' : '直接退款'}
+              <Button variant="destructive" disabled={refunding || refundPreview?.orderId !== detailOrder.id} onClick={() => confirmRefund ? handleDirectRefund() : setConfirmRefund(true)}>
+                <RotateCcw className="h-3.5 w-3.5" /> {refunding ? '退款中…' : confirmRefund ? '确认退款' : '直接退款'}
               </Button>
             )}
           </SheetFooter>
@@ -362,12 +357,29 @@ export function AdminOrders() {
       </Sheet>
 
       <ConfirmDialog
+        open={!!deleteTarget}
+        onOpenChange={open => { if (!open) setDeleteTarget(null) }}
+        title={`确认删除订单 #${deleteTarget?.id ?? ''}？`}
+        description="仅删除订单记录，不会自动退款或恢复积分。"
+        confirmText="确认删除"
+        destructive
+        onConfirm={async () => {
+          if (!deleteTarget || deleting) return
+          setDeleting(true)
+          await handleDelete(deleteTarget.id)
+          setDeleting(false)
+          setDeleteTarget(null)
+        }}
+        loading={deleting}
+      />
+      <ConfirmDialog
         open={batchDeleteOpen}
         onOpenChange={setBatchDeleteOpen}
         title={`确认批量删除 ${selectedIds.length} 条订单？`}
         description="仅删除订单记录，不会自动退款或恢复积分。"
         confirmText="确认删除"
         destructive
+        loading={deleting}
         onConfirm={handleBatchDelete}
       />
     </div>

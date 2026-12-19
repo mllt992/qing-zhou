@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"html"
@@ -8,6 +9,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -67,11 +70,12 @@ func manualNotifyVarViews() []J {
 // POST /api/admin/manual-notifications
 func (a *API) handleAdminCreateManualNotification(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Title      string  `json:"title"`
-		Content    string  `json:"content"`
-		TargetType string  `json:"target_type"`
-		Channel    string  `json:"channel"`
-		UserIDs    []int64 `json:"user_ids"`
+		Title       string  `json:"title"`
+		Content     string  `json:"content"`
+		TargetType  string  `json:"target_type"`
+		Channel     string  `json:"channel"`
+		UserIDs     []int64 `json:"user_ids"`
+		ScheduledAt int64   `json:"scheduled_at"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, "请求格式错误")
@@ -109,22 +113,24 @@ func (a *API) handleAdminCreateManualNotification(w http.ResponseWriter, r *http
 		return
 	}
 	uid, _ := r.Context().Value(ctxUserID).(int64)
-	notification, err := a.st.CreateManualNotificationWithChannel(req.Title, req.Content, req.TargetType, channel, req.UserIDs, uid)
+	notification, err := a.st.CreateManualNotificationScheduled(req.Title, req.Content, req.TargetType, channel, req.UserIDs, uid, req.ScheduledAt)
 	if err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	go a.deliverManualNotification(notification.ID)
 	ok(w, notification)
 }
 
 func (a *API) deliverManualNotification(notificationID int64) {
+	a.deliverManualNotificationContext(context.Background(), notificationID)
+}
+func (a *API) deliverManualNotificationContext(ctx context.Context, notificationID int64) {
 	notification, err := a.st.ManualNotificationByID(notificationID)
 	if err != nil || notification == nil {
 		log.Printf("manual notification %d: load: %v", notificationID, err)
 		return
 	}
-	for {
+	for ctx.Err() == nil {
 		recipient, err := a.st.ClaimManualNotificationRecipient(notificationID)
 		if err != nil {
 			log.Printf("manual notification %d: claim: %v", notificationID, err)
@@ -145,6 +151,9 @@ func (a *API) deliverManualNotificationRecipient(notification *store.ManualNotif
 	user, err := a.st.UserByID(recipient.UserID)
 	if err != nil {
 		return "failed", truncateManualNotificationError(err.Error())
+	}
+	if user == nil || user.Status != "active" || user.Role == "admin" {
+		return "skipped", "接收人已停用、删除或成为管理员"
 	}
 	title, content := renderManualNotificationText(notification.Title, notification.Content, a.manualNotifyVars(user, recipient))
 	switch recipient.Channel {
@@ -216,27 +225,47 @@ func (a *API) sendManualEmail(to []string, subject, htmlBody string) error {
 	return m.Send(to, subject, htmlBody)
 }
 
-// StartManualNotifications resumes unfinished broadcasts at process startup.
-// Pending rows are safe to resume because they were never claimed; interrupted
-// sending rows are marked unknown instead of retried to avoid a possible
-// duplicate Telegram / email. This is independent of Telegram being configured,
-// because a restart may still have pending email deliveries.
-func (a *API) StartManualNotifications() {
-	go a.resumeManualNotifications()
+// StartManualNotifications uses one tracked worker for both existing immediate
+// jobs and scheduled jobs. Startup recovery happens before the worker first
+// claims a row, so it never marks its own in-flight send as interrupted.
+func (a *API) StartManualNotifications(ctx context.Context, wg *sync.WaitGroup) {
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		recovered := false
+		for ctx.Err() == nil {
+			if !recovered {
+				if err := a.st.FailInterruptedManualNotifications(); err != nil {
+					log.Printf("manual notifications: recover interrupted: %v", err)
+				} else {
+					recovered = true
+				}
+			}
+			if recovered {
+				a.deliverDueManualNotifications(ctx)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 }
 
-func (a *API) resumeManualNotifications() {
-	if err := a.st.FailInterruptedManualNotifications(); err != nil {
-		log.Printf("manual notifications: recover interrupted: %v", err)
-		return
-	}
+func (a *API) deliverDueManualNotifications(ctx context.Context) {
 	ids, err := a.st.ListPendingManualNotificationIDs()
 	if err != nil {
 		log.Printf("manual notifications: list pending: %v", err)
 		return
 	}
 	for _, id := range ids {
-		a.deliverManualNotification(id)
+		if ctx.Err() != nil {
+			return
+		}
+		a.deliverManualNotificationContext(ctx, id)
 	}
 }
 

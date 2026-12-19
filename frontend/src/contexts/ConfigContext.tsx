@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import type { SiteThemeConfig } from './ThemeContext'
 import { apiGet } from '@/api'
 
 export interface SiteConfig {
@@ -21,6 +22,7 @@ export interface SiteConfig {
   help_docs_url: string
   brand_icon_data_uri: string
   capabilities?: Record<string, number>
+  site_layout?: SiteThemeConfig | null
 }
 
 const DEFAULT_CONFIG: SiteConfig = {

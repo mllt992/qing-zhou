@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"sync"
@@ -30,11 +31,16 @@ const RequestTimeout = 30 * time.Second
 const ServerWriteTimeout = RequestTimeout + 15*time.Second
 
 type API struct {
-	sourceClient   *http.Client
-	upstreamClient *http.Client
-	pingSlots      chan struct{}
-	oauthSlots     chan struct{}
-	oauthFinalize  chan struct{}
+	sourceClient       *http.Client
+	upstreamClient     *http.Client
+	pingSlots          chan struct{}
+	serverTCPSlots     chan struct{}
+	serverTCPRate      *rateLimiter
+	serverTCPPerOrigin *rateLimiter
+	serverTCPLookup    func(context.Context, string) ([]net.IPAddr, error)
+	serverTCPDial      func(context.Context, string, string) (net.Conn, error)
+	oauthSlots         chan struct{}
+	oauthFinalize      chan struct{}
 
 	st       *store.Store
 	secret   []byte
@@ -180,18 +186,23 @@ func (a *API) sbScheduleServer(serverIDs ...int64) {
 func New(st *store.Store, secret []byte, mail *mailer.Mailer) *API {
 	a := &API{
 		st: st, secret: secret, mailer: mail,
-		sourceClient:   safeFetchClient(),
-		upstreamClient: &http.Client{Timeout: 20 * time.Second},
-		pingSlots:      make(chan struct{}, 64),
-		oauthSlots:     make(chan struct{}, 8),
-		oauthFinalize:  make(chan struct{}, 1),
-		authRL:         newRateLimiter(20, time.Minute),   // 20 auth attempts / IP / min
-		resendRL:       newRateLimiter(3, 10*time.Minute), // 3 verify resends / user / 10min
-		probeRL:        newRateLimiter(60, time.Minute),   // 60 probe reports / IP / min
-		redeemRL:       newRateLimiter(10, time.Minute),
-		redeemIPRL:     newRateLimiter(100, 10*time.Minute),
-		pwRL:           newRateLimiter(5, 10*time.Minute), // 5 修改密码 attempts / user / 10min
-		rebindRL:       newRateLimiter(3, 10*time.Minute), // 3 rebind mails / address or user / 10min
+		sourceClient:       safeFetchClient(),
+		upstreamClient:     &http.Client{Timeout: 20 * time.Second},
+		pingSlots:          make(chan struct{}, 64),
+		serverTCPSlots:     make(chan struct{}, 2),
+		serverTCPRate:      newRateLimiter(60, time.Minute),
+		serverTCPPerOrigin: newRateLimiter(1, 5*time.Second),
+		serverTCPLookup:    net.DefaultResolver.LookupIPAddr,
+		serverTCPDial:      (&net.Dialer{}).DialContext,
+		oauthSlots:         make(chan struct{}, 8),
+		oauthFinalize:      make(chan struct{}, 1),
+		authRL:             newRateLimiter(20, time.Minute),   // 20 auth attempts / IP / min
+		resendRL:           newRateLimiter(3, 10*time.Minute), // 3 verify resends / user / 10min
+		probeRL:            newRateLimiter(60, time.Minute),   // 60 probe reports / IP / min
+		redeemRL:           newRateLimiter(10, time.Minute),
+		redeemIPRL:         newRateLimiter(100, 10*time.Minute),
+		pwRL:               newRateLimiter(5, 10*time.Minute), // 5 修改密码 attempts / user / 10min
+		rebindRL:           newRateLimiter(3, 10*time.Minute), // 3 rebind mails / address or user / 10min
 		// Each address swap revokes the previous one, so a loop of them — a stuck
 		// retry, a double-click, a misbehaving script — leaves the user with a
 		// subscription that never stays valid long enough to import. Generous
@@ -300,6 +311,7 @@ func (a *API) Router() http.Handler {
 	r.Get("/api/monitor/public", a.handleMonitorPublic)
 	r.Get("/api/monitor/public/sparklines", a.handleMonitorPublicSparklines)
 	r.Get("/api/monitor/heatmap", a.handleMonitorPublicHeatmap)
+	r.Get("/api/monitor/public/health-timeline", a.handlePublicTrafficTimeline)
 
 	// Authenticated (any logged-in user)
 	r.Group(func(pr chi.Router) {
@@ -422,6 +434,8 @@ func (a *API) Router() http.Handler {
 		ar.Post("/api/admin/update/rollback", a.handleUpdateRollback)
 		ar.Post("/api/admin/update/apply", a.handleUpdateApply)
 		ar.Get("/api/admin/help", a.handleAdminHelpDocs)
+		ar.Get("/api/admin/help/{id}/revisions", a.handleAdminHelpRevisions)
+		ar.Get("/api/admin/help/{id}/revisions/{revisionID}", a.handleAdminHelpRevision)
 		ar.Post("/api/admin/help", a.handleAdminCreateHelpDoc)
 		ar.Put("/api/admin/help/{id}", a.handleAdminUpdateHelpDoc)
 		ar.Delete("/api/admin/help/{id}", a.handleAdminDeleteHelpDoc)
@@ -439,6 +453,7 @@ func (a *API) Router() http.Handler {
 		ar.Get("/api/admin/orders", a.handleAdminListOrders)
 		ar.Get("/api/admin/users/{id}/orders", a.handleAdminUserOrders)
 		ar.Get("/api/admin/users/{id}/plans", a.handleAdminUserPlans)
+		ar.Post("/api/admin/users/{id}/plans/{planID}/entitlement", a.handleAdminEditManualEntitlement)
 		ar.Delete("/api/admin/users/{id}/plans/{planID}", a.handleAdminDeleteUserPlan)
 		ar.Post("/api/admin/users/{id}/plans/{planID}/traffic", a.handleAdminAdjustUserPlanTraffic)
 		ar.Put("/api/admin/users/{id}/plan-lines/advance", a.handleAdminSetLineAdvance)
@@ -519,6 +534,7 @@ func (a *API) Router() http.Handler {
 		ar.Put("/api/admin/servers/{id}", a.handleAdminUpdateServer)
 		ar.Delete("/api/admin/servers/{id}", a.handleAdminDeleteServer)
 		ar.Post("/api/admin/servers/{id}/test", a.handleAdminTestServer)
+		ar.With(a.rejectAPIToken).Post("/api/admin/servers/{id}/tcp-check", a.handleAdminServerTCPCheck)
 		ar.Post("/api/admin/servers/{id}/rebuild", a.handleAdminRebuildServer)
 		// Recover from a legitimately changed host key (reinstalled/replaced node).
 		ar.Post("/api/admin/servers/{id}/clear-host-key", a.handleAdminClearServerHostKey)
@@ -600,6 +616,7 @@ func (a *API) Router() http.Handler {
 		ar.Get("/api/admin/stats/user/{id}/traffic", a.handleAdminUserTraffic)
 		// 用量分析：多选用户 × 任意时间范围 × 套餐维度
 		ar.Get("/api/admin/stats/usage/machine", a.handleAdminMachineUsage)
+		ar.Get("/api/admin/stats/usage/nodes", a.handleAdminLogicalNodeUsage)
 		ar.Get("/api/admin/stats/audience", a.handleAdminAudience)
 		ar.Get("/api/admin/stats/audience/counts", a.handleAdminAudienceCounts)
 		ar.Get("/api/admin/stats/usage", a.handleAdminUsage)
@@ -633,6 +650,8 @@ func (a *API) Router() http.Handler {
 		ar.Get("/api/admin/manual-notifications/{id}", a.handleAdminManualNotificationDetail)
 
 		// Pluggable frontend theme packages (install, trial, activate, rollback, delete)
+		ar.Get("/api/admin/site-layout", a.handleAdminSiteLayout)
+		ar.Put("/api/admin/site-layout", a.handleAdminSiteLayout)
 		ar.Get("/api/admin/themes", a.handleAdminThemesList)
 		ar.Get("/api/admin/themes/catalog", a.handleAdminThemesCatalog)
 		ar.Post("/api/admin/themes/upload", a.handleAdminThemeUpload)

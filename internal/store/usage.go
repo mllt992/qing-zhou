@@ -219,6 +219,15 @@ func (s *Store) UsageByPackageWindowed(f UsageFilter) ([]UsageTotal, error) {
 // counters — accurate for the whole life of the account, including before the
 // rollup existed. Buckets of the same package are summed, so an account that
 // repurchased before renewal stacking reads as one package.
+// Historical counters for a reset manual entitlement remain part of lifetime
+// reports. Date-based reporting still reads the unchanged observation/rollup ledger.
+const lifetimeBucketSource = `(
+ SELECT user_id, package_id, name, used_up, used_down FROM user_plans
+ UNION ALL
+ SELECT user_id, 0, '管理员额度', archived_up, archived_down
+ FROM manual_entitlement_changes WHERE operation='reset'
+)`
+
 func (s *Store) UsageByPackageLifetime(f UsageFilter) ([]UsageTotal, error) {
 	var cond string
 	var args []any
@@ -234,7 +243,7 @@ func (s *Store) UsageByPackageLifetime(f UsageFilter) ([]UsageTotal, error) {
 		SELECT b.user_id, COALESCE(u.username,''), b.package_id,
 		       COALESCE(NULLIF(p.name,''), NULLIF(MAX(b.name),''), '') AS pkg_name,
 		       COALESCE(SUM(b.used_up),0), COALESCE(SUM(b.used_down),0)
-		  FROM user_plans b
+		  FROM `+lifetimeBucketSource+` b
 		  LEFT JOIN users u ON u.id = b.user_id
 		  LEFT JOIN packages p ON p.id = b.package_id
 		 WHERE 1=1`+cond+`
@@ -309,7 +318,7 @@ func (s *Store) UsageLifetimeByUser(f UsageFilter) ([]UsageTotal, error) {
 		return s.scanLifetimeUsers(`
 			SELECT b.user_id, COALESCE(u.username,''), 0, '',
 			       COALESCE(SUM(b.used_up),0), COALESCE(SUM(b.used_down),0)
-			  FROM user_plans b
+			  FROM `+lifetimeBucketSource+` b
 			  LEFT JOIN users u ON u.id = b.user_id
 			 WHERE 1=1`+cond+`
 			 GROUP BY b.user_id
@@ -321,10 +330,12 @@ func (s *Store) UsageLifetimeByUser(f UsageFilter) ([]UsageTotal, error) {
 		args = append(args, ids...)
 	}
 	return s.scanLifetimeUsers(`
-		SELECT id, username, 0, '', used_up, used_down
+		SELECT id, username, 0, '',
+		  used_up + COALESCE((SELECT SUM(archived_up) FROM manual_entitlement_changes m WHERE m.user_id=users.id AND m.operation='reset'),0) AS total_up,
+		  used_down + COALESCE((SELECT SUM(archived_down) FROM manual_entitlement_changes m WHERE m.user_id=users.id AND m.operation='reset'),0) AS total_down
 		  FROM users
 		 WHERE role='user'`+cond+`
-		 ORDER BY (used_up+used_down) DESC`, args...)
+		 ORDER BY (total_up+total_down) DESC`, args...)
 }
 
 func (s *Store) scanLifetimeUsers(q string, args ...any) ([]UsageTotal, error) {

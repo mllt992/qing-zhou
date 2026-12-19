@@ -1,0 +1,79 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter } from 'react-router-dom'
+import { ToastProvider } from '@/contexts/ToastContext'
+import { AdminCodes } from '@/pages/admin/AdminCodes'
+
+vi.setConfig({ testTimeout: 20000 })
+const json = (data: unknown, status = 200) => new Response(JSON.stringify({ code: 0, data, msg: '注册码读取失败' }), { status })
+const point = (id: number) => ({ id, hint: '尾号' + id, points: 20, status: 'unused', expires_at: 1800000000 })
+function setup({ regError = false, cursor = false } = {}) {
+  const requests: Array<{ url: URL; body?: any }> = []
+  const clipboard = vi.fn(async (_text: string) => {})
+  const ui = userEvent.setup()
+  Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: clipboard })
+  let issued = false
+  vi.stubGlobal('fetch', vi.fn(async (input: string, init: RequestInit) => {
+    const url = new URL(String(input), 'http://localhost')
+    requests.push({ url, body: init?.body && JSON.parse(String(init.body)) })
+    if (url.pathname === '/api/admin/point-codes/generate') {
+      issued = true
+      return json({ codes: [{ ...point(101), code: 'FRESH-SAFE-FIXTURE' }] })
+    }
+    if (url.pathname === '/api/admin/reg-codes/generate') return json({ codes: ['REG-FIXTURE'] })
+    if (url.pathname === '/api/admin/point-codes') {
+      if (cursor && url.searchParams.get('before') === '101') return json([point(100)])
+      if (cursor) return json(Array.from({ length: 100 }, (_, i) => point(200 - i)))
+      return json(issued ? [point(101)] : [point(1)])
+    }
+    if (url.pathname === '/api/admin/reg-codes') return regError ? json(null, 403) : json([])
+    if (url.pathname === '/api/admin/user-groups') return json([{ id: 18, name: '内测组' }])
+    return json({})
+  }))
+  render(<ToastProvider><MemoryRouter><AdminCodes /></MemoryRouter></ToastProvider>)
+  return { ui, requests, clipboard }
+}
+afterEach(() => vi.unstubAllGlobals())
+
+describe('AdminCodes Go response contracts and history', () => {
+  it('keeps the tab usable on another-tab failure, and preserves group ids and unlimited count', async () => {
+    const { ui, requests } = setup({ regError: true })
+    expect(await screen.findByText(/尾号1.*不可恢复/)).toBeVisible()
+    expect(screen.queryByText('注册码读取失败')).not.toBeInTheDocument()
+    await ui.click(screen.getByRole('tab', { name: '注册码' }))
+    expect(await screen.findByText('注册码读取失败')).toBeVisible()
+    const uses = screen.getByRole('spinbutton', { name: /可用次数/ })
+    await ui.clear(uses)
+    await ui.type(uses, '0')
+    await ui.click(await screen.findByRole('checkbox', { name: '内测组' }))
+    await ui.click(screen.getByRole('button', { name: '批量签发' }))
+    await waitFor(() => expect(requests.find((r) => r.url.pathname === '/api/admin/reg-codes/generate')?.body).toMatchObject({ max_uses: 0, group_ids: [18] }))
+  })
+
+  it('uses regular next-page navigation for the cursor and never reports first 100 as total', async () => {
+    const { ui, requests } = setup({ cursor: true })
+    const pageSize = await screen.findByRole('combobox', { name: '每页条数' })
+    expect(screen.getByText(/已载入 100 条.*总数未知/)).toBeVisible()
+    await ui.selectOptions(pageSize, '100')
+    await ui.click(screen.getByRole('button', { name: '下一页' }))
+    expect(await screen.findByText(/第 2 \/ 2 页 · 共 101 条/)).toBeVisible()
+    expect(requests.some((r) => r.url.searchParams.get('before') === '101')).toBe(true)
+    expect(screen.getByText(/尾号100.*不可恢复/)).toBeVisible()
+    await ui.click(screen.getByRole('button', { name: '上一页' }))
+    expect(await screen.findByText(/第 1 \/ 2 页 · 共 101 条/)).toBeVisible()
+  })
+
+  it('handles generated point-code objects with per-row show/copy and no persistence', async () => {
+    const { ui, clipboard } = setup()
+    expect(await screen.findByText(/尾号1.*不可恢复/)).toBeVisible()
+    await ui.click(screen.getByRole('button', { name: '批量签发' }))
+    const table = await screen.findByRole('table')
+    await ui.click(await within(table).findByRole('button', { name: '复制积分码' }))
+    expect(clipboard).toHaveBeenCalledWith('FRESH-SAFE-FIXTURE')
+    expect(within(table).queryByText('FRESH-SAFE-FIXTURE')).not.toBeInTheDocument()
+    await ui.click(within(table).getByRole('button', { name: '显示积分码' }))
+    expect(within(table).getByText('FRESH-SAFE-FIXTURE')).toBeVisible()
+    expect(JSON.stringify(localStorage)).not.toContain('FRESH-SAFE-FIXTURE')
+  })
+})

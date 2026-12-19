@@ -21,6 +21,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { EmptyState, LoadingState } from '@/components/shared/EmptyState'
 import { cn } from '@/lib/utils'
 
@@ -52,10 +53,74 @@ interface EmailTpl {
   body: string
 }
 
+interface NoticeUser { id: number; username: string; email?: string }
+interface NoticeVar { key: string; desc: string }
+interface NoticeDelivery { notification: { title: string; scheduled_at?: number }; recipients: { id?: number; user_id?: number; username?: string; status?: string; error?: string; error_message?: string }[] }
+
+export function announcementTimeValue(ts?: number) {
+  if (!ts) return ''
+  const dt = new Date(ts * 1000)
+  const local = new Date(dt.getTime() - dt.getTimezoneOffset() * 60000)
+  return local.toISOString().slice(0, 19)
+}
+
+export function serializeAnnouncementDates(start: string, end: string) {
+  const start_at = start ? Math.floor(Date.parse(start) / 1000) : 0
+  const end_at = end ? Math.floor(Date.parse(end) / 1000) : 0
+  if (!Number.isFinite(start_at) || !Number.isFinite(end_at) || (start_at && end_at && start_at >= end_at)) {
+    throw new Error('结束时间必须晚于开始时间')
+  }
+  return { start_at, end_at }
+}
+
 const TICKET_STATUS_MAP: Record<string, { label: string; variant: 'ok' | 'warn' | 'info' | 'default' }> = {
   open: { label: '待处理', variant: 'warn' },
   replied: { label: '已回复', variant: 'info' },
   closed: { label: '已关闭', variant: 'default' },
+}
+
+type HelpRevision = { id: number; title: string; category: string; content?: string; published: boolean; recorded_at: number }
+
+function HelpHistory({ docId }: { docId: number }) {
+  const [items, setItems] = useState<HelpRevision[]>([])
+  const [next, setNext] = useState(0)
+  const [selected, setSelected] = useState<HelpRevision | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const path = `/api/admin/help/${docId}/revisions`
+  const load = async (before = 0) => {
+    setBusy(true)
+    setError('')
+    try {
+      const page = await apiGet<{ items: HelpRevision[]; next_before: number }>(path + (before ? '?before=' + before : ''))
+      setItems(old => before ? [...old, ...page.items] : page.items)
+      setNext(page.next_before)
+    } catch (e: any) { setError(e?.message || '读取版本历史失败') }
+    finally { setBusy(false) }
+  }
+  const open = async (id: number) => {
+    setBusy(true)
+    setError('')
+    try { setSelected(await apiGet<HelpRevision>(`${path}/${id}`)) }
+    catch (e: any) { setError(e?.message || '读取版本失败') }
+    finally { setBusy(false) }
+  }
+  useEffect(() => { void load() }, [docId]) // eslint-disable-line react-hooks/exhaustive-deps
+  return <section className="space-y-2" aria-label="版本历史">
+    {error && <p role="alert">{error}</p>}
+    {busy && <p role="status">读取中…</p>}
+    {selected ? <>
+      <Button variant="outline" size="sm" onClick={() => setSelected(null)}>返回版本列表</Button>
+      <h3 className="font-semibold">{selected.title}</h3>
+      <p className="text-xs text-muted-foreground">{selected.category || '使用指南'} · {selected.published ? '已发布' : '草稿'} · {new Date(selected.recorded_at * 1000).toLocaleString()}</p>
+      <div className="md-body text-sm" dangerouslySetInnerHTML={{ __html: mdToHtml(selected.content || '') }} />
+    </> : <>
+      {!busy && !error && !items.length && <p className="text-sm text-muted-foreground">暂无版本记录</p>}
+      {error && !items.length && <Button size="sm" variant="outline" disabled={busy} onClick={() => void load()}>重试</Button>}
+      <ul className="space-y-2">{items.map(v => <li key={v.id}><Button size="sm" variant="outline" disabled={busy} onClick={() => void open(v.id)}>#{v.id} · {new Date(v.recorded_at * 1000).toLocaleString()} · {v.title} · {v.published ? '已发布' : '草稿'}</Button></li>)}</ul>
+      {!!next && <Button size="sm" variant="outline" disabled={busy} onClick={() => void load(next)}>更早版本</Button>}
+    </>}
+  </section>
 }
 
 export function AdminContent() {
@@ -81,7 +146,7 @@ export function AdminContent() {
   const [selectedDocId, setSelectedDocId] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
 
-  const [drawerMode, setDrawerMode] = useState<null | 'announcement' | 'notify' | 'help' | 'ticket'>(null)
+  const [drawerMode, setDrawerMode] = useState<null | 'announcement' | 'notify' | 'help' | 'ticket' | 'delivery'>(null)
   const [editId, setEditId] = useState<number | null>(null)
   const [title, setTitle] = useState('')
   const [content, setContent] = useState('')
@@ -89,6 +154,25 @@ export function AdminContent() {
   const [published, setPublished] = useState(true)
   const [previewInDrawer, setPreviewInDrawer] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [pinned, setPinned] = useState(false)
+  const [startAt, setStartAt] = useState('')
+  const [endAt, setEndAt] = useState('')
+  const [docOrder, setDocOrder] = useState('0')
+  const [docCategory, setDocCategory] = useState('')
+  const [historyDocId, setHistoryDocId] = useState<number | null>(null)
+  const [docSearch, setDocSearch] = useState('')
+  const [notifyTarget, setNotifyTarget] = useState<'selected' | 'all'>('selected')
+  const [selectedRecipients, setSelectedRecipients] = useState<NoticeUser[]>([])
+  const [recipientSearch, setRecipientSearch] = useState('')
+  const [recipientOptions, setRecipientOptions] = useState<NoticeUser[]>([])
+  const [noticeVars, setNoticeVars] = useState<NoticeVar[]>([])
+  const [recipientError, setRecipientError] = useState('')
+  const [confirmSend, setConfirmSend] = useState(false)
+  const [sendMode, setSendMode] = useState<'now' | 'scheduled'>('now')
+  const [sendAt, setSendAt] = useState('')
+  const [delivery, setDelivery] = useState<NoticeDelivery | null>(null)
+  const [deleteAction, setDeleteAction] = useState<{ path: string; label: string; onDeleted?: () => void } | null>(null)
+
 
   const [activeTicket, setActiveTicket] = useState<TicketItem | null>(null)
   const [ticketMsgs, setTicketMsgs] = useState<TicketMsg[]>([])
@@ -136,6 +220,9 @@ export function AdminContent() {
     setTitle(item?.title || '')
     setContent(item?.content || '')
     setPublished(item ? item.enabled !== false : true)
+    setPinned(Boolean(item?.pinned))
+    setStartAt(announcementTimeValue(item?.start_at))
+    setEndAt(announcementTimeValue(item?.end_at))
     setPreviewInDrawer(false)
     setDrawerMode('announcement')
   }
@@ -145,15 +232,27 @@ export function AdminContent() {
     setTitle('')
     setContent('')
     setNotifyChannel('in_app')
+    setSendMode('now')
+    setSendAt('')
+    setNotifyTarget('selected')
+    setSelectedRecipients([])
+    setRecipientSearch('')
+    setRecipientOptions([])
+    setRecipientError('')
+    setConfirmSend(false)
+    apiList<NoticeVar>('/api/admin/manual-notifications/vars').then(setNoticeVars).catch(() => setNoticeVars([]))
     setPreviewInDrawer(false)
     setDrawerMode('notify')
   }
 
-  const openHelp = (doc?: any) => {
+  const openHelp = (doc?: any, category = '') => {
     setEditId(doc?.id ?? null)
     setTitle(doc?.title || '')
     setContent(doc?.content || '')
-    setPublished(doc ? doc.published !== false : true)
+    setPublished(doc ? doc.published !== false : false)
+    setHistoryDocId(null)
+    setDocCategory(doc?.category || category)
+    setDocOrder(String(doc?.sort_order ?? 0))
     setPreviewInDrawer(false)
     setDrawerMode('help')
   }
@@ -174,15 +273,65 @@ export function AdminContent() {
     }
   }
 
+  useEffect(() => {
+    if (drawerMode !== 'notify' || notifyTarget !== 'selected') return
+    let current = true
+    const timer = window.setTimeout(() => {
+      apiList<NoticeUser>(`/api/admin/manual-notifications/users?q=${encodeURIComponent(recipientSearch.trim())}`)
+        .then((items) => { if (current) { setRecipientOptions(items); setRecipientError('') } })
+        .catch(() => { if (current) { setRecipientOptions([]); setRecipientError('无法读取接收人，请重新搜索。') } })
+    }, 180)
+    return () => { current = false; window.clearTimeout(timer) }
+  }, [drawerMode, notifyTarget, recipientSearch])
+
+  const openDelivery = async (id: number) => {
+    try {
+      setDelivery(await apiGet<NoticeDelivery>(`/api/admin/manual-notifications/${id}`))
+      setDrawerMode('delivery')
+    } catch (e: any) {
+      toast.error(e?.message || '读取发送明细失败')
+    }
+  }
+
+  const confirmDelete = async () => {
+    if (!deleteAction || saving) return
+    setSaving(true)
+    try {
+      await apiDelete(deleteAction.path)
+      deleteAction.onDeleted?.()
+      toast.success('已删除' + deleteAction.label)
+      setDeleteAction(null)
+      load()
+    } catch (e: any) {
+      toast.error(e?.message || '删除失败')
+    } finally { setSaving(false) }
+  }
+
   const handleSave = async () => {
     if (!title.trim()) {
       toast.error('请填写标题')
       return
     }
+    let scheduledAt = 0
+    if (drawerMode === 'notify') {
+      if (sendMode === 'scheduled') {
+        scheduledAt = Math.floor(Date.parse(sendAt) / 1000)
+        const now = Math.floor(Date.now() / 1000)
+        if (!Number.isSafeInteger(scheduledAt) || scheduledAt <= now) { toast.error('请选择晚于当前时间的发送时间'); return }
+        if (scheduledAt > now + 365 * 86400) { toast.error('定时发送时间最多可提前 365 天设置'); return }
+      }
+      if (!content.trim()) { toast.error('请填写通知正文'); return }
+      if (notifyTarget === 'selected' && !selectedRecipients.length) { toast.error('请选择至少一位接收人'); return }
+      if (!confirmSend) { setConfirmSend(true); return }
+    }
+    if (drawerMode === 'help' && (!docOrder.trim() || !Number.isSafeInteger(Number(docOrder)) || Number(docOrder) < 0)) {
+      toast.error('排序必须是非负整数')
+      return
+    }
     setSaving(true)
     try {
       if (drawerMode === 'announcement') {
-        const body = { title: title.trim(), content, enabled: published }
+        const body = { title: title.trim(), content, enabled: published, pinned, ...serializeAnnouncementDates(startAt, endAt) }
         if (editId) await apiPut(`/api/admin/announcements/${editId}`, body)
         else await apiPost('/api/admin/announcements', body)
         toast.success(editId ? '公告已更新' : '公告已发布')
@@ -190,14 +339,20 @@ export function AdminContent() {
         await apiPost('/api/admin/manual-notifications', {
           title: title.trim(),
           content,
-          target_type: 'all',
+          target_type: notifyTarget,
           channel: notifyChannel,
+          ...(scheduledAt ? { scheduled_at: scheduledAt } : {}),
+          user_ids: notifyTarget === 'selected' ? selectedRecipients.map((u) => u.id) : [],
         })
-        toast.success('通知任务已提交')
+        toast.success(scheduledAt ? '定时通知已排期' : '通知任务已提交')
       } else if (drawerMode === 'help') {
-        const body = { title: title.trim(), content, published, sort_order: 0 }
+        const body = { title: title.trim(), content, category: docCategory.trim(), published, sort_order: Number(docOrder) }
         if (editId) await apiPut(`/api/admin/help/${editId}`, body)
-        else await apiPost('/api/admin/help', body)
+        else {
+          const result = await apiPost<{id: number}>('/api/admin/help', body)
+          setDocSearch('')
+          setSelectedDocId(result.id)
+        }
         toast.success(editId ? '帮助文档已保存' : '帮助文档已创建')
       }
       setDrawerMode(null)
@@ -256,10 +411,18 @@ export function AdminContent() {
     }
   }
 
-  if (loading && announcements.length === 0 && helpDocs.length === 0 && tickets.length === 0) {
+  if (loading && drawerMode !== 'help' && announcements.length === 0 && helpDocs.length === 0 && tickets.length === 0) {
     return <LoadingState text="加载内容通知…" />
   }
-  const currentDoc = helpDocs.find((d) => d.id === selectedDocId) || helpDocs[0] || null
+  const visibleDocs = helpDocs.filter((d) => `${d.title} ${d.category || ''} ${d.content}`.toLowerCase().includes(docSearch.trim().toLowerCase()))
+  const currentDoc = visibleDocs.find((d) => d.id === selectedDocId) || visibleDocs[0] || null
+  const docChapters = new Map<string, typeof visibleDocs>()
+  for (const d of visibleDocs) {
+    const chapter = d.category || '使用指南'
+    docChapters.set(chapter, [...(docChapters.get(chapter) || []), d])
+  }
+  const editingHelp = drawerMode === 'help'
+
 
   return (
     <div className="stack">
@@ -303,32 +466,31 @@ export function AdminContent() {
                     <p className="truncate text-xs text-muted-foreground">
                       {a.content} · {fmtDateTime(a.created_at)}
                     </p>
+                    {(a.start_at > 0 || a.end_at > 0) && <p className="text-xs text-muted-foreground">{a.start_at > 0 ? fmtDateTime(a.start_at) : '不限开始'} 至 {a.end_at > 0 ? fmtDateTime(a.end_at) : '不限结束'}</p>}
                   </div>
                   <div className="qz881-content-actions">
                     <Button
                       variant={a.pinned ? 'secondary' : 'ghost'}
                       size="icon"
                       aria-pressed={Boolean(a.pinned)}
-                      aria-label={a.pinned ? '取消置顶' : '置顶公告'}
+                      aria-label={(a.pinned ? '取消置顶 ' : '置顶公告 ') + a.title}
                       onClick={async () => {
-                        await apiPut(`/api/admin/announcements/${a.id}`, { ...a, pinned: !a.pinned })
-                        load()
+                        try {
+                          await apiPut(`/api/admin/announcements/${a.id}`, { ...a, pinned: !a.pinned })
+                          load()
+                        } catch (e: any) { toast.error(e?.message || '更新置顶状态失败') }
                       }}
                     >
                       <Pin className={cn('h-3.5 w-3.5', a.pinned && 'fill-current')} />
                     </Button>
-                    <Button variant="outline" size="sm" onClick={() => openAnn(a)}>
-                      <Edit3 className="h-3.5 w-3.5" /> 编辑
+                    <Button variant="ghost" size="icon" aria-label={'编辑公告 ' + a.title} title="编辑公告" onClick={() => openAnn(a)}>
+                      <Edit3 className="h-3.5 w-3.5" />
                     </Button>
                     <Button
                       variant="ghost"
                       size="icon"
                       aria-label={`删除公告 ${a.title}`}
-                      onClick={async () => {
-                        await apiDelete(`/api/admin/announcements/${a.id}`)
-                        toast.success('已删除公告')
-                        load()
-                      }}
+                      onClick={() => setDeleteAction({ path: `/api/admin/announcements/${a.id}`, label: '公告「' + a.title + '」' })}
                     >
                       <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
                     </Button>
@@ -359,9 +521,14 @@ export function AdminContent() {
                       </Badge>
                     </div>
                     <p className="text-muted-foreground tabular-nums">
-                      共 {n.total ?? 0} · 成功 {n.sent ?? 0} · 失败 {n.failed ?? 0} · 跳过 {n.skipped ?? 0} · {fmtDateTime(n.created_at)}
+                      共 {n.total ?? 0} · 待处理 {n.pending ?? 0} · 成功 {n.sent ?? 0} · 失败 {n.failed ?? 0} · 跳过 {n.skipped ?? 0} · 创建于 {fmtDateTime(n.created_at)}
+                    </p>
+                    <p className="text-muted-foreground">
+                      {n.scheduled_at > 0 ? `定时发送 · ${fmtDateTime(n.scheduled_at)}` : '立即发送'}
+                      {n.scheduled_at * 1000 > Date.now() && n.pending > 0 && ' · 等待执行'}
                     </p>
                   </div>
+                  <Button size="sm" variant="outline" onClick={() => openDelivery(n.id)}>发送明细</Button>
                 </div>
               ))}
             </div>
@@ -415,11 +582,7 @@ export function AdminContent() {
                         variant="ghost"
                         size="icon"
                         aria-label={`删除工单 #${t.id}`}
-                        onClick={async () => {
-                          await apiDelete(`/api/admin/tickets/${t.id}`)
-                          toast.success('工单已删除')
-                          load()
-                        }}
+                        onClick={() => setDeleteAction({ path: `/api/admin/tickets/${t.id}`, label: '工单 #' + t.id })}
                       >
                         <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
                       </Button>
@@ -432,22 +595,30 @@ export function AdminContent() {
         </TabsContent>
 
         <TabsContent value="help" className="stack">
-          <div className="flex justify-end">
-            <Button size="sm" onClick={() => openHelp()}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Input className="max-w-xs" aria-label="搜索帮助文档" placeholder="搜索帮助文档" value={docSearch} disabled={editingHelp} onChange={(e) => { setDocSearch(e.target.value); setSelectedDocId(null); setHistoryDocId(null) }} />
+            <Button size="sm" disabled={editingHelp} onClick={() => openHelp()}>
               <Plus className="h-3.5 w-3.5" /> 新建文档
             </Button>
           </div>
-          {helpDocs.length === 0 ? (
+          {helpDocs.length === 0 && !editingHelp ? (
             <EmptyState title="暂无帮助文档" />
           ) : (
             <div className="wiki">
               <aside className="panel qz881-doc-menu bg-card">
                 <h3>目录</h3>
-                {helpDocs.map((d) => (
+                {!visibleDocs.length && <p className="text-xs text-muted-foreground">没有匹配的文档。</p>}
+                {Array.from(docChapters, ([chapter, docs]) => (
+                  <section key={chapter} className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3>{chapter}</h3>
+                      <Button variant="ghost" size="sm" aria-label={`在${chapter}新建文档`} disabled={editingHelp} onClick={() => openHelp(undefined, chapter)}><Plus className="size-3.5" /></Button>
+                    </div>
+                    {docs.map((d) => (
                   <button
                     key={d.id}
                     type="button"
-                    onClick={() => setSelectedDocId(d.id)}
+                    disabled={editingHelp} onClick={() => { setSelectedDocId(d.id); setHistoryDocId(null) }}
                     className={cn(
                       'flex items-center gap-2 rounded-md px-2 py-1.5 text-xs',
                       currentDoc?.id === d.id ? 'bg-accent font-semibold text-foreground' : 'text-muted-foreground hover:bg-muted',
@@ -456,14 +627,33 @@ export function AdminContent() {
                     <span className="truncate">{d.title}</span>
                     {d.published === false && <Badge variant="warn">草稿</Badge>}
                   </button>
+                    ))}
+                  </section>
                 ))}
               </aside>
               <article className="panel reading-doc bg-card">
-                {currentDoc && (
+                {editingHelp ? (
+                  <form className="space-y-3" onSubmit={e => { e.preventDefault(); void handleSave() }}>
+                    <h2 className="text-lg font-semibold">{editId ? '编辑帮助文档' : '新建帮助文档'}</h2>
+                    <div><Label htmlFor="doc-title">标题</Label><Input id="doc-title" value={title} onChange={e => setTitle(e.target.value)} /></div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div><Label htmlFor="doc-chapter">章节</Label><Input id="doc-chapter" list="help-chapter-names" placeholder="使用指南" maxLength={80} value={docCategory} onChange={e => setDocCategory(e.target.value)} /><datalist id="help-chapter-names">{[...new Set(helpDocs.map(d => d.category || '使用指南'))].map(c => <option key={c} value={c} />)}</datalist></div>
+                      <div><Label htmlFor="doc-order">排序</Label><Input id="doc-order" type="number" min="0" step="1" value={docOrder} onChange={e => setDocOrder(e.target.value)} /></div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Label htmlFor="doc-body">正文（支持 Markdown）</Label>
+                      <Button type="button" variant="outline" size="sm" onClick={() => setPreviewInDrawer(v => !v)}>{previewInDrawer ? '返回编辑' : '预览'}</Button>
+                    </div>
+                    {previewInDrawer ? <div className="md-body rounded-md border p-3" dangerouslySetInnerHTML={{ __html: mdToHtml(content) }} /> : <Textarea id="doc-body" rows={10} value={content} onChange={e => setContent(e.target.value)} />}
+                    <div className="flex items-center gap-2"><Switch id="doc-published" checked={published} onCheckedChange={setPublished} /><Label htmlFor="doc-published">发布给用户</Label></div>
+                    <div className="flex justify-end gap-2"><Button type="button" variant="outline" disabled={saving} onClick={() => setDrawerMode(null)}>取消</Button><Button type="submit" disabled={saving}>{saving ? '保存中…' : published ? '保存并发布' : '保存草稿'}</Button></div>
+                  </form>
+                ) : currentDoc && (
                   <>
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
                       <h2 className="text-lg font-semibold">{currentDoc.title}</h2>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button variant="outline" size="sm" onClick={() => setHistoryDocId(id => id === currentDoc.id ? null : currentDoc.id)}>{historyDocId === currentDoc.id ? '返回正文' : '版本历史'}</Button>
                         <Button variant="outline" size="sm" onClick={() => openHelp(currentDoc)}>
                           <Edit3 className="h-3.5 w-3.5" /> 编辑
                         </Button>
@@ -471,21 +661,16 @@ export function AdminContent() {
                           variant="ghost"
                           size="icon"
                           aria-label="删除文档"
-                          onClick={async () => {
-                            await apiDelete(`/api/admin/help/${currentDoc.id}`)
-                            toast.success('文档已删除')
-                            setSelectedDocId(null)
-                            load()
-                          }}
+                          onClick={() => setDeleteAction({ path: `/api/admin/help/${currentDoc.id}`, label: '文档「' + currentDoc.title + '」', onDeleted: () => setSelectedDocId(null) })}
                         >
                           <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
                         </Button>
                       </div>
                     </div>
-                    <div
+                    {historyDocId === currentDoc.id ? <HelpHistory key={currentDoc.id} docId={currentDoc.id} /> : <div
                       className="md-body text-sm leading-relaxed"
                       dangerouslySetInnerHTML={{ __html: mdToHtml(currentDoc.content || '') }}
-                    />
+                    />}
                   </>
                 )}
               </article>
@@ -541,23 +726,29 @@ export function AdminContent() {
         </TabsContent>
       </Tabs>
 
-      {/* 公告 / 通知 / 文档 右侧抽屉 */}
-      <Sheet open={drawerMode !== null && drawerMode !== 'ticket'} onOpenChange={(o) => !o && setDrawerMode(null)}>
+      {/* 公告 / 通知右侧抽屉 */}
+      <Sheet open={drawerMode === 'announcement' || drawerMode === 'notify'} onOpenChange={(o) => !o && setDrawerMode(null)}>
         <SheetContent size="md">
           <SheetHeader>
             <SheetTitle>
               {drawerMode === 'announcement'
                 ? editId ? '编辑公告' : '新建公告'
-                : drawerMode === 'notify'
-                  ? '发送通知'
-                  : editId ? '编辑帮助文档' : '新建帮助文档'}
+                : '发送通知'}
             </SheetTitle>
             <SheetDescription>关闭保留列表筛选，取消不保存</SheetDescription>
           </SheetHeader>
           <SheetBody className="space-y-3 text-xs">
+            {drawerMode === 'notify' && confirmSend ? <section className="space-y-2" aria-label="核对通知发送设置">
+              <h3 className="text-sm font-semibold">{title}</h3>
+              <p>接收范围：{notifyTarget === 'all' ? '全部正常用户' : selectedRecipients.map((u) => u.username).join('、')}</p>
+              <p>渠道：{({ in_app: '站内通知', telegram: 'Telegram', email: '邮件', both: 'Telegram + 邮件' })[notifyChannel]}</p>
+              <p>发送时间：{sendMode === 'scheduled' ? fmtDateTime(Math.floor(Date.parse(sendAt) / 1000)) : '立即发送'}</p>
+              {sendMode === 'scheduled' && <p>现在确定接收名单，到点投递；已停用或更换联系方式的接收人会被跳过。</p>}
+              <div className="md-body rounded-md border border-border p-3" dangerouslySetInnerHTML={{ __html: mdToHtml(content) }} />
+            </section> : <>
             <div className="space-y-1">
               <Label htmlFor="cnt-title">标题</Label>
-              <Input id="cnt-title" value={title} onChange={(e) => setTitle(e.target.value)} />
+              <Input id="cnt-title" maxLength={drawerMode === 'notify' ? 100 : undefined} value={title} onChange={(e) => setTitle(e.target.value)} />
             </div>
             {drawerMode === 'notify' && (
               <div className="space-y-1">
@@ -575,6 +766,22 @@ export function AdminContent() {
                 </select>
               </div>
             )}
+            {drawerMode === 'announcement' && <div className="grid gap-2 sm:grid-cols-2">
+              <div><Label htmlFor="cnt-start">开始时间（可选）</Label><Input id="cnt-start" type="datetime-local" step="1" value={startAt} onChange={(e) => setStartAt(e.target.value)} /></div>
+              <div><Label htmlFor="cnt-end">结束时间（可选）</Label><Input id="cnt-end" type="datetime-local" step="1" value={endAt} onChange={(e) => setEndAt(e.target.value)} /></div>
+              <div className="flex items-center gap-2"><Switch id="cnt-pin" checked={pinned} onCheckedChange={setPinned} /><Label htmlFor="cnt-pin">置顶公告</Label></div>
+            </div>}
+            {drawerMode === 'notify' && !confirmSend && <div className="grid gap-2">
+              <Label htmlFor="cnt-send-mode">发送时间</Label>
+              <select id="cnt-send-mode" className="h-9 rounded-md border border-input bg-background px-2" value={sendMode} onChange={e => setSendMode(e.target.value as 'now' | 'scheduled')}><option value="now">立即发送</option><option value="scheduled">定时发送</option></select>
+              {sendMode === 'scheduled' && <div><Label htmlFor="cnt-send-at">计划发送时间（本地时间）</Label><Input id="cnt-send-at" type="datetime-local" max={announcementTimeValue(Math.floor(Date.now() / 1000) + 365 * 86400).slice(0, 16)} value={sendAt} onChange={e => setSendAt(e.target.value)} /></div>}
+              <Label htmlFor="cnt-target">接收范围</Label><select id="cnt-target" className="h-9 rounded-md border border-input bg-background px-2" value={notifyTarget} onChange={(e) => setNotifyTarget(e.target.value as 'selected' | 'all')}><option value="selected">指定用户</option><option value="all">全部正常用户</option></select>
+              {notifyTarget === 'selected' && <><Input aria-label="搜索通知接收人" placeholder="按用户名搜索" value={recipientSearch} onChange={(e) => setRecipientSearch(e.target.value)} /><p>已选 {selectedRecipients.length} 人{selectedRecipients.length > 0 && '：' + selectedRecipients.map((u) => u.username).join('、')}</p><div aria-label="通知接收人" className="grid max-h-40 gap-1 overflow-y-auto">
+                {recipientOptions.map((u) => <label key={u.id} className="flex items-center gap-2"><input type="checkbox" checked={selectedRecipients.some((x) => x.id === u.id)} onChange={(e) => setSelectedRecipients((old) => e.target.checked ? [...old, u] : old.filter((x) => x.id !== u.id))} />{u.username}</label>)}
+                {recipientError && <p role="alert">{recipientError}</p>}
+              </div></>}
+              {noticeVars.length > 0 && <div className="flex flex-wrap items-center gap-1"><span>插入正文变量</span>{noticeVars.map(({ key, desc }) => <Button key={key} type="button" variant="outline" size="sm" title={desc} onClick={() => setContent((v) => v + '{{' + key + '}}')}>{key}</Button>)}</div>}
+            </div>}
             <div className="space-y-1">
               <div className="flex items-center justify-between">
                 <Label htmlFor="cnt-body">正文（支持 Markdown）</Label>
@@ -591,6 +798,7 @@ export function AdminContent() {
                 <Textarea
                   id="cnt-body"
                   rows={10}
+                  maxLength={drawerMode === 'notify' ? 3000 : undefined}
                   value={content}
                   onChange={(e) => setContent(e.target.value)}
                 />
@@ -599,18 +807,29 @@ export function AdminContent() {
             {drawerMode !== 'notify' && (
               <div className="flex items-center justify-between rounded-md border border-border p-2.5">
                 <span>{drawerMode === 'announcement' ? '立即启用' : '立即发布'}</span>
-                <Switch checked={published} onCheckedChange={setPublished} />
+                <Switch aria-label={drawerMode === 'announcement' ? '立即启用' : '立即发布'} checked={published} onCheckedChange={setPublished} />
               </div>
             )}
+            </>}
           </SheetBody>
           <SheetFooter>
-            <Button variant="outline" onClick={() => setDrawerMode(null)}>取消</Button>
+            {drawerMode === 'notify' && confirmSend && <p role="status">{sendMode === 'scheduled' ? '定时向' : '确认向'}{notifyTarget === 'all' ? '全部正常用户' : '所选 ' + selectedRecipients.length + ' 位用户'}发送此通知。</p>}
+            <Button variant="outline" disabled={saving} onClick={() => confirmSend && drawerMode === 'notify' ? setConfirmSend(false) : setDrawerMode(null)}>{confirmSend && drawerMode === 'notify' ? '返回编辑' : '返回列表'}</Button>
             <Button disabled={saving} onClick={handleSave}>
-              {saving ? '提交中…' : drawerMode === 'notify' ? '立即发送' : '保存'}
+              {saving ? '提交中…' : drawerMode === 'notify' ? (confirmSend ? (sendMode === 'scheduled' ? '确认排期' : '确认发送') : '核对接收范围') : '保存'}
             </Button>
           </SheetFooter>
         </SheetContent>
       </Sheet>
+
+      <Sheet open={drawerMode === 'delivery'} onOpenChange={(o) => !o && setDrawerMode(null)}>
+        <SheetContent size="md"><SheetHeader><SheetTitle>{delivery?.notification?.title || '通知发送明细'}</SheetTitle><SheetDescription>{delivery?.notification.scheduled_at ? `计划发送：${fmtDateTime(delivery.notification.scheduled_at)}` : '逐个接收人查看任务结果'}</SheetDescription></SheetHeader>
+          <SheetBody className="text-sm">
+            {delivery?.recipients?.length ? delivery.recipients.map((r, i) => <div className="flex flex-wrap items-center gap-2 border-b border-border py-2" key={r.id ?? i}><strong>{r.username || '用户 #' + r.user_id}</strong><span>{({ sent: '成功', failed: '失败', skipped: '跳过', pending: '待发送' } as Record<string, string>)[r.status || ''] || r.status || '未知'}</span>{(r.error || r.error_message) && <span className="text-muted-foreground">{r.error || r.error_message}</span>}</div>) : <p>暂无发送明细。</p>}
+          </SheetBody><SheetFooter><Button variant="outline" onClick={() => setDrawerMode(null)}>返回发送记录</Button></SheetFooter>
+        </SheetContent>
+      </Sheet>
+      <ConfirmDialog open={!!deleteAction} title={'删除' + (deleteAction?.label || '记录')} description="此操作不可恢复。" destructive loading={saving} onOpenChange={(open) => { if (!open && !saving) setDeleteAction(null) }} onConfirm={confirmDelete} />
 
       {/* 工单处理抽屉 */}
       <Sheet open={drawerMode === 'ticket'} onOpenChange={(o) => !o && setDrawerMode(null)}>

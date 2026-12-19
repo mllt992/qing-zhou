@@ -319,8 +319,16 @@ func (a *API) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u = a.refreshAfterPromotion(u, a.advanceQueueOnRead(u.ID))
-	buckets, _ := a.st.ListBuckets(u.ID)
-	pkgNames, _ := a.st.PackageNames()
+	buckets, err := a.st.ListBuckets(u.ID)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "读取套餐额度失败")
+		return
+	}
+	pkgNames, err := a.st.PackageNames()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "读取套餐名称失败")
+		return
+	}
 	tr := dashboardTraffic(buckets)
 	ok(w, J{
 		"username": u.Username,
@@ -707,16 +715,17 @@ func (a *API) handleUserPlanAutoRenew(w http.ResponseWriter, r *http.Request) {
 }
 
 type planView struct {
-	ID           int64  `json:"id"`
-	Kind         string `json:"kind"`
-	PackageID    int64  `json:"package_id"`
-	QueueKey     string `json:"queue_key,omitempty"`
-	Name         string `json:"name"`
-	TrafficLimit int64  `json:"traffic_limit"`
-	Used         int64  `json:"used"`
-	Remaining    int64  `json:"remaining"`
-	ExpiryAt     int64  `json:"expiry_at"`
-	Status       string `json:"status"` // active | queued | expired | exhausted
+	ManualEditable bool   `json:"manual_editable,omitempty"`
+	ID             int64  `json:"id"`
+	Kind           string `json:"kind"`
+	PackageID      int64  `json:"package_id"`
+	QueueKey       string `json:"queue_key,omitempty"`
+	Name           string `json:"name"`
+	TrafficLimit   int64  `json:"traffic_limit"`
+	Used           int64  `json:"used"`
+	Remaining      int64  `json:"remaining"`
+	ExpiryAt       int64  `json:"expiry_at"`
+	Status         string `json:"status"` // active | queued | expired | exhausted
 	// ActivateBy is a queued plan's estimated LATEST activation time (unix): the
 	// current head's expiry plus the durations of the queued份 ahead of it. It may
 	// activate sooner if the head's traffic runs out first. 0 = unknown (the head

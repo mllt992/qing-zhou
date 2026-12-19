@@ -11,6 +11,7 @@ import {
   GitBranch,
   Globe,
   LayoutDashboard,
+  LifeBuoy,
   LogOut,
   Menu,
   Package,
@@ -62,6 +63,7 @@ export const USER_NAV_ITEMS: NavItem[] = [
   { to: '/orders', label: '我的订单', icon: Receipt },
   { to: '/points', label: '积分记录', icon: CreditCard },
   { to: '/notices', label: '通知公告', icon: Bell },
+  { to: '/tickets', label: '我的工单', icon: LifeBuoy },
   { to: '/help', label: '帮助文档', icon: BookOpen },
   { to: '/account', label: '个人中心', icon: UserIcon },
 ]
@@ -178,13 +180,21 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
   useEffect(() => {
     if (mode !== 'admin' || !isAdmin) return
     let active = true
-    apiGet<{ update_available?: boolean; has_update?: boolean; latest?: string; current?: string }>(
+    let checkedHere = false
+    const onChecked = (event: Event) => {
+      const result = (event as CustomEvent<{ update_available?: boolean; downloadable?: boolean; latest?: string; current?: string }>).detail
+      if (!result?.current) return
+      checkedHere = true
+      setUpdateInfo({ has: result.update_available === true && result.downloadable === true, latest: result.latest, current: result.current })
+    }
+    window.addEventListener('qz:update-checked', onChecked)
+    apiGet<{ update_available?: boolean; has_update?: boolean; downloadable?: boolean; latest?: string; current?: string }>(
       '/api/admin/update/check',
     )
       .then((res) => {
-        if (active && res) {
+        if (active && !checkedHere && res?.current) {
           setUpdateInfo({
-            has: Boolean(res.update_available || res.has_update),
+            has: Boolean(res.update_available || res.has_update) && res.downloadable === true,
             latest: res.latest,
             current: res.current,
           })
@@ -193,6 +203,7 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
       .catch(() => {})
     return () => {
       active = false
+      window.removeEventListener('qz:update-checked', onChecked)
     }
   }, [mode, isAdmin])
 
@@ -214,16 +225,10 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
 
   const avatarInitial = (user?.username || '用户').slice(0, 1).toUpperCase()
   const customNav = effectiveSiteTheme.layout.nav === 'top' ? 'top' : undefined
-  const customDensity =
-    effectiveSiteTheme.layout.density === 'compact' ? 'compact' : undefined
-  const customWidth =
-    effectiveSiteTheme.layout.width === 'narrow' ? 'reading' : undefined
-  const customCards =
-    effectiveSiteTheme.layout.cards === '2'
-      ? 'double'
-      : effectiveSiteTheme.layout.cards === '3'
-        ? undefined
-        : undefined
+  const customDensity = effectiveSiteTheme.layout.density
+  const customWidth = effectiveSiteTheme.layout.width === 'narrow' ? 'reading' : effectiveSiteTheme.layout.width
+  const customCards = ({ '1': 'single', '2': 'double', '3': 'triple', auto: undefined } as const)[effectiveSiteTheme.layout.cards]
+
 
   const renderBrandCard = () => (
     <Link to="/" className="brand-card82 block text-inherit no-underline">
@@ -253,7 +258,7 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
         <div className="min-w-0 font-semibold leading-tight">
           <span className="block truncate text-sm">{config.site_name || '轻舟'}</span>
           <small className="rail-meta block text-[10px] font-normal tracking-widest">
-            {mode === 'admin' ? '管理工作台' : '个人工作台'}
+            QINGZHOU
           </small>
         </div>
       </div>
@@ -281,7 +286,7 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
                       onClick={onItemClick}
                       aria-current={active ? 'page' : undefined}
                       className={cn(
-                        'flex min-h-8 w-full items-center gap-2 rounded-[5px] px-2.5 py-1.5 text-xs transition-colors',
+                        'flex min-h-7 w-full items-center gap-2 rounded-[5px] px-2.5 py-1 text-xs transition-colors',
                       )}
                     >
                       <span className="truncate">{item.label}</span>
@@ -345,7 +350,7 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
         退出登录
       </Button>
       <div className="rail-meta mt-2 text-xs tabular-nums">
-        {updateInfo.current || 'V8.8.1'}
+        {mode === 'admin' ? updateInfo.current || '版本待检查' : '轻舟服务'}
       </div>
     </footer>
   )
@@ -381,7 +386,7 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
           </div>
         )}
 
-        <header className="topbar flex items-center justify-between gap-2">
+        <header className="topbar qz055-topbar flex items-center justify-between gap-2">
           <Button
             className="mobhead"
             size="icon"
@@ -401,18 +406,18 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
             <Button
               type="button"
               variant="ghost"
-              size="sm"
+              size="icon"
+              className="order-last size-8"
               onClick={() => setPaletteOpen(true)}
               aria-label="外观配色"
               title="外观配色"
             >
               <Palette size={15} />
-              <span className="hidden text-xs sm:inline">配色</span>
             </Button>
 
             <Link
               to="/account"
-              className="inline-flex items-center gap-2 rounded-md px-1.5 py-1 text-xs text-foreground no-underline hover:bg-muted"
+              className="inline-flex items-center gap-2 rounded-md px-1.5 py-0.5 text-xs text-foreground no-underline hover:bg-muted"
               title={user?.username}
             >
               <span className="qz88-account-avatar inline-flex size-7 items-center justify-center rounded-full text-xs font-semibold">

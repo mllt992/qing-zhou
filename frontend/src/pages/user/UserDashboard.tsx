@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ArrowRight, Bell, RefreshCw } from 'lucide-react'
 import { apiGet, apiList } from '@/api'
+import { useConfig } from '@/contexts/ConfigContext'
+import { groupHealthCells, healthCellLabel, type HealthTimeline } from '@/utils/monitorTimeline'
 import { fmtBytes, fmtDate } from '@/utils/format'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -32,44 +34,64 @@ interface DashboardData {
 
 export function UserDashboard() {
   const navigate = useNavigate()
+  const { config } = useConfig()
   const [dash, setDash] = useState<DashboardData | null>(null)
   const [notices, setNotices] = useState<any[]>([])
   const [trend, setTrend] = useState<Array<{ date?: string; up?: number; down?: number }>>([])
   const [nodes, setNodes] = useState<any[]>([])
-  const [health, setHealth] = useState<any[]>([])
+  const [health, setHealth] = useState<HealthTimeline['machines']>([])
+  const [healthError, setHealthError] = useState('')
+  const [sectionErrors, setSectionErrors] = useState({ trend: '', nodes: '' })
   const [range, setRange] = useState<'7d' | '30d'>('7d')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const request = useRef<AbortController | null>(null)
 
-  const load = async (r: '7d' | '30d' = range) => {
+  const load = (r: '7d' | '30d' = range) => {
+    request.current?.abort()
+    const ctrl = new AbortController()
+    request.current = ctrl
+    const options = { signal: ctrl.signal }
     setLoading(true)
     setError('')
-    try {
-      const [dRes, nRes, tRes, ndRes, hRes] = await Promise.allSettled([
-        apiGet<DashboardData>('/api/user/dashboard'),
-        apiList<any>('/api/user/announcements'),
-        apiList<any>(`/api/user/stats/traffic?range=${r}`),
-        apiList<any>('/api/user/nodes'),
-        apiGet<any>('/api/user/health-timeline'),
-      ])
-      if (dRes.status === 'fulfilled') setDash(dRes.value || {})
-      else throw dRes.reason
-      if (nRes.status === 'fulfilled') setNotices(nRes.value)
-      if (tRes.status === 'fulfilled') setTrend(tRes.value)
-      if (ndRes.status === 'fulfilled') setNodes(ndRes.value)
-      if (hRes.status === 'fulfilled' && hRes.value) {
-        setHealth(Array.isArray(hRes.value) ? hRes.value : hRes.value.servers || [])
-      }
-    } catch (e: any) {
-      setError(e?.message || '加载总览失败')
-    } finally {
-      setLoading(false)
-    }
+    setSectionErrors({ trend: '', nodes: '' })
+    apiGet<DashboardData>('/api/user/dashboard', options).then(value => {
+      if (!ctrl.signal.aborted) setDash(value)
+    }).catch(e => {
+      if (!ctrl.signal.aborted) setError(e?.message || '加载总览失败')
+    }).finally(() => { if (!ctrl.signal.aborted) setLoading(false) })
+    apiList<any>('/api/user/announcements', options).then(value => {
+      if (!ctrl.signal.aborted) setNotices(value)
+    }).catch(() => {})
+    apiList<any>(`/api/user/stats/traffic?range=${r}`, options).then(value => {
+      if (!ctrl.signal.aborted) setTrend(value)
+    }).catch(e => {
+      if (!ctrl.signal.aborted) setSectionErrors(old => ({ ...old, trend: e?.message || '流量趋势加载失败' }))
+    })
+    apiList<any>('/api/user/nodes', options).then(value => {
+      if (!ctrl.signal.aborted) setNodes(value)
+    }).catch(e => {
+      if (!ctrl.signal.aborted) setSectionErrors(old => ({ ...old, nodes: e?.message || '节点加载失败' }))
+    })
   }
 
   useEffect(() => {
+    setTrend([])
     load(range)
+    return () => request.current?.abort()
   }, [range]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    setHealth([])
+    setHealthError('')
+    if (!config.homepage_machine_health) return
+    const abort = new AbortController()
+    const to = Math.floor(Date.now() / 1000)
+    apiGet<HealthTimeline>(`/api/user/health-timeline?from=${to - 86400}&to=${to}`, { signal: abort.signal })
+      .then(value => { if (!abort.signal.aborted) setHealth(value?.machines ?? []) })
+      .catch(e => { if (!abort.signal.aborted && e?.status !== 404) setHealthError(e?.message || '机器健康暂不可用') })
+    return () => abort.abort()
+  }, [config.homepage_machine_health])
 
   if (loading && !dash) return <LoadingState text="加载个人总览…" />
   if (error && !dash) return <ErrorState message={error} onRetry={() => load(range)} />
@@ -85,9 +107,10 @@ export function UserDashboard() {
 
   return (
     <div className="stack">
+      {error && <ErrorState message={error} onRetry={() => load(range)} />}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">总览</h1>
+          <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">账户总览</h1>
           <p className="text-xs text-muted-foreground">查看剩余流量、套餐周期、节点与网络健康</p>
         </div>
         <Button variant="outline" size="sm" onClick={() => load(range)}>
@@ -202,7 +225,7 @@ export function UserDashboard() {
               ))}
             </div>
           </div>
-          {trend.length === 0 ? (
+          {sectionErrors.trend ? <ErrorState message={sectionErrors.trend} onRetry={() => load(range)} /> : trend.length === 0 ? (
             <EmptyState title="暂无流量记录" />
           ) : (
             <div className="space-y-2">
@@ -240,7 +263,7 @@ export function UserDashboard() {
               全部节点 <ArrowRight size={14} />
             </Button>
           </div>
-          {nodes.length === 0 ? (
+          {sectionErrors.nodes ? <ErrorState message={sectionErrors.nodes} onRetry={() => load(range)} /> : nodes.length === 0 ? (
             <EmptyState title="暂无节点" />
           ) : (
             <div className="node-mini">
@@ -263,31 +286,22 @@ export function UserDashboard() {
         </div>
       </div>
 
-      {/* 网络健康热力图 */}
-      <div className="panel bg-card space-y-2.5">
-        <strong className="text-sm">网络健康热力图</strong>
-        {health.length === 0 ? (
-          <p className="text-xs text-muted-foreground">暂无采样数据</p>
-        ) : (
-          <div className="space-y-1.5">
-            {health.slice(0, 6).map((srv: any, i: number) => (
-              <div key={srv.id ?? i} className="heat text-xs">
-                <span className="truncate font-medium">{srv.name}</span>
-                {(srv.slots || srv.points || Array.from({ length: 14 })).slice(-14).map((sl: any, j: number) => {
-                  const status = typeof sl === 'object' ? sl?.status : 'none'
-                  const cls =
-                    status === 'ok' || status === 'online'
-                      ? 'bg-emerald-600/70'
-                      : status === 'warn'
-                        ? 'bg-amber-500/70'
-                        : 'bg-muted'
-                  return <button key={j} type="button" className={cls} aria-label={`${srv.name} 时段 ${j + 1}`} />
-                })}
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      {config.homepage_machine_health && <div className="panel bg-card space-y-2.5">
+        <strong className="text-sm">网络健康热力图 · 近 24 小时</strong>
+        <p className="text-xs text-muted-foreground">显示探针采样与中断，不代表延迟或丢包。</p>
+        {healthError ? <p role="alert" className="text-xs text-[var(--status-danger)]">{healthError}</p> : health.length === 0
+          ? <p className="text-xs text-muted-foreground">暂无公开采样</p>
+          : <div className="space-y-2">{health.map(machine => (
+            <div key={machine.server_id} className="grid grid-cols-[minmax(0,8rem)_minmax(0,1fr)] items-center gap-2 text-xs">
+              <span className="truncate font-medium">{machine.name}</span>
+              {machine.empty || !machine.cells?.length ? <span className="text-muted-foreground">暂无采样</span> :
+                <div className="flex min-w-0 gap-0.5">{groupHealthCells(machine.cells, 24).map(cell => (
+                  <span key={cell.ts} className={`h-3 min-w-0 flex-1 rounded-sm ${cell.state === 'online' ? 'bg-emerald-600/70' : cell.state === 'gap' ? 'bg-amber-500/70' : 'bg-muted'}`}
+                    role="img" aria-label={healthCellLabel(cell)} title={new Date(cell.ts * 1000).toLocaleString() + ' · ' + healthCellLabel(cell)} />
+                ))}</div>}
+            </div>
+          ))}</div>}
+      </div>}
     </div>
   )
 }
