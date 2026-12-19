@@ -1099,7 +1099,7 @@ export function AdminServers() {
       <Sheet open={!!assets} onOpenChange={(open) => { if (!open) setAssets(null) }}>
         <SheetContent size="md">
           <SheetHeader><SheetTitle>编辑资产：{assets?.name}</SheetTitle><SheetDescription>维护机器资料和首页可公开的信息。</SheetDescription></SheetHeader>
-          {assets && <SheetBody className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {assets && <SheetBody className="grid grid-cols-1 content-start items-start gap-3 sm:grid-cols-2">
             {(['provider', 'location', 'spec', 'notes'] as const).map((key, idx) => <div key={key} className="space-y-1.5"><Label htmlFor={'asset-'+key}>{['提供商', '地区', '规格', '备注'][idx]}</Label><Input id={'asset-'+key} value={assets.form[key]} onChange={(e) => setAssetField(key, e.target.value)} /></div>)}
             <div className="space-y-1.5"><Label htmlFor="asset-expiry">到期时间</Label><Input id="asset-expiry" type="datetime-local" value={toLocalDatetimeInput(assets.form.expiry_date)} onChange={(e) => setAssetField('expiry_date', e.target.value ? Math.floor(new Date(e.target.value).getTime() / 1000) : 0)} /></div>
             <div className="space-y-1.5"><Label htmlFor="asset-price">月费 (¥)</Label><Input id="asset-price" type="number" min={0} step="0.01" value={assets.form.price} onChange={(e) => setAssetField('price', +e.target.value)} /></div>

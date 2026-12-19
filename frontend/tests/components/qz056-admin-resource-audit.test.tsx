@@ -74,7 +74,11 @@ it('opens existing read-only cycle analysis, separates measured user attribution
 it('hydrates saved monitor asset policy and explicitly calibrates only the current saved cycle',async()=>{
   renderServers('/admin/monitor/9')
   fireEvent.click(await screen.findByRole('button',{name:'编辑资产'}))
-  const pane = within(await screen.findByRole('dialog',{name:'编辑资产：运营机房'}))
+  const assetDialog = await screen.findByRole('dialog',{name:'编辑资产：运营机房'})
+  const pane = within(assetDialog)
+  const assetGrid = assetDialog.querySelector('.grid.content-start')
+  expect(assetGrid).toHaveClass('items-start', 'gap-3', 'grid-cols-1', 'sm:grid-cols-2', 'overflow-y-auto')
+  expect(assetGrid).not.toContainElement(pane.getByRole('button',{name:'保存资产'}))
   expect(pane.getByLabelText('每月流量重置日')).toHaveValue(7)
   expect(pane.getByLabelText('流量重置时间（服务器时区）')).toHaveValue('10:15')
   expect(pane.getByLabelText('流量计费口径')).toHaveValue('max')
