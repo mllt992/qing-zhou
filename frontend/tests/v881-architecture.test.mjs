@@ -35,7 +35,6 @@ test('WorkspaceShell keeps exact V8.8.1 admin menu order and logout confirmation
     'utf8',
   )
   const expected = [
-    '运营工作台',
     '用户管理',
     '商品管理',
     '码管理',
@@ -52,6 +51,9 @@ test('WorkspaceShell keeps exact V8.8.1 admin menu order and logout confirmation
     '版本更新',
   ]
   const adminPart = shell.slice(shell.indexOf('getAdminNavGroups'))
+  assert.ok(shell.includes("to: '/admin', label: '工作台'"))
+  assert.ok(adminPart.indexOf('to={ADMIN_WORKSPACE_NAV.to}') < adminPart.indexOf('{adminGroups.map'))
+  assert.ok(!adminPart.includes("title: '工作台'"))
   let lastIdx = -1
   for (const label of expected) {
     const idx = adminPart.indexOf(`label: '${label}'`)

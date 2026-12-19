@@ -73,13 +73,10 @@ function countBadge(count: number, label: string) {
   return count > 0 ? <span className="ml-auto rounded bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground tabular-nums" title={`${label}：${count}`} aria-label={`${label}：${count}`}>{count > 99 ? '99+' : count}</span> : undefined
 }
 
+const ADMIN_WORKSPACE_NAV: NavItem = { to: '/admin', label: '工作台', icon: Activity }
+
 export function getAdminNavGroups(hasUpdate: boolean, latestVersion?: string, pendingTickets = 0): NavGroup[] {
   return [
-    {
-      title: '工作台',
-      icon: Activity,
-      items: [{ to: '/admin', label: '运营工作台', icon: Activity, matchPaths: ['/admin'] }],
-    },
     {
       title: '用户与运营',
       icon: Users,
@@ -270,7 +267,7 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
 
   const currentLabel =
     mode === 'admin'
-      ? adminGroups.flatMap((g) => g.items).find((it) => isActive(it))?.label || '运营工作台'
+      ? [ADMIN_WORKSPACE_NAV, ...adminGroups.flatMap((g) => g.items)].find((it) => isActive(it))?.label || '工作台'
       : USER_NAV_ITEMS.find((it) => isActive(it))?.label || '总览'
 
   const avatarInitial = (user?.username || '用户').slice(0, 1).toUpperCase()
@@ -318,6 +315,15 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
   const renderNav = (onItemClick?: () => void) =>
     mode === 'admin' ? (
       <nav className="qz881-admin-nav" aria-label="管理导航">
+        <Link
+          to={ADMIN_WORKSPACE_NAV.to}
+          onClick={onItemClick}
+          aria-current={isActive(ADMIN_WORKSPACE_NAV) ? 'page' : undefined}
+          className="qz881-nav-heading w-full rounded-[5px] transition-colors hover:bg-current/10 focus-visible:outline-2"
+        >
+          <Activity size={16} />
+          {ADMIN_WORKSPACE_NAV.label}
+        </Link>
         {adminGroups.map((group) => {
           const GroupIcon = group.icon
           return (

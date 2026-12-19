@@ -50,14 +50,15 @@ function renderInProviders(ui: React.ReactNode) {
 }
 
 describe('WorkspaceShell & shared V8.8.1 controls', () => {
-  it('renders all 4 admin groups expanded and prompts confirmation on logout', async () => {
+  it('renders a direct workspace link, all 3 admin groups and logout confirmation', async () => {
     const { container } = renderInProviders(
       <WorkspaceShell mode="admin">
         <h1>运营工作台</h1>
       </WorkspaceShell>,
     )
 
-    expect(screen.getByText('工作台')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '工作台', exact: true })).toHaveAttribute('href', '/admin')
+    expect(screen.queryByRole('heading', { name: '工作台', exact: true })).not.toBeInTheDocument()
     expect(screen.getByText('用户与运营')).toBeInTheDocument()
     expect(screen.getByText('网络与资源')).toBeInTheDocument()
     expect(screen.getByText('站点运营')).toBeInTheDocument()

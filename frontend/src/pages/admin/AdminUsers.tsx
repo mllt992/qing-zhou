@@ -35,6 +35,27 @@ import { Pagination } from '@/components/shared/Pagination'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
 import { cn } from '@/lib/utils'
 import { AdminUserOrderHistory } from './AdminUserOrderHistory'
+import { UserTrafficTrend } from './UserAnalysis'
+
+function UserTrafficPanel({ userId }: { userId: number }) {
+  const [range, setRange] = useState<'7d' | '30d'>('7d')
+  return (
+    <section aria-label="流量用量趋势" className="min-w-0 space-y-2 rounded-lg bg-muted/35 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold">流量用量趋势</h3>
+        <div role="group" aria-label="用量统计范围" className="flex flex-wrap gap-1">
+          {(['7d', '30d'] as const).map((period) => (
+            <Button key={period} type="button" variant={range === period ? 'secondary' : 'outline'}
+              size="sm" aria-pressed={range === period} onClick={() => setRange(period)}>
+              {period === '7d' ? '近 7 天' : '近 30 天'}
+            </Button>
+          ))}
+        </div>
+      </div>
+      <UserTrafficTrend key={range} id={userId} range={range} />
+    </section>
+  )
+}
 
 /** 后端 internal/api/users_admin.go adminPlanRollup 结构 */
 interface AdminPlanRollup {
@@ -97,6 +118,49 @@ function bytesFromGiB(raw: string) {
   return Number.isSafeInteger(bytes) ? bytes : null
 }
 const planStatusLabel: Record<string, string> = { active: '生效中', queued: '排队中', expired: '已到期', exhausted: '额度耗尽' }
+
+const planStatusRank = (status: string) => status === 'active' ? 0 : status === 'queued' ? 1 : 2
+
+function PlanUsageMeter({ plan }: { plan: UserPlan }) {
+  const label = plan.periodic ? '本期用量 / 额度' : '已用 / 额度'
+  const used = Math.max(0, plan.used)
+  const unlimited = plan.kind === 'free'
+  const limit = plan.traffic_limit
+  const usedText = fmtBytes(used)
+  const limitText = unlimited ? '不限' : fmtBytes(limit)
+  // A zero regular quota is empty, not unlimited. There is no denominator for either case.
+  const percent = !unlimited && limit > 0 ? used / limit * 100 : null
+  const fill = percent === null ? 0 : Math.min(100, percent)
+  const percentText = percent === null ? '' : percent > 0 && percent < 0.1 ? '<0.1%' : `${Number(percent.toFixed(1))}%`
+  const tone = planStatusRank(plan.status) === 2 && plan.status !== 'exhausted'
+    ? 'bg-muted-foreground/60' : percent !== null && percent >= 90 ? 'bg-[var(--status-warn)]' : 'bg-primary'
+
+  return (
+    <div className="space-y-2 rounded-md bg-muted/35 px-2.5 py-2 tabular-nums">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+        <span className="text-muted-foreground">{label}</span>
+        <span className="font-medium">{usedText} / {limitText}</span>
+      </div>
+      {percent !== null ? (
+        <div className="flex items-center gap-2">
+          <div
+            className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-muted"
+            role="progressbar"
+            aria-label={`${plan.name}已用流量`}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={fill}
+            aria-valuetext={`已用 ${usedText}，额度 ${limitText}（${percentText}）`}
+          >
+            <div aria-hidden="true" className={`h-full rounded-full ${tone}`} style={{ width: `${fill}%` }} />
+          </div>
+          <span className="shrink-0 text-muted-foreground">已用 {percentText}</span>
+        </div>
+      ) : !unlimited && <p className="text-muted-foreground">无流量额度</p>}
+    </div>
+  )
+}
+
 
 
 interface UserGroup {
@@ -378,15 +442,20 @@ export function AdminUsers() {
   }, [plansUserId, periodLogLine])
 
   const userPlans = plansRead?.owner === plansUserId ? plansRead?.items ?? [] : []
-  const [planFilter, setPlanFilter] = useState('all')
+  const [planFilter, setPlanFilter] = useState('active')
   const [aggregatePlans, setAggregatePlans] = useState(false)
-  const visiblePlans = userPlans.filter(p => planFilter === 'all' || (planFilter === 'finished' ? !['active','queued'].includes(p.status) : p.status === planFilter))
+  const visiblePlans = userPlans
+    .filter(p => planFilter === 'all' || (planFilter === 'finished' ? planStatusRank(p.status) === 2 : p.status === planFilter))
+    .sort((a, b) => planStatusRank(a.status) - planStatusRank(b.status))
   const planSections = (() => {
     if (!aggregatePlans) return [{ key: 'all', name: '', rows: visiblePlans }]
     const sections = new Map<string,{key:string;name:string;rows:UserPlan[]}>()
     for (const p of visiblePlans) {
-      const key = `${p.kind}:${p.package_id}`
-      if (!sections.has(key)) sections.set(key,{key,name:p.name,rows:[]})
+      // Keep all active cards ahead of history, even when the same product occurs in both.
+      const rank = planStatusRank(p.status)
+      const key = `${rank}:${p.kind}:${p.package_id}`
+      const name = planFilter === 'all' ? `${p.name} · ${['生效中', '排队中', '已结束'][rank]}` : p.name
+      if (!sections.has(key)) sections.set(key,{key,name,rows:[]})
       sections.get(key)!.rows.push(p)
     }
     return [...sections.values()]
@@ -706,7 +775,7 @@ export function AdminUsers() {
     resetPlanAction()
     setActiveUser(u)
     setPlansFromDetail(fromDetail)
-    setPlanFilter('all')
+    setPlanFilter('active')
     setDrawerMode('plans')
   }
 
@@ -1465,6 +1534,8 @@ export function AdminUsers() {
                   )}
                 </dl>
 
+                <UserTrafficPanel key={activeUser.id} userId={activeUser.id} />
+
                 <div className="flex flex-wrap gap-2 border-t border-border pt-3">
                   <Button size="sm" variant="outline" onClick={() => openUserOrders(activeUser, true)}>用户订单</Button>
                   <Button size="sm" variant="outline" onClick={() => setResetCredentials(activeUser)}>重置节点凭据</Button>
@@ -1514,11 +1585,12 @@ export function AdminUsers() {
                 <SheetDescription>查看和管理该用户的套餐权益；撤销套餐不等于退款。</SheetDescription>
               </SheetHeader>
               <SheetBody className="space-y-4">
-                <fieldset disabled={planWriteBusy || !plansLoaded} className="space-y-2 rounded-md border border-border bg-muted/40 p-3">
+                <fieldset disabled={planWriteBusy || !plansLoaded} className="@container min-w-0 space-y-3 rounded-md border border-border bg-muted/40 p-3">
                   <legend className="px-1 text-xs font-semibold">发放 / 赠送套餐</legend>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                    <div className="sm:col-span-2">
-                      <Select aria-label="发放的商品套餐" value={assignPkgId} onChange={(e) => {
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div className="min-w-0 basis-full space-y-1 @min-[23rem]:grow @min-[23rem]:basis-40">
+                      <Label htmlFor="grant-plan-product" className="text-xs">商品套餐</Label>
+                      <Select id="grant-plan-product" aria-label="发放的商品套餐" className="truncate" value={assignPkgId} onChange={(e) => {
                         const id = e.target.value
                         const item = packages.find((p) => String(p.id) === id)
                         resetPlanAction()
@@ -1531,31 +1603,39 @@ export function AdminUsers() {
                         ))}
                       </Select>
                     </div>
-                    {selectedGrantProduct?.type !== 'traffic' && <Input type="number" aria-label="发放天数" min={1} max={3650} step={1}
-                      value={assignDays} onChange={(e) => setAssignDays(e.target.value)} placeholder="天数" />}
+                    {selectedGrantProduct?.type !== 'traffic' && (
+                      <div className="w-24 space-y-1">
+                        <Label htmlFor="grant-plan-days" className="text-xs">有效期（天）</Label>
+                        <Input id="grant-plan-days" type="number" aria-label="发放天数" min={1} max={3650} step={1}
+                          value={assignDays} onChange={(e) => setAssignDays(e.target.value)} placeholder="天数" />
+                      </div>
+                    )}
+                    <Button className="shrink-0" disabled={planWriteBusy || !plansLoaded || !selectedGrantProduct || !!planAction} onClick={handleAssignPlan}>
+                      {planWriteBusy ? '处理中…' : '确认发放'}
+                    </Button>
                   </div>
-                  {selectedGrantProduct && selectedGrantProduct.type !== 'traffic' && <div className="flex flex-wrap items-center gap-1 text-xs">
-                    <span>快捷天数：</span>{[...new Set<number>((selectedGrantProduct.options || []).map((option: {days:number}) => option.days).filter((days:number) => Number.isSafeInteger(days) && days > 0))].map(days => <Button type="button" size="sm" variant={String(days) === assignDays ? 'secondary' : 'outline'} key={days} onClick={() => setAssignDays(String(days))}>{days} 天</Button>)}
+                  {selectedGrantProduct && selectedGrantProduct.type !== 'traffic' && <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <span className="text-muted-foreground">快捷天数：</span>{[...new Set<number>((selectedGrantProduct.options || []).map((option: {days:number}) => option.days).filter((days:number) => Number.isSafeInteger(days) && days > 0))].map(days => <Button type="button" size="sm" variant={String(days) === assignDays ? 'secondary' : 'outline'} key={days} onClick={() => setAssignDays(String(days))}>{days} 天</Button>)}
                   </div>}
                   {selectedGrantProduct?.type === 'traffic' && <p className="text-xs text-muted-foreground">流量包补入共享池，不单独设置天数。</p>}
-                  <Button size="sm" disabled={planWriteBusy || !plansLoaded || !selectedGrantProduct || !!planAction} onClick={handleAssignPlan}>
-                    {planWriteBusy ? '处理中…' : '确认发放'}
-                  </Button>
                 </fieldset>
 
                 <div className="space-y-2" aria-busy={!plansLoaded && !userPlansError}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="text-xs font-semibold">已有套餐{plansLoaded ? `（${userPlans.length}）` : ''}</div>
-                    {plansLoaded && userPlans.length > 0 && <div className="flex flex-wrap items-center gap-2">
-                      <Select aria-label="已有套餐状态" className="w-32" value={planFilter} disabled={planWriteBusy} onChange={e => {resetPlanAction();setPlanFilter(e.target.value)}}>
-                        <option value="all">全部套餐</option><option value="active">生效中</option><option value="queued">排队中</option><option value="finished">已结束</option>
-                      </Select>
+                    {plansLoaded && userPlans.length > 0 && <div role="group" aria-label="套餐筛选和分组" className="flex flex-wrap items-center gap-2">
+                      <div className="w-28">
+                        <Select aria-label="已有套餐状态" className="h-8 text-xs" value={planFilter} disabled={planWriteBusy} onChange={e => {resetPlanAction();setPlanFilter(e.target.value)}}>
+                          <option value="all">全部套餐</option><option value="active">生效中</option><option value="queued">排队中</option><option value="finished">已结束</option>
+                        </Select>
+                      </div>
                       <Button variant={aggregatePlans ? 'secondary' : 'outline'} size="sm" aria-pressed={aggregatePlans} disabled={planWriteBusy} onClick={() => setAggregatePlans(v => !v)}>聚合同套餐</Button>
                     </div>}
                   </div>
                   {userPlansError ? <ErrorState message={userPlansError} onRetry={() => setPlansRefresh((n) => n + 1)} />
                   : !plansLoaded ? <LoadingState text="正在读取该用户套餐…" />
-                  : visiblePlans.length === 0 ? <EmptyState title={userPlans.length ? '没有符合筛选的套餐' : '该用户暂无套餐记录'} />
+                  : visiblePlans.length === 0 ? <EmptyState title={userPlans.length ? planFilter === 'active' ? '没有生效中的套餐' : '没有符合筛选的套餐' : '该用户暂无套餐记录'}
+                      description={userPlans.length > 0 && planFilter === 'active' ? '可切换到「全部套餐」或「已结束」查看历史。' : undefined} />
                   : planSections.map(section => (
                     <section key={section.key} className="space-y-2" aria-label={section.name || '套餐明细'}>
                       {section.name && <h3 className="text-xs font-semibold">{section.name} · {section.rows.length} 份</h3>}
@@ -1565,8 +1645,8 @@ export function AdminUsers() {
                         <strong>{pl.name}</strong>
                         <Badge variant={pl.status === 'active' ? 'ok' : 'default'}>{planStatusLabel[pl.status] || pl.status}</Badge>
                       </div>
-                      <dl className="grid grid-cols-2 gap-2 tabular-nums">
-                        <div><dt className="text-muted-foreground">{pl.periodic ? '本期用量 / 额度' : '已用 / 额度'}</dt><dd>{fmtBytes(pl.used)} / {fmtBytes(pl.traffic_limit)}</dd></div>
+                      <PlanUsageMeter plan={pl} />
+                      <dl className="grid grid-cols-2 gap-2 break-words tabular-nums">
                         <div><dt className="text-muted-foreground">本份到期</dt><dd>{pl.status === 'queued' ? '未开始' : pl.expiry_at ? fmtDateTime(pl.expiry_at) : '无固定到期'}</dd></div>
                         <div><dt className="text-muted-foreground">下次重置</dt><dd>{pl.next_reset_at ? fmtDateTime(pl.next_reset_at) : '—'}</dd></div>
                         {!!pl.line_end_at && <div><dt className="text-muted-foreground">续期线最终到期</dt><dd>{fmtDateTime(pl.line_end_at)}</dd></div>}

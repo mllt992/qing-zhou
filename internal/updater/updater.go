@@ -86,6 +86,7 @@ type ReleaseInfo struct {
 	Tag         string `json:"tag"`
 	Name        string `json:"name"`
 	PublishedAt string `json:"published_at"`
+	Notes       string `json:"notes,omitempty"`
 	Prerelease  bool   `json:"prerelease"`
 	// Downloadable is false when the release predates this architecture's asset
 	// (or the upload failed). Such a release is listed but cannot be installed —
@@ -293,12 +294,13 @@ func (m *Manager) ListReleases(ctx context.Context, limit int) ([]ReleaseInfo, e
 		if rel.Draft {
 			continue
 		}
-		// Deliberately without the release body: the picker shows a one-line
-		// label, and 30 changelogs — several KB each here — would be shipped to
-		// the browser on every list load for nothing. The GitHub link covers it.
 		info := ReleaseInfo{
 			Tag: rel.TagName, Name: rel.Name, PublishedAt: rel.PublishedAt,
 			Prerelease: rel.Prerelease,
+		}
+		// Only the first five entries show notes on the online update tab.
+		if len(out) < 5 {
+			info.Notes = rel.Body
 		}
 		if a := findAsset(rel, assetName()); a != nil {
 			info.Downloadable = true
