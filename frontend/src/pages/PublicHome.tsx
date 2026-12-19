@@ -51,6 +51,7 @@ interface PublicServer {
   online?: boolean
   status?: string
   last_seen?: number
+  cpu_trend?: Array<number | null>
   days_left?: number | null
   metrics?: PublicServerMetrics | null
   traffic?: {
@@ -80,6 +81,27 @@ function MachineMeter({ label, value, text }: { label: string; value?: number; t
         className="h-full rounded-full bg-primary" style={{ width: `${bar}%` }} />
     </div>}
   </div>
+}
+
+function MachineCPUTrend({ samples }: { samples?: Array<number | null> }) {
+  const values = (samples ?? []).slice(-30)
+  const points = values.flatMap((value, index) => isMetric(value)
+    ? [{ index, x: 2 + (index * 116) / Math.max(1, values.length - 1), y: 25 - Math.min(100, value) * .23 }]
+    : [])
+  return <figure className="grid gap-1 rounded-md bg-muted/50 px-2 py-1.5 text-muted-foreground">
+    <figcaption>CPU · 近 1 小时</figcaption>
+    {points.length === 0 ? <small>该时段暂无 CPU 采样</small> : (
+      <svg role="img" aria-label="近一小时 CPU 使用率趋势，断开处无采样" viewBox="0 0 120 27" preserveAspectRatio="none" className="h-7 w-full text-primary">
+        <path d="M2 25 H118" fill="none" stroke="currentColor" opacity=".2" />
+        {points.map((p, i) => {
+          const prev = points[i - 1]
+          return prev && prev.index === p.index - 1
+            ? <line key={p.index} x1={prev.x} x2={p.x} y1={prev.y} y2={p.y} stroke="currentColor" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+            : <circle key={p.index} cx={p.x} cy={p.y} r="1.2" fill="currentColor" />
+        })}
+      </svg>
+    )}
+  </figure>
 }
 
 function PublicMachineCard({ server: s }: { server: PublicServer }) {
@@ -119,6 +141,7 @@ function PublicMachineCard({ server: s }: { server: PublicServer }) {
       <MachineMeter label="内存" value={usedPct(m.mem_used, m.mem_total)} text={capacity(m.mem_used, m.mem_total)} />
       <MachineMeter label="磁盘" value={usedPct(m.disk_used, m.disk_total)} text={capacity(m.disk_used, m.disk_total)} />
     </div> : <p className="text-muted-foreground">暂无资源采样</p>}
+    <MachineCPUTrend samples={s.cpu_trend} />
     {t && <div className="grid gap-1.5 rounded-md bg-muted/50 p-2">
       <MachineMeter label="周期流量" value={trafficReady ? usedPct(t.used_bytes, t.limit_bytes) : undefined}
         text={trafficReady ? `${fmtBytes(t.used_bytes)}${t.limit_bytes > 0 ? ' / ' + fmtBytes(t.limit_bytes) : ''}` : '暂无流量采样'} />

@@ -80,7 +80,7 @@ describe('真实监控契约', () => {
     vi.stubGlobal('fetch', vi.fn(async () => json({ servers: [
       {
         name: '已公开机器', provider: '示例提供商', location: '东京', spec: '2 核 4 GB',
-        status: 'online', last_seen: 1700000000, days_left: 6,
+        status: 'online', last_seen: 1700000000, days_left: 6, cpu_trend: [0, 22, null, 40],
         metrics: { cpu_percent: 37, mem_used: 1073741824, mem_total: 4294967296, disk_used: 2147483648, disk_total: 8589934592, uptime: 7200, tcp_connections: 0, process_count: 25, platform: 'Linux' },
       },
       { name: '无采样机器', status: 'offline', metrics: null },
@@ -92,6 +92,9 @@ describe('真实监控契约', () => {
     expect(within(card).getByRole('progressbar', { name: 'CPU' })).toHaveAttribute('aria-valuenow', '37')
     expect(within(card).getByRole('progressbar', { name: '内存' })).toHaveAttribute('aria-valuenow', '25')
     expect(within(card).getByText('剩余 6 天')).toBeVisible()
+    const cpuChart = within(card).getByRole('img', { name: /CPU 使用率趋势/ })
+    expect(cpuChart.querySelectorAll('line')).toHaveLength(1)
+    expect(cpuChart.querySelectorAll('circle')).toHaveLength(2)
     await user.click(within(card).getByText('监控详情'))
     expect(within(card).getByText('TCP 连接')).toBeVisible()
     expect(within(card).getByText('Linux')).toBeVisible()
@@ -99,6 +102,7 @@ describe('真实监控契约', () => {
     expect(within(card).queryByText('周期流量')).not.toBeInTheDocument()
     const empty = screen.getByRole('heading', { name: '无采样机器' }).closest('article')!
     expect(within(empty).getByText('暂无资源采样')).toBeVisible()
+    expect(within(empty).getByText('该时段暂无 CPU 采样')).toBeVisible()
     expect(within(empty).queryByRole('progressbar')).not.toBeInTheDocument()
   })
 

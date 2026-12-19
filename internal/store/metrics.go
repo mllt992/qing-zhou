@@ -290,6 +290,37 @@ func (s *Store) ListAllMetricsSince(since int64) ([]*ServerMetrics, error) {
 	return out, rows.Err()
 }
 
+// RecentCPUTrend returns one hour of two-minute average CPU samples.
+// A nil bucket has no sample; a measured zero remains a real data point.
+func (s *Store) RecentCPUTrend(now int64) (map[int64][]*float64, error) {
+	const bucketSeconds, points = 120, 30
+	start := now - bucketSeconds*points + 1
+	rows, err := s.db.Query(`SELECT server_id, (ts - ?) / ?, AVG(cpu_percent)
+		FROM server_metrics WHERE ts >= ? AND ts <= ?
+		GROUP BY server_id, (ts - ?) / ?`, start, bucketSeconds, start, now, start, bucketSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[int64][]*float64)
+	for rows.Next() {
+		var id int64
+		var bucket int
+		var value float64
+		if err := rows.Scan(&id, &bucket, &value); err != nil {
+			return nil, err
+		}
+		if bucket < 0 || bucket >= points {
+			continue
+		}
+		if out[id] == nil {
+			out[id] = make([]*float64, points)
+		}
+		out[id][bucket] = &value
+	}
+	return out, rows.Err()
+}
+
 // CountProbeServers returns total, online (last_seen within 2min), and expiring
 // (within 3 days) counts for probe-enabled servers.
 func (s *Store) CountProbeServers() (total, online, expiring int, err error) {

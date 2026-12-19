@@ -88,6 +88,49 @@ func TestPublicTrafficTimelineRespectsEveryVisibilityGate(t *testing.T) {
 	}
 	checkLegacy(a.handleMonitorPublic, "/api/monitor/public", true)
 	checkLegacy(a.handleMonitorPublicSparklines, "/api/monitor/public/sparklines", false)
+	var overview struct {
+		Data struct {
+			Servers []struct {
+				Name string     `json:"name"`
+				CPU  []*float64 `json:"cpu_trend"`
+			} `json:"servers"`
+		} `json:"data"`
+	}
+	getJSON(t, a.handleMonitorPublic, "/api/monitor/public", &overview)
+	for _, row := range overview.Data.Servers {
+		if len(row.CPU) > 0 {
+			t.Fatal("CPU trend returned while homepage cards are off")
+		}
+	}
+	if err := st.SetSettingBool("homepage_server_cards", true); err != nil {
+		t.Fatal(err)
+	}
+	overview.Data.Servers = nil
+	getJSON(t, a.handleMonitorPublic, "/api/monitor/public", &overview)
+	foundZero, foundGap, found40 := false, false, false
+	for _, row := range overview.Data.Servers {
+		if row.Name == "私有机器" || row.Name == "没有探针" {
+			t.Fatalf("unexpected public machine: %q", row.Name)
+		}
+		if row.Name == "公开亚洲" {
+			if len(row.CPU) != 30 {
+				t.Fatalf("want 30 buckets, got %d", len(row.CPU))
+			}
+			for _, v := range row.CPU {
+				foundZero = foundZero || v != nil && *v == 0
+				foundGap = foundGap || v == nil
+			}
+		}
+		if row.Name == "不公开流量" {
+			for _, v := range row.CPU {
+				found40 = found40 || v != nil && *v == 40
+			}
+		}
+	}
+	if !foundZero || !foundGap || !found40 {
+		t.Fatalf("wrong CPU sample masking: zero=%t gap=%t measured=%t", foundZero, foundGap, found40)
+	}
+
 	for i, at := range []int64{now - 180, now - 120} {
 		if err := st.InsertMetrics(hiddenTrafficID, store.ServerMetrics{Ts: at, NetTotalsValid: true, NetRxTotal: int64(100 + i*99), NetTxTotal: int64(100 + i*35)}); err != nil {
 			t.Fatal(err)

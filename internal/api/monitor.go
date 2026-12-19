@@ -1102,6 +1102,7 @@ func (a *API) handleMonitorPublic(w http.ResponseWriter, r *http.Request) {
 		Price    *float64    `json:"price,omitempty"`
 		Traffic  *pubTraffic `json:"traffic,omitempty"`
 		LastSeen int64       `json:"last_seen"`
+		CPUTrend []*float64  `json:"cpu_trend,omitempty"`
 	}
 	cycles := make(map[int64]store.TrafficCycleQuery)
 	for _, sv := range servers {
@@ -1118,6 +1119,17 @@ func (a *API) handleMonitorPublic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var cpuTrend map[int64][]*float64
+	if on, _ := a.st.GetSettingBool("homepage_server_cards"); on {
+		for _, sv := range servers {
+			if sv.ProbeEnabled && sv.PublicVisible {
+				// A trace is optional; keep current status and counters working
+				// even if historical sampling cannot be read.
+				cpuTrend, _ = a.st.RecentCPUTrend(now.Unix())
+				break
+			}
+		}
+	}
 	latest := latestAll // already fetched above; one query, and this endpoint is unauthenticated/spammable
 	var out []pubServer
 	for _, sv := range servers {
@@ -1190,6 +1202,7 @@ func (a *API) handleMonitorPublic(w http.ResponseWriter, r *http.Request) {
 			Price:    price,
 			Traffic:  traffic,
 			LastSeen: sv.LastSeen,
+			CPUTrend: cpuTrend[sv.ID],
 		})
 	}
 	if out == nil {
