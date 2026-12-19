@@ -801,7 +801,7 @@ export function AdminSingbox() {
                         </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
-                        {!!item.server_id&&servers.some(s=>s.id===item.server_id)&&<DropdownMenuItem onSelect={()=>navigate(`/admin/setup?from=singbox&inbound=${item.id}`)}>向导编辑</DropdownMenuItem>}
+                        <DropdownMenuItem onSelect={()=>navigate(`/admin/setup?from=singbox&inbound=${item.id}`)}><Compass className="h-3.5 w-3.5" /> 打开此入站的配置向导</DropdownMenuItem>
                         <DropdownMenuItem onClick={() => cloneInboundDisabled(item)}>
                           <Copy className="h-3.5 w-3.5" /> 克隆（默认停用）
                         </DropdownMenuItem>
