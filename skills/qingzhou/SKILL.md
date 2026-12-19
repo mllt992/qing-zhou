@@ -1,6 +1,6 @@
 ---
 name: qingzhou-ops
-description: 轻舟面板（QingZhou）AI 一键部署与内置远程 MCP 智能运维指南。适用于帮助零基础用户从裸机一键安装轻舟面板与 sing-box、自动签发并交付管理员 MCP 密钥与配置，以及通过面板内置 Remote MCP（/mcp）完成节点配置、监控排障、Telegram 绑定、套餐与用户管理等全链路智能运维。
+description: 轻舟面板（QingZhou）AI 一键部署与内置远程 MCP 智能运维指南。适用于帮助零基础用户从裸机一键安装轻舟面板与 sing-box、按需签发 MCP 令牌并安全配置本地客户端，以及通过面板内置 Remote MCP（/mcp）完成节点配置、监控排障、Telegram 绑定、套餐与用户管理等全链路智能运维。
 ---
 
 # 轻舟面板 · AI 一键部署与智能运维 Skill
@@ -48,38 +48,14 @@ curl -fsSL http://127.0.0.1:8081/install-singbox.sh | bash
 /usr/local/bin/sing-box version | grep with_v2ray_api
 ```
 
-### 4. 自动签发管理员 MCP 密钥并向用户交付（⚠️ 必须执行）
-如果安装时未加 `--init-mcp` 或需要重新签发，在面板所在机执行：
+### 4. 按任务范围配置 MCP 令牌
 
-```bash
-/opt/qingzhou/qingzhou token create \
-  --name "ai-ops" \
-  --preset mcp-admin \
-  --panel-url "<面板对外完整地址，如 https://panel.example.com 或 http://1.2.3.4:8081>" \
-  --json
-```
+仅查看状态用 `mcp-readonly`；仅查询/预览分流规则时选择 `mcp:routing:read`，不使用全量 Token。需要运维写入时由管理员按需启用相应权限。令牌入口：管理端 **系统管理 → API / MCP Token**；MCP 服务地址为 `https://<面板域名>/mcp`。
 
-**⚠️ 硬性交付要求**：拿到命令输出后，你**必须明确告知用户并提醒其妥善保存**以下信息（明文密钥仅显示一次，便于用户在其他电脑、手机或 AI 客户端中复用）：
-1. **面板访问地址** + **管理员账号与初始密码**（提醒登录后修改密码）
-2. **Remote MCP 端点地址**：`mcp_url`（形如 `https://<面板域名>/mcp`）
-3. **管理员 MCP 密钥（Bearer Token）**：`token`（`qz_at_...`）
-4. **可直接复制粘贴的标准 `mcpServers` JSON 配置块**（来自输出中的 `mcp_config`）：
-   ```json
-   {
-     "mcpServers": {
-       "qingzhou": {
-         "type": "http",
-         "url": "https://<面板域名>/mcp",
-         "headers": {
-           "Authorization": "Bearer qz_at_..."
-         }
-       }
-     }
-   }
-   ```
-5. 如果当前 AI 客户端允许你写入本地 MCP 配置，先征得用户同意后自动写入，随即切换为通过 MCP 工具完成后续初始化与运维。
-
-> 提醒用户：密钥可随时在面板后台 **「API / MCP Token」** 页面一键吊销或重新创建，也可以随时查看每一条 AI 操作的审计日志。
+- 新令牌明文只显示一次。让管理员在自己控制的客户端配置或密码管理器中保存。聊天中只提供连接地址、权限名与配置占位符，不回显管理员初始密码、令牌或含令牌的 JSON。
+- 脚本 `--init-mcp` 会在本机打印令牌。不要在共享日志/录屏环境运行，也不要把输出粘贴到聊天；已有令牌泄露应吊销并重建最小权限令牌。
+- 管理员同意时，可在受信本地配置中使用密钥管理功能。命令行生成分流只读令牌可用 `qingzhou token create --name routing-readonly --scopes mcp:routing:read --json`，只在管理员控制的终端运行。
+- 分流工具：`list_routing_policies` 查询，`preview_user_routing` 预览；暂不写入，详见[分流只读工具](../../docs/mcp-routing.md)。
 
 ---
 
