@@ -191,3 +191,18 @@ it('只在二次确认后重新下发指定机器，不触发全量重建', asyn
   fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button',{name:'确认重新下发'}))
   await waitFor(()=>expect(api.apiPost).toHaveBeenCalledExactlyOnceWith('/api/admin/sb/resync',{server_id:2}))
 })
+
+it('restores single egress paste as a parse-only operation and writes only after save',async()=>{
+  render(<MemoryRouter><AdminSingbox/></MemoryRouter>)
+  fireEvent.mouseDown(await screen.findByRole('tab',{name:/出口链路拓扑/}),{button:0,ctrlKey:false})
+  fireEvent.click(await screen.findByRole('button',{name:'新建代理出口'}))
+  const sheet=within(await screen.findByRole('dialog'))
+  api.apiPost.mockResolvedValueOnce({items:[{name:'测试来源',type:'http',host:'example.invalid',port:443,tls_enabled:true,password:'fixture-only'}],errors:[],truncated:0}).mockResolvedValueOnce({id:88})
+  fireEvent.change(sheet.getByLabelText(/粘贴代理出口地址/),{target:{value:'https://example.invalid:443'}})
+  fireEvent.click(sheet.getByRole('button',{name:'解析并填入'}))
+  await waitFor(()=>expect(sheet.getByLabelText('目标主机')).toHaveValue('example.invalid'))
+  expect(api.apiPost).toHaveBeenCalledExactlyOnceWith('/api/admin/sb/egresses/parse',{text:'https://example.invalid:443'})
+  expect(sheet.getByLabelText(/粘贴代理出口地址/)).toHaveValue('')
+  fireEvent.click(sheet.getByRole('button',{name:'保存出口'}))
+  await waitFor(()=>expect(api.apiPost).toHaveBeenLastCalledWith('/api/admin/sb/egresses',expect.objectContaining({host:'example.invalid',tls_enabled:true,tls_insecure:false})))
+})

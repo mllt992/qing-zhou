@@ -153,7 +153,7 @@ export function AdminPackages() {
       toast.error('请填写有效的流量、天数、积分和库存')
       return
     }
-    if (!isTrafficPack && (new Set(options.map(o => o.days)).size !== options.length || options.some(o => !Number.isSafeInteger(o.days) || o.days < 1 || !Number.isSafeInteger(o.price_points) || o.price_points < 0 || !Number.isSafeInteger(o.traffic_bytes) || o.traffic_bytes <= 0))) {
+    if (!isTrafficPack && (new Set(options.map(o => o.days)).size !== options.length || options.some(o => !Number.isSafeInteger(o.days) || o.days < 1 || !Number.isSafeInteger(o.price_points) || o.price_points < 0 || !Number.isSafeInteger(o.traffic_bytes) || o.traffic_bytes <= 0 || (monthly && (!Number.isSafeInteger(o.monthly_bytes ?? 0) || (o.monthly_bytes ?? 0) < 0))))) {
       toast.error('档位天数不能重复，天数、价格和流量须为有效数值')
       return
     }
@@ -409,7 +409,7 @@ export function AdminPackages() {
               {!isTrafficPack && <label className="grid gap-1 text-xs">续期组<Input value={queue} maxLength={64} onChange={e => setQueue(e.target.value)} /></label>}
             </div>
             {!isTrafficPack && <div className="space-y-2 rounded-md border border-border p-3 text-xs">
-              <label className="flex items-center justify-between gap-2">按月重置<Switch checked={monthly} onCheckedChange={setMonthly} /></label>
+              <label className="flex items-center justify-between gap-2">按月重置<Switch aria-label="按月重置" checked={monthly} onCheckedChange={setMonthly} /></label>
               {monthly && <>
                 <label className="grid gap-1">每月额度（GB，0 按档位计算）<Input type="number" min="0" step="any" value={monthlyGb} onChange={e => setMonthlyGb(e.target.value)} /></label>
                 <label className="flex items-center justify-between gap-2">允许预支下期流量<Switch checked={advance} onCheckedChange={setAdvance} /></label>
@@ -457,6 +457,15 @@ export function AdminPackages() {
                     <Button variant="ghost" size="icon" aria-label={`移除档位 ${i + 1}`} onClick={() => setOptions(rows => rows.filter((_, at) => at !== i))}>
                       <Trash2 className="size-4" />
                     </Button>
+                    {monthly && <label className="col-span-3 min-w-0 space-y-1 text-xs">
+                      <span>档位每月额度（GB，0 按总流量与周期计算）</span>
+                      <Input aria-label={`档位 ${i + 1} 每月额度（GB）`} type="number" min={0} step="any"
+                        value={(option.monthly_bytes ?? 0) / GiB}
+                        onChange={e => {
+                          const monthly_bytes = Math.round(Number(e.target.value) * GiB)
+                          setOptions(rows => rows.map((row, at) => at === i ? { ...row, monthly_bytes } : row))
+                        }} />
+                    </label>}
                   </div>
                 ))}
                 <Button variant="outline" size="sm" disabled={options.length >= 8} onClick={() => setOptions(rows => [...rows, { days: (rows[rows.length - 1]?.days ?? 0) + 30, price_points: Math.max(0, Number(points) || 0), traffic_bytes: Math.round(Math.max(0, Number(trafficGb) || 0) * GiB) }])}>

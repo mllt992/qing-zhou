@@ -85,9 +85,10 @@ export function AdminNodes() {
   const save = async () => {
     if (!editor) return
     const name = String(form.name||'').trim()
-    if (editor!=='import'&&!name) return toast.error('请填写名称。')
+    if (editor!=='import'&&!name&&!(editor==='node' && !form.id && form.type==='external' && String(form.share_link||'').trim())) return toast.error('请填写名称。')
     if (editor==='node'&&form.type==='self_built'&&!form.inbound_tag) return toast.error('请选择入口入站。')
     if ((editor==='import'||editor==='node'&&form.type==='external')&&!String(form.share_link||'').trim()) return toast.error('请填写分享链接。')
+    if (editor==='group' && !Number.isSafeInteger(Number(form.sort_order||0))) return toast.error('排序必须为整数。')
     if (editor==='source'&&!String(form.url||'').trim()) return toast.error('请填写订阅地址。')
     setBusy(true)
     try {
@@ -363,14 +364,14 @@ export function AdminNodes() {
         <SheetContent size="md">
           <SheetHeader><SheetTitle>{editor==='import'?'批量导入节点':(form.id?'编辑':'添加')+({node:'节点',group:'分组',source:'订阅源'}[editor as 'node'|'group'|'source']||'')}</SheetTitle><SheetDescription>修改完成后保存，或返回当前列表。</SheetDescription></SheetHeader>
           <SheetBody className="space-y-3">
-            {editor!=='import'&&<label className="grid gap-1.5 text-sm">名称<Input value={form.name||''} onChange={e=>set('name',e.target.value)}/></label>}
+            {editor!=='import'&&<label className="grid gap-1.5 text-sm">名称<Input value={form.name||''} placeholder={editor==='node' && !form.id && form.type==='external' ? '留空从分享链接读取' : undefined} onChange={e=>set('name',e.target.value)}/></label>}
             {editor==='group'&&<><label className="grid gap-1.5 text-sm">描述<Textarea value={form.description||''} onChange={e=>set('description',e.target.value)}/></label><label className="grid gap-1.5 text-sm">排序<Input type="number" value={form.sort_order??0} onChange={e=>set('sort_order',e.target.value)}/></label><div className="flex items-center justify-between text-sm">AI 分组<Switch aria-label="AI 分组" checked={!!form.is_ai} onCheckedChange={v=>set('is_ai',v)}/></div></>}
             {editor==='source'&&<label className="grid gap-1.5 text-sm">订阅 URL<Input type="url" autoComplete="off" value={form.url||''} onChange={e=>set('url',e.target.value)}/></label>}
             {editor==='node'&&<>
               <label className="grid gap-1.5 text-sm">节点类型<Select disabled={!!form.id} value={form.type||'self_built'} onChange={e=>set('type',e.target.value)}><option value="self_built">自建节点</option><option value="external">外部节点</option></Select></label>
               <label className="grid gap-1.5 text-sm">备注<Input value={form.remark||''} onChange={e=>set('remark',e.target.value)}/></label>
-              {form.type==='self_built'&&<><label className="grid gap-1.5 text-sm">入口入站<Select value={form.inbound_tag||''} onChange={e=>setForm(f=>({...f,inbound_tag:e.target.value,route_upstream_inbound_id:0}))}><option value="">请选择</option>{inbounds.map(i=><option key={i.id} value={i.tag}>{i.tag} · {String(i.type||'').toUpperCase()}</option>)}</Select></label>
-                <label className="grid gap-1.5 text-sm">落地入站<Select value={String(form.route_upstream_inbound_id||0)} onChange={e=>set('route_upstream_inbound_id',Number(e.target.value))}><option value="0">继承入口</option>{inbounds.filter(i=>i.tag!==form.inbound_tag&&i.enabled&&i.type!=='mixed').map(i=><option key={i.id} value={i.id}>{i.tag}</option>)}</Select></label>
+              {form.type==='self_built'&&<><label className="grid gap-1.5 text-sm">入口入站<Select value={form.inbound_tag||''} onChange={e=>setForm(f=>({...f,inbound_tag:e.target.value,route_upstream_inbound_id:0}))}><option value="">请选择</option>{form.inbound_tag && !inbounds.some(i=>i.tag===form.inbound_tag) && <option value={form.inbound_tag}>原入口：{form.inbound_tag}（不可用）</option>}{inbounds.map(i=><option key={i.id} value={i.tag}>{i.tag} · {String(i.type||'').toUpperCase()}</option>)}</Select></label>
+                <label className="grid gap-1.5 text-sm">落地入站<Select value={String(form.route_upstream_inbound_id||0)} onChange={e=>set('route_upstream_inbound_id',Number(e.target.value))}><option value="0">继承入口</option>{!!form.route_upstream_inbound_id && !inbounds.some(i=>i.id===form.route_upstream_inbound_id&&i.tag!==form.inbound_tag&&i.enabled&&i.type!=='mixed') && <option value={form.route_upstream_inbound_id}>原落地 #{form.route_upstream_inbound_id}（不可用）</option>}{inbounds.filter(i=>i.tag!==form.inbound_tag&&i.enabled&&i.type!=='mixed').map(i=><option key={i.id} value={i.id}>{i.tag}</option>)}</Select></label>
                 {['v4','v6'].map(k=><div key={k} className="flex items-center justify-between text-sm">发布 IP{k}<Switch aria-label={'发布 IP'+k} checked={form['output_'+k]!==false} onCheckedChange={v=>set('output_'+k,v)}/></div>)}
               </>}
             </>}

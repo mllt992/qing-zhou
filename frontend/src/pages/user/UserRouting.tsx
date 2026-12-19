@@ -103,10 +103,13 @@ export function UserRouting() {
   const [editing, setEditing] = useState<UserOwnRule | null>(null)
   const [name, setName] = useState('')
   const [action, setAction] = useState('proxy')
+  const [formEnabled, setFormEnabled] = useState(true)
   const [matchType, setMatchType] = useState('DOMAIN-SUFFIX')
   const [entryValue, setEntryValue] = useState('')
   const [rawText, setRawText] = useState('')
   const [saving, setSaving] = useState(false)
+  const [parseResult, setParseResult] = useState<{ text: string; accepted: number; skipped: number; issues: { line?: number; message: string }[]; error?: string } | null>(null)
+  const [duplicate, setDuplicate] = useState<{ fingerprint: string; message: string } | null>(null)
 
   const [ruleSample,setRuleSample]=useState<{name:string;body:string} | null>(null)
   const sampleSeq=useRef(0)
@@ -143,9 +146,12 @@ export function UserRouting() {
     setEditing(null)
     setName('')
     setAction('proxy')
+    setFormEnabled(true)
     setMatchType('DOMAIN-SUFFIX')
     setEntryValue('')
     setRawText('')
+    setParseResult(null)
+    setDuplicate(null)
     setDrawerOpen(true)
   }
 
@@ -155,7 +161,10 @@ export function UserRouting() {
     setEditing(r)
     setName(r.name)
     setAction(r.action || 'proxy')
+    setFormEnabled(r.enabled)
     setRawText('')
+    setParseResult(null)
+    setDuplicate(null)
     setRawDirty(false)
     setDetailError('')
     setDetailBusy(true)
@@ -164,6 +173,7 @@ export function UserRouting() {
       const detail = await apiGet<UserOwnRule>(`/api/user/routing/rules/${r.id}`)
       if (editSequence.current !== sequence) return
       if (detail?.id !== r.id) throw new Error('没有读到当前规则详情')
+      setFormEnabled(detail.enabled)
       setRawText(detail.text ?? '')
       setTextEditable(!detail.opaque && detail.source_kind !== 'url' && typeof detail.text === 'string')
     } catch (e: any) {
@@ -175,39 +185,69 @@ export function UserRouting() {
 
   const appendTypedEntry = () => {
     const val = entryValue.trim()
-    if (!val || detailBusy || !textEditable) return
+    if (!val || saving || detailBusy || !textEditable) return
     setRawDirty(true)
     const line = `${matchType},${val}`
     setRawText((prev) => (prev.trim() ? `${prev.trim()}\n${line}` : line))
     setEntryValue('')
   }
 
-  const handleSave = async () => {
+  const handleSave = async (previewOnly = false, allowDuplicate = false) => {
     if (!editable || saving || detailBusy || detailError || (action === 'ai' && policy?.has_ai_nodes !== true && !editing)) return
-    if (!name.trim()) {
+    if (!previewOnly && !name.trim()) {
       toast.error('请填写规则名称')
       return
     }
+    if ((!editing || (textEditable && rawDirty)) && !rawText.trim()) {
+      toast.error('请至少填写一条匹配规则')
+      return
+    }
+    const payload = {
+      version,
+      name: name.trim(),
+      action,
+      ...(!editing || (textEditable && rawDirty) ? { text: rawText, format: 'clash' } : {}),
+      enabled: formEnabled,
+    }
+    const fingerprint = JSON.stringify([editing?.id, payload])
+    if (allowDuplicate && duplicate?.fingerprint !== fingerprint) {
+      setDuplicate(null)
+      toast.error('草稿或规则版本已变化，请重新保存确认')
+      return
+    }
+    setDuplicate(null)
     setSaving(true)
     try {
-      const payload = {
-        version,
-        name: name.trim(),
-        action,
-        ...(!editing || (textEditable && rawDirty) ? { text: rawText, format: 'clash' } : {}),
-        enabled: editing ? editing.enabled : true,
+      if (previewOnly || payload.text !== undefined) {
+        try {
+          const result = await apiPost<{ rejected?: boolean; reject_reason?: string; stats?: { accepted: number; skipped: number }; issues?: { line?: number; message: string }[] }>('/api/user/routing/parse', { text: rawText, format: 'clash' })
+          const accepted = result?.stats?.accepted ?? 0
+          const error = result?.rejected || accepted < 1 ? result?.reject_reason || '没有识别到有效匹配项' : undefined
+          setParseResult({ text: rawText, accepted, skipped: result?.stats?.skipped ?? 0, issues: result?.issues ?? [], error })
+          if (previewOnly || error) return
+        } catch (e: any) {
+          setParseResult({ text: rawText, accepted: 0, skipped: 0, issues: [], error: e?.message || '解析失败，请重试' })
+          return
+        }
       }
+      const body = allowDuplicate ? { ...payload, allow_duplicate: true } : payload
       if (editing) {
-        await apiPut(`/api/user/routing/rules/${editing.id}`, payload)
+        await apiPut(`/api/user/routing/rules/${editing.id}`, body)
         toast.success('规则已更新')
       } else {
-        await apiPost('/api/user/routing/rules', payload)
+        await apiPost('/api/user/routing/rules', body)
         toast.success('规则已创建')
       }
       setDrawerOpen(false)
       load()
     } catch (e: any) {
-      toast.error(e?.message || '保存失败')
+      const message = e?.message || '保存失败'
+      if (!allowDuplicate && e?.status === 409 && message.includes('内容相同')) {
+        setDuplicate({ fingerprint, message })
+      } else {
+        toast.error(message)
+        if (e?.status === 409) void load()
+      }
     } finally {
       setSaving(false)
     }
@@ -441,11 +481,11 @@ export function UserRouting() {
             <div className="net87-fields">
               <div className="net87-field">
                 <Label>规则名称</Label>
-                <Input aria-label="规则名称" value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：常用开发站点" />
+                <Input disabled={saving} aria-label="规则名称" value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：常用开发站点" />
               </div>
               <div className="net87-field">
                 <Label>执行动作</Label>
-                <Select aria-label="执行动作" value={action} onChange={(e) => setAction(e.target.value)}>
+                <Select disabled={saving} aria-label="执行动作" value={action} onChange={(e) => setAction(e.target.value)}>
                   <option value="proxy">走代理</option>
                   <option value="direct">直连</option>
                   <option value="block">屏蔽</option>
@@ -453,6 +493,10 @@ export function UserRouting() {
                 </Select>
               </div>
             </div>
+            <label className="flex items-center gap-2">
+              <Switch aria-label="启用此规则" checked={formEnabled} disabled={saving || detailBusy} onCheckedChange={setFormEnabled} />
+              启用此规则
+            </label>
             {detailBusy && <p role="status">正在读取规则详情…</p>}
             {detailError && <p role="alert">{detailError}</p>}
             {!detailBusy && !detailError && !textEditable && <p className="text-sm">此来源只支持编辑名称与动作，保存不会替换原内容。</p>}
@@ -460,7 +504,7 @@ export function UserRouting() {
               <Label>快速添加匹配条目</Label>
               <div className="flex flex-wrap gap-2">
                 <div className="w-48">
-                  <Select value={matchType} onChange={(e) => setMatchType(e.target.value)}>
+                  <Select disabled={saving} value={matchType} onChange={(e) => setMatchType(e.target.value)}>
                     {MATCH_TYPES.map((t) => (
                       <option key={t.value} value={t.value}>{t.label}</option>
                     ))}
@@ -468,7 +512,7 @@ export function UserRouting() {
                 </div>
                 <Input
                   className="min-w-[140px] flex-1"
-                  value={entryValue}
+                  disabled={saving} value={entryValue}
                   onChange={(e) => setEntryValue(e.target.value)}
                   placeholder="example.com"
                   onKeyDown={(e) => {
@@ -478,17 +522,28 @@ export function UserRouting() {
                     }
                   }}
                 />
-                <Button variant="outline" onClick={appendTypedEntry}>添加</Button>
+                <Button variant="outline" disabled={saving} onClick={appendTypedEntry}>添加</Button>
               </div>
             </div>
             <div className="space-y-1.5">
               <Label>规则条目（每行一条）</Label>
-              <Textarea rows={8} className="font-mono text-xs" value={rawText} onChange={(e) => { setRawDirty(true); setRawText(e.target.value) }} aria-label="规则条目" />
+              <Textarea disabled={saving} rows={8} className="font-mono text-xs" value={rawText} onChange={(e) => { setRawDirty(true); setRawText(e.target.value) }} aria-label="规则条目" />
+              <Button type="button" variant="outline" disabled={saving || !rawText.trim()} onClick={() => void handleSave(true)}>解析规则</Button>
+              {parseResult?.text === rawText && <div role="status" className="text-xs">
+                {parseResult.error && <p className="text-destructive">{parseResult.error}</p>}
+                <p>识别 {parseResult.accepted} 条 · 跳过 {parseResult.skipped} 行</p>
+                {parseResult.issues.length > 0 && <ul className="list-disc pl-4">{parseResult.issues.map((issue, i) => <li key={i}>{issue.line ? `第 ${issue.line} 行：` : ''}{issue.message}</li>)}</ul>}
+              </div>}
             </div></>}
+            {duplicate && <section role="alert" className="space-y-2 text-sm">
+              <p>{duplicate.message}</p>
+              <Button type="button" variant="outline" onClick={() => setDuplicate(null)}>暂不保存</Button>
+              <Button type="button" disabled={saving} onClick={() => void handleSave(false, true)}>仍要保存相同规则</Button>
+            </section>}
           </SheetBody>
           <SheetFooter>
-            <Button variant="outline" onClick={() => setDrawerOpen(false)}>取消</Button>
-            <Button onClick={handleSave} disabled={saving || detailBusy || !!detailError || !editable}>{saving ? '保存中…' : '保存规则'}</Button>
+            <Button variant="outline" disabled={saving} onClick={() => setDrawerOpen(false)}>取消</Button>
+            <Button onClick={() => void handleSave()} disabled={!!duplicate || saving || detailBusy || !!detailError || !editable}>{saving ? '保存中…' : '保存规则'}</Button>
           </SheetFooter>
         </SheetContent>
       </Sheet>

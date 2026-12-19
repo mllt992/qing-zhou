@@ -1,0 +1,56 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { ToastProvider } from '@/contexts/ToastContext'
+import { UserRouting } from '@/pages/user/UserRouting'
+
+afterEach(() => vi.unstubAllGlobals())
+it('creates a disabled rule from the real form and does not send empty matchers', async () => {
+  const calls = vi.fn(async (url: RequestInfo | URL, req?: RequestInit) => new Response(JSON.stringify({
+    code: 0,
+    data: url === '/api/user/routing/parse' ? { stats: { accepted: 1, skipped: 0 } } : req?.method === 'POST' ? { version: 2 } : { version: 1, enabled: true, permissions: { user_rules: true }, my_rules: [], admin_rules: [] },
+  })))
+  vi.stubGlobal('fetch', calls)
+  render(<ToastProvider><UserRouting /></ToastProvider>)
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: '新建自定义规则' }))
+  await user.type(screen.getByRole('textbox', { name: '规则名称' }), '仅供核对')
+  await user.click(screen.getByRole('button', { name: '保存规则' }))
+  expect(calls.mock.calls.some(([, req]) => req?.method === 'POST')).toBe(false)
+  await user.type(screen.getByRole('textbox', { name: '规则条目' }), 'DOMAIN,example.test')
+  await user.click(screen.getByRole('switch', { name: '启用此规则' }))
+  await user.click(screen.getByRole('button', { name: '保存规则' }))
+  await waitFor(() => expect(calls.mock.calls.some(([url, req]) => url === '/api/user/routing/rules' && req?.method === 'POST' && JSON.parse(String(req.body)).enabled === false)).toBe(true))
+})
+
+it('shows line-by-line parse issues and requires explicit duplicate confirmation', async () => {
+  let reject = true
+  const writes: Record<string, unknown>[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, req?: RequestInit) => {
+    const respond = (data: unknown, status = 200, msg = '') => new Response(JSON.stringify({ code: status === 200 ? 0 : 1, data, msg }), { status })
+    if (url === '/api/user/routing/parse') return respond({ rejected: reject, stats: { accepted: reject ? 0 : 1, skipped: 1 }, issues: [{ line: 2, message: '不是有效的域名' }] })
+    if (url === '/api/user/routing/rules' && req?.method === 'POST') {
+      const payload = JSON.parse(String(req.body))
+      writes.push(payload)
+      return payload.allow_duplicate === true ? respond({ version: 2 }) : respond(null, 409, '与已有规则集内容相同，仍要创建吗？')
+    }
+    return respond({ version: 1, enabled: true, permissions: { user_rules: true }, my_rules: [], admin_rules: [] })
+  }))
+  render(<ToastProvider><UserRouting /></ToastProvider>)
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: '新建自定义规则' }))
+  await user.type(screen.getByRole('textbox', { name: '规则名称' }), '测试规则')
+  const text = screen.getByRole('textbox', { name: '规则条目' })
+  await user.type(text, 'DOMAIN,example.test{enter}DOMAIN,!')
+  await user.click(screen.getByRole('button', { name: '保存规则' }))
+  expect(await screen.findByText('第 2 行：不是有效的域名')).toBeVisible()
+  expect(writes).toHaveLength(0)
+  expect(text).toHaveValue('DOMAIN,example.test\nDOMAIN,!')
+  reject = false
+  await user.click(screen.getByRole('button', { name: '保存规则' }))
+  const confirm = await screen.findByRole('button', { name: '仍要保存相同规则' })
+  expect(writes).toHaveLength(1)
+  expect(writes[0]).not.toHaveProperty('allow_duplicate')
+  await user.click(confirm)
+  await waitFor(() => expect(writes[1]).toMatchObject({ allow_duplicate: true, version: 1, name: '测试规则' }))
+})

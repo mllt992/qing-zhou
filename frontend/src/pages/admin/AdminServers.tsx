@@ -311,6 +311,17 @@ export function AdminServers() {
     return () => { lastChart.current += 1 }
   }, [tab, range, availableRange, selectedId, refresh])
 
+  const [sshKeyFiles,setSSHKeyFiles]=useState<{name:string;readable:boolean;mode_ok:boolean}[]>([])
+  const [sshKeyState,setSSHKeyState]=useState<'loading'|'ready'|'unconfigured'|'error'>('loading')
+  useEffect(()=>{
+    if(!drawerOpen) return
+    const ctl=new AbortController()
+    setSSHKeyFiles([]);setSSHKeyState('loading')
+    apiGet<{configured:boolean;files:{name:string;readable:boolean;mode_ok:boolean}[]}>('/api/admin/ssh-keys',{signal:ctl.signal})
+      .then(data=>{if(!ctl.signal.aborted){setSSHKeyFiles(Array.isArray(data?.files)?data.files:[]);setSSHKeyState(data?.configured?'ready':'unconfigured')}})
+      .catch(()=>{if(!ctl.signal.aborted)setSSHKeyState('error')})
+    return ()=>ctl.abort()
+  },[drawerOpen])
   const setExtra = (name: string, value: string | boolean) => setFormExtra((p) => ({ ...p, [name]: value }))
   const openCreate = () => {
     setEditing(null)
@@ -1055,6 +1066,15 @@ export function AdminServers() {
               {([['host_v6','IPv6 订阅地址'], ['domain','对外域名'], ['domain_v6','IPv6 对外域名'], ['ssh_key_path','SSH 私钥路径'], ['config_path','配置文件路径'], ['systemd_unit','systemd 单元'], ['sing_box_bin','内核命令路径'], ['v2ray_listen','统计监听地址']] as const).map(([key,label]) => <div key={key} className="space-y-1.5"><Label htmlFor={'sv-'+key}>{label}</Label><Input id={'sv-'+key} value={String(formExtra[key] ?? '')} onChange={(e) => setExtra(key,e.target.value)} /></div>)}
               <div className="flex items-center justify-between gap-2"><Label htmlFor="sv-use-sudo">使用 sudo</Label><Switch id="sv-use-sudo" checked={Boolean(formExtra.use_sudo)} onCheckedChange={(v)=>setExtra('use_sudo',v)} /></div>
               {formExtra.use_sudo && <div className="space-y-1.5"><Label htmlFor="sv-sudo-pass">sudo 密码（留空不修改）</Label><SecretInput id="sv-sudo-pass" value={String(formExtra.sudo_password ?? '')} onChange={(e) => setExtra('sudo_password',e.target.value)} /></div>}
+              <div className="space-y-1.5">
+                <Label htmlFor="sv-mounted-key">面板已挂载的私钥文件</Label>
+                <Select id="sv-mounted-key" value={String(formExtra.ssh_key_path??'')} onChange={e=>setExtra('ssh_key_path',e.target.value)}>
+                  <option value="">不使用挂载文件</option>
+                  {typeof formExtra.ssh_key_path==='string' && formExtra.ssh_key_path && !sshKeyFiles.some(file=>file.name===formExtra.ssh_key_path) && <option value={formExtra.ssh_key_path}>{formExtra.ssh_key_path}（当前保存值）</option>}
+                  {sshKeyFiles.map(file=><option key={file.name} value={file.name} disabled={!file.readable||!file.mode_ok}>{file.name}{!file.readable?'（面板无法读取）':!file.mode_ok?'（权限过松）':''}</option>)}
+                </Select>
+                <p className="text-xs text-muted-foreground">{sshKeyState==='loading'?'正在读取文件列表…':sshKeyState==='unconfigured'?'未配置私钥文件目录':sshKeyState==='error'?'暂时无法读取列表，已保存文件名不会自动清空。':!sshKeyFiles.length?'目录内无可选文件':'只列出文件名，不读取或显示私钥内容。'}</p>
+              </div>
               <div className="space-y-1.5"><Label htmlFor="sv-ssh-key">SSH 私钥（留空不修改）</Label><SecretInput id="sv-ssh-key" value={String(formExtra.ssh_key ?? '')} onChange={(e) => setExtra('ssh_key',e.target.value)} /></div>
               <div className="space-y-1.5"><Label htmlFor="sv-ssh-passphrase">SSH 私钥口令（留空不修改）</Label><SecretInput id="sv-ssh-passphrase" value={String(formExtra.ssh_key_pass ?? '')} onChange={(e) => setExtra('ssh_key_pass',e.target.value)} /></div>
               <div className="flex items-center justify-between gap-2"><Label htmlFor="sv-enabled">启用此服务器</Label><Switch id="sv-enabled" checked={formExtra.enabled !== false} onCheckedChange={(v)=>setExtra('enabled',v)} /></div>

@@ -1,3 +1,4 @@
+import { normalizeTelegramCommands, TELEGRAM_COMMANDS, TelegramSettingsForms, type TelegramTemplate } from './TelegramSettingsForms'
 import React, { useEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import {
@@ -43,6 +44,7 @@ type SectionKey =
   | 'telegram'
   | 'intervals'
   | 'acme'
+  | 'updates'
   | 'backup'
   | 'tokens'
 
@@ -74,6 +76,7 @@ const SETTING_GROUPS: { title: string; items: { key: SectionKey; label: string }
       { key: 'alerts', label: '监控告警' },
       { key: 'acme', label: 'ACME 与 DNS' },
       { key: 'backup', label: '备份与恢复' },
+      { key: 'updates', label: '版本来源' },
       { key: 'tokens', label: 'API / MCP Token' },
     ],
   },
@@ -97,16 +100,21 @@ export function AdminSettings() {
     location.pathname.includes('api-tokens') ? 'tokens' : 'site',
   )
   const [search, setSearch] = useState('')
+  const [hostCandidates, setHostCandidates] = useState<{ value: string; label?: string; note?: string; recommended?: boolean }[]>([])
+  const [detectingHosts, setDetectingHosts] = useState(false)
   const [settings, setSettings] = useState<Record<string, any>>({})
   const [original, setOriginal] = useState<Record<string, any>>({})
   const [settingsLoadError, setSettingsLoadError] = useState(false)
   const [accessFailures, setAccessFailures] = useState<string[]>([])
   const [oauth, setOauth] = useState<Record<string, any>>({})
-  const [defaultTpls, setDefaultTpls] = useState<{ clash?: string; singbox?: string }>({})
+  const [defaultTpls, setDefaultTpls] = useState<{ clash?: string; singbox?: string; telegram?: TelegramTemplate[] }>({})
   const [backupCfg, setBackupCfg] = useState<Record<string, any>>({})
   const [backupSchedule, setBackupSchedule] = useState<Record<string, any>>({})
   const [remoteBackups, setRemoteBackups] = useState<any[]>([])
   const [opsRecipients, setOpsRecipients] = useState<any[]>([])
+  const [nodeGroups, setNodeGroups] = useState<{ id: number; name: string }[]>([])
+  const [nodeGroupsError, setNodeGroupsError] = useState(false)
+  const [trafficDraft, setTrafficDraft] = useState<string | null>(null)
   const [tokens, setTokens] = useState<any[]>([])
   const [newTokenName, setNewTokenName] = useState('')
   const [createdToken, setCreatedToken] = useState('')
@@ -135,15 +143,16 @@ export function AdminSettings() {
 
   const load = async () => {
     setLoading(true)
-    const [sRes, tRes, oRes, dRes, bcRes, bsRes, blRes, opsRes] = await Promise.allSettled([
+    const [sRes, tRes, oRes, dRes, bcRes, bsRes, blRes, opsRes, ngRes] = await Promise.allSettled([
       apiGet<Record<string, any>>('/api/admin/settings'),
       apiList<any>('/api/admin/tokens'),
       apiGet<Record<string, any>>('/api/admin/oauth2'),
-      apiGet<{ clash?: string; singbox?: string }>('/api/admin/settings/default-templates'),
+      apiGet<{ clash?: string; singbox?: string; telegram?: TelegramTemplate[] }>('/api/admin/settings/default-templates'),
       apiGet<{ config: Record<string, any> }>('/api/admin/backups/config'),
       apiGet<Record<string, any>>('/api/admin/backups/schedule'),
       apiGet<{ items?: any[] }>('/api/admin/backups'),
       apiGet<{ candidates?: any[] }>('/api/admin/ops-recipients'),
+      apiList<{ id: number; name: string }>('/api/admin/node-groups'),
     ])
     if (sRes.status === 'fulfilled' && sRes.value) { setSettings(sRes.value); setOriginal(sRes.value); setSettingsLoadError(false) }
     else setSettingsLoadError(true)
@@ -160,6 +169,8 @@ export function AdminSettings() {
     if (bcRes.status === 'fulfilled' && bcRes.value) setBackupCfg(bcRes.value.config || {})
     if (bsRes.status === 'fulfilled' && bsRes.value) setBackupSchedule(bsRes.value)
     if (blRes.status === 'fulfilled') setRemoteBackups(blRes.value?.items || [])
+    setNodeGroupsError(ngRes.status === 'rejected')
+    if (ngRes.status === 'fulfilled') setNodeGroups(ngRes.value)
     if (opsRes.status === 'fulfilled') setOpsRecipients(opsRes.value?.candidates || [])
     setLoading(false)
   }
@@ -190,6 +201,8 @@ export function AdminSettings() {
       ['alert_cpu_threshold', 'CPU 告警', 1, 100, true],
       ['alert_mem_threshold', '内存告警', 1, 100, true],
       ['alert_disk_threshold', '磁盘告警', 1, 100, true],
+      ['alert_consecutive', '连续触发次数', 1, 10, true],
+      ['default_traffic', '新用户默认流量', 0, Number.MAX_SAFE_INTEGER, true],
       ['notify_expiry_days', '到期提前提醒', 1, 30, true],
       ['notify_traffic_percent', '流量不足阈值', 1, 50, true],
       ['alert_restart_window_min', '重启统计窗口', 5, 360, true],
@@ -208,11 +221,12 @@ export function AdminSettings() {
       const payload: Record<string, string> = {}
       for (const [k, v] of changed) {
         if (k.startsWith('_') || v === undefined || v === null) continue
-        payload[k] = typeof v === 'boolean' ? (v ? 'true' : 'false') : String(v)
+        payload[k] = k === TELEGRAM_COMMANDS ? normalizeTelegramCommands(String(v)) : typeof v === 'boolean' ? (v ? 'true' : 'false') : String(v)
       }
       const result = await apiPut<Record<string, any>>('/api/admin/settings', payload)
       if (result && typeof result === 'object' && !Array.isArray(result)) { setSettings(result); setOriginal(result) }
       else { setOriginal(settings) }
+      setTrafficDraft(null)
       await fetchConfig()
       toast.success('系统设置已保存')
     } catch (e: any) {
@@ -225,7 +239,8 @@ export function AdminSettings() {
   const saveOAuth = async () => {
     setSaving(true)
     try {
-      await apiPut('/api/admin/oauth2', oauth)
+      const saved = await apiPut<Record<string, any>>('/api/admin/oauth2', oauth)
+      setOauth(saved)
       await fetchConfig()
       toast.success('OAuth2 配置已保存')
     } catch (e: any) {
@@ -412,11 +427,27 @@ export function AdminSettings() {
                     <Switch checked={isOn(settings.email_verify_required)} onCheckedChange={(v) => setField('email_verify_required', v ? 'true' : 'false')} />
                   </div>
                   <div className="sys87-field sys87-switch">
-                    <span>允许用户重置节点凭据</span>
-                    <Switch checked={isOn(settings.allow_user_reset_node_creds)} onCheckedChange={(v) => setField('allow_user_reset_node_creds', v ? 'true' : 'false')} />
+                    <Label htmlFor="st-node-reset">允许用户重置节点凭据</Label>
+                    <Switch id="st-node-reset" disabled={lockedKeys.has('node_creds_reset_enabled')} checked={isOn(settings.node_creds_reset_enabled)} onCheckedChange={(v) => setField('node_creds_reset_enabled', v ? 'true' : 'false')} />
                   </div>
                   {numberField('points_per_cny', '积分汇率（积分 / 元）', '10', 1)}
                   {numberField('default_expiry_days', '新用户默认天数', '30', 0)}
+                  <div className="sys87-field">
+                    <Label htmlFor="st-default-traffic">新用户默认流量（GB）</Label>
+                    <Input id="st-default-traffic" type="number" min={0} step="any" disabled={lockedKeys.has('default_traffic')} value={trafficDraft ?? String(Number(settings.default_traffic || 0) / (1024 ** 3))} onChange={e => {
+                      const value = e.target.value
+                      setTrafficDraft(value)
+                      setField('default_traffic', value === '' ? '' : String(Math.round(Number(value) * 1024 ** 3)))
+                    }} />
+                  </div>
+                  <div className="sys87-field">
+                    <Label htmlFor="st-free-group">免费节点分组</Label>
+                    <Select id="st-free-group" disabled={nodeGroupsError || lockedKeys.has('free_group_id')} value={settings.free_group_id || ''} onChange={e => setField('free_group_id', e.target.value)}><option value="">不设置</option>
+                      {settings.free_group_id && !nodeGroups.some(g => String(g.id) === String(settings.free_group_id)) && <option value={settings.free_group_id}>现有分组 #{settings.free_group_id}</option>}
+                      {nodeGroups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+                    </Select>
+                    {nodeGroupsError && <small>无法读取节点分组，暂不可修改。</small>}
+                  </div>
                 </div>
               </section>
             )}
@@ -425,7 +456,25 @@ export function AdminSettings() {
               <div className="sys87-head"><h2>访问地址</h2></div>
               <div className="sys87-fields">
                 <div className="sys87-field"><Label htmlFor="st-url">面板外部访问地址</Label><Input id="st-url" type="url" value={settings.public_base || ''} disabled={lockedKeys.has('public_base')} onChange={(e) => setField('public_base', e.target.value)} placeholder="https://example.com" /></div>
-                <div className="sys87-field"><Label htmlFor="st-node-host">节点对外地址</Label><Input id="st-node-host" value={settings.node_host_override || ''} onChange={(e) => setField('node_host_override', e.target.value)} /><small>只填写域名或 IP，不填写协议与端口。</small></div>
+                <div className="sys87-field"><Label htmlFor="st-node-host">节点对外地址</Label><Input id="st-node-host" disabled={lockedKeys.has('node_host_override')} value={settings.node_host_override || ''} onChange={(e) => setField('node_host_override', e.target.value)} /><small>只填写域名或 IP，不填写协议与端口。</small></div>
+                <div className="sys87-field sys87-full">
+                  <Button variant="outline" size="sm" className="justify-self-start" disabled={detectingHosts || lockedKeys.has('node_host_override')} onClick={async () => {
+                    setDetectingHosts(true)
+                    setHostCandidates([])
+                    try {
+                      const result = await apiGet<{ candidates?: typeof hostCandidates }>('/api/admin/settings/detect-node-host')
+                      const items = result?.candidates || []
+                      setHostCandidates(items)
+                      if (!items.length) toast.error('未找到候选地址，请手动填写。')
+                    } catch (e: any) { toast.error(e?.message || '检测地址失败') }
+                    finally { setDetectingHosts(false) }
+                  }}>{detectingHosts ? '检测中…' : '检测候选地址'}</Button>
+                  {hostCandidates.map(candidate => <div key={candidate.value} className="flex flex-wrap items-center gap-2 text-xs">
+                    <Button variant="outline" size="sm" onClick={() => setField('node_host_override', candidate.value)}>采用 {candidate.value}</Button>
+                    <span>{candidate.recommended ? '推荐 · ' : ''}{candidate.label}{candidate.note ? ' · ' + candidate.note : ''}</span>
+                  </div>)}
+                  {hostCandidates.length > 0 && <small>选择候选只填入表单，保存设置后才生效。</small>}
+                </div>
               </div>
             </section>}
             {section === 'help' && <section className="sys87-panel">
@@ -595,8 +644,8 @@ export function AdminSettings() {
                       variant="outline"
                       size="sm"
                       onClick={() =>
-                        apiPost('/api/admin/oauth2/test', oauth)
-                          .then(() => toast.success('OAuth2 端点连通测试通过'))
+                        apiPost<{ message?: string }>('/api/admin/oauth2/test', oauth)
+                          .then(result => toast.success(result?.message || 'OIDC 端点验证通过；客户端密钥仍需实际登录验证'))
                           .catch((e) => toast.error(e?.message || '测试失败'))
                       }
                     >
@@ -625,8 +674,16 @@ export function AdminSettings() {
                     <Input value={oauth.client_id || ''} onChange={(e) => setOauth((p) => ({ ...p, client_id: e.target.value }))} />
                   </div>
                   <div className="sys87-field">
+                    <Label htmlFor="st-oauth-redirect">OAuth2 回调地址</Label>
+                    <Input id="st-oauth-redirect" type="url" value={oauth.redirect_url || ''} onChange={e => setOauth(p => ({ ...p, redirect_url: e.target.value }))} placeholder="https://example.com/api/auth/oauth2/callback" />
+                  </div>
+                  <div className="sys87-field sys87-switch">
+                    <Label htmlFor="st-oauth-register">允许 OAuth2 自动注册</Label>
+                    <Switch id="st-oauth-register" checked={Boolean(oauth.auto_register)} onCheckedChange={v => setOauth(p => ({ ...p, auto_register: v }))} />
+                  </div>
+                  <div className="sys87-field">
                     <Label>Client Secret</Label>
-                    <SecretInput value={oauth.client_secret || ''} onChange={(e) => setOauth((p) => ({ ...p, client_secret: e.target.value }))} />
+                    <SecretInput autoComplete="new-password" placeholder="公共客户端可留空；*** 表示保留已保存密钥" value={oauth.client_secret || ''} onChange={(e) => setOauth((p) => ({ ...p, client_secret: e.target.value }))} />
                   </div>
                 </div>
               </section>
@@ -692,6 +749,7 @@ export function AdminSettings() {
             )}
 
             {section === 'telegram' && (
+              <>
               <section className="sys87-panel">
                 <div className="sys87-head">
                   <h2>Telegram 机器人</h2>
@@ -720,6 +778,8 @@ export function AdminSettings() {
                   {numberField('notify_traffic_percent', '流量不足阈值（%）', '20', 1, 50)}
                 </div>
               </section>
+              <TelegramSettingsForms settings={settings} templates={defaultTpls.telegram || []} locked={lockedKeys} onChange={setField} />
+              </>
             )}
 
             {section === 'intervals' && (
@@ -779,6 +839,7 @@ export function AdminSettings() {
                 {numberField('alert_cpu_threshold', 'CPU 告警 (%)', '90', 1, 100)}
                 {numberField('alert_mem_threshold', '内存告警 (%)', '90', 1, 100)}
                 {numberField('alert_disk_threshold', '磁盘告警 (%)', '85', 1, 100)}
+                {numberField('alert_consecutive', '连续触发次数', '2', 1, 10)}
                 <div className="sys87-field sys87-switch"><Label htmlFor="st-restart">反复重启保护</Label><Switch id="st-restart" checked={isOn(settings.alert_restart_enabled ?? 'true')} onCheckedChange={(v) => setField('alert_restart_enabled', v ? 'true' : 'false')} /></div>
                 {isOn(settings.alert_restart_enabled ?? 'true') && <>{numberField('alert_restart_window_min', '重启统计窗口（分钟）', '30', 5, 360)}{numberField('alert_restart_count', '重启告警次数', '5', 2, 50)}</>}
                 <div className="sys87-field sys87-full"><Label htmlFor="st-extra-chats">额外告警接收 Chat ID</Label><Textarea id="st-extra-chats" rows={2} value={settings.alert_ops_extra_chats || ''} onChange={(e) => setField('alert_ops_extra_chats', e.target.value)} /><small>逗号或换行分隔；机器人需在目标会话中。</small></div>
@@ -813,6 +874,16 @@ export function AdminSettings() {
               </section>
             )}
 
+            {section === 'updates' && <section className="sys87-panel">
+              <div className="sys87-head"><h2>版本来源</h2></div>
+              <div className="sys87-fields">
+                <div className="sys87-field">
+                  <Label htmlFor="st-update-github-token">GitHub 更新 Token</Label>
+                  <SecretInput autoComplete="new-password" id="st-update-github-token" disabled={lockedKeys.has('update_github_token')} value={settings.update_github_token || ''} onChange={e => setField('update_github_token', e.target.value)} />
+                  <small>用于检查和下载版本；*** 表示已保存，清空并保存会移除令牌。</small>
+                </div>
+              </div>
+            </section>}
             {section === 'backup' && (
               <section className="sys87-panel space-y-4">
                 <div className="sys87-head">
@@ -962,7 +1033,11 @@ export function AdminSettings() {
                         setMcpConfig(res?.mcp_config ? JSON.stringify(res.mcp_config, null, 2) : '')
                         setNewTokenName('')
                         toast.success('已创建 Token，明文仅展示一次')
-                        setTokens(await apiList('/api/admin/tokens'))
+                        try {
+                          setTokens(await apiList('/api/admin/tokens'))
+                        } catch {
+                          toast.error('令牌已签发，但列表刷新失败。请先保存令牌，再手动刷新列表，不要重复签发。')
+                        }
                       } catch (e: any) {
                         toast.error(e?.message || '创建失败')
                       } finally { setTokenBusy(false) }
