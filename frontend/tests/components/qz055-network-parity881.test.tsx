@@ -14,7 +14,7 @@ vi.mock('@/api',()=>api)
 vi.mock('@/contexts/ToastContext',()=>({useToast:()=>api.toast}))
 const inbound={id:1,tag:'测试入站',type:'hysteria2',listen:'::',listen_port:443,enabled:true,server_id:2,options:'{"tcp_multi_path":true,"future_flag":{"ok":true}}'}
 const cert={id:1,name:'测试证书',domain:'cert.example.invalid',source:'acme'}
-const group={id:2,name:'甲组',description:'仅测试'}
+const group={id:2,name:'甲组',description:'仅测试',is_ai:true}
 const node={id:3,name:'甲节点',type:'self_built',inbound_tag:inbound.tag,enabled:true,group_ids:[2]}
 beforeEach(()=>{
   vi.clearAllMocks()
@@ -58,11 +58,18 @@ describe('V8.8.1 网络页：只使用模拟 API',()=>{
     render(<MemoryRouter><AdminSingbox/></MemoryRouter>)
     fireEvent.change(await screen.findByRole('textbox',{name:'搜索入站'}),{target:{value:inbound.tag}})
     fireEvent.click(screen.getByRole('button',{name:'查看链路'}))
-    const topology=await screen.findByRole('list',{name:'测试入站 链路方向'})
+    const dialog=await screen.findByRole('dialog')
+    const topology=within(dialog).getByRole('list',{name:'测试入站 链路方向'})
+    expect(within(dialog).queryByText('配置同步状态')).not.toBeInTheDocument()
     expect(topology).toHaveTextContent('落地不可用')
     expect(topology).not.toHaveTextContent('直连出网')
     expect(topology).not.toHaveTextContent('其他入站')
-    fireEvent.click(screen.getByRole('button',{name:'返回入站代理'}))
+    fireEvent.click(within(dialog).getByRole('button',{name:'返回入站配置'}))
+    expect(screen.getByRole('textbox',{name:'搜索入站'})).toHaveValue(inbound.tag)
+    const tab=screen.getByRole('tab',{name:'出口链路拓扑'})
+    expect(tab).not.toHaveTextContent('(0)')
+    fireEvent.mouseDown(tab,{button:0,ctrlKey:false})
+    fireEvent.click(await screen.findByRole('button',{name:'返回入站配置'}))
     expect(screen.getByRole('textbox',{name:'搜索入站'})).toHaveValue(inbound.tag)
   })
   it('HTTP 出口不会提交 UDP 透传或关闭证书校验',async()=>{
@@ -100,9 +107,10 @@ describe('V8.8.1 网络页：只使用模拟 API',()=>{
     fireEvent.click(await screen.findByRole('button',{name:'编辑分组 甲组'}))
     const sheet=within(await screen.findByRole('dialog'))
     expect(sheet.getByLabelText('描述')).toHaveValue('仅测试')
+    expect(sheet.getByText('历史 AI 分组。保存不会变更原有路由。')).toBeVisible()
     fireEvent.change(sheet.getByLabelText('描述'),{target:{value:'改后描述'}})
     fireEvent.click(sheet.getByRole('button',{name:'保存'}))
-    await waitFor(()=>expect(api.apiPut).toHaveBeenCalledWith('/api/admin/node-groups/2',{name:'甲组',description:'改后描述',is_ai:false,sort_order:0}))
+    await waitFor(()=>expect(api.apiPut).toHaveBeenCalledWith('/api/admin/node-groups/2',{name:'甲组',description:'改后描述',sort_order:0}))
   })
 })
 
@@ -216,7 +224,9 @@ it('creates a landing once, separately confirms attachment, and retries attachme
   api.apiPut.mockRejectedValueOnce(new Error()).mockResolvedValueOnce({...source,upstream_inbound_id:99})
   render(<MemoryRouter><AdminSingbox/></MemoryRouter>)
   fireEvent.keyDown(await screen.findByRole('button',{name:'更多操作 测试入站'}),{key:'Enter'})
-  fireEvent.click(await screen.findByRole('menuitem',{name:'串联新落地'}))
+  const chainAction = await screen.findByRole('menuitem',{name:'串联新落地'})
+  expect(chainAction.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+  fireEvent.click(chainAction)
   const pane=within(await screen.findByRole('dialog'))
   fireEvent.change(pane.getByLabelText('监听端口'),{target:{value:'444'}})
   fireEvent.click(pane.getByRole('switch',{name:'启用',exact:true}))

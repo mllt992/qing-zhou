@@ -163,7 +163,7 @@ type mcpUpsertGroupIn struct {
 	ID          int64  `json:"id,omitempty" jsonschema:"分组 ID；0 为新建，非 0 为修改"`
 	Name        string `json:"name" jsonschema:"分组名称（必填）"`
 	Description string `json:"description,omitempty" jsonschema:"分组说明"`
-	IsAI        bool   `json:"is_ai,omitempty" jsonschema:"是否为 AI 专用路由分组"`
+	IsAI        bool   `json:"is_ai,omitempty" jsonschema:"已停用新增；仅接受历史分组原有标记，普通修改请省略"`
 }
 
 type mcpManageNodeSourceIn struct {
@@ -471,15 +471,20 @@ func (a *API) registerMCPInfraTools(srv *mcp.Server) {
 		}
 		g := store.NodeGroup{ID: in.ID, Name: name, Description: strings.TrimSpace(in.Description), IsAI: in.IsAI}
 		if in.ID == 0 {
+			if g.IsAI {
+				return nil, store.ErrLegacyAIGroup
+			}
 			id, err := a.st.CreateGroup(g)
 			if err != nil {
 				return nil, fmt.Errorf("创建分组失败: %w", err)
 			}
 			g.ID = id
 		} else {
-			if err := a.st.UpdateGroup(g); err != nil {
+			legacy, err := a.st.UpdateGroupMetadata(g, false)
+			if err != nil {
 				return nil, fmt.Errorf("更新分组失败: %w", err)
 			}
+			g.IsAI = legacy
 		}
 		a.invalidateAllLinks()
 		return g, nil

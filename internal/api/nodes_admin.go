@@ -306,6 +306,10 @@ func (a *API) handleAdminCreateGroup(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "分组名称不能为空")
 		return
 	}
+	if g.IsAI {
+		fail(w, http.StatusBadRequest, store.ErrLegacyAIGroup.Error())
+		return
+	}
 	id, err := a.st.CreateGroup(g)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "创建分组失败")
@@ -321,7 +325,11 @@ func (a *API) handleAdminUpdateGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.ID = atoi(chi.URLParam(r, "id"))
-	if err := a.st.UpdateGroup(g); err != nil {
+	if _, err := a.st.UpdateGroupMetadata(g, true); err != nil {
+		if err == store.ErrLegacyAIGroup {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		fail(w, http.StatusInternalServerError, "更新分组失败")
 		return
 	}

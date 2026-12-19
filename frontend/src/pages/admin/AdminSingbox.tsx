@@ -2,7 +2,7 @@ import { ArrowUp, ArrowDown } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
-  ArrowRight,
+  Workflow,
   CheckCircle2,
   Compass,
   Copy,
@@ -42,6 +42,7 @@ import {
 } from '@/components/ui/sheet'
 import { Textarea } from '@/components/ui/textarea'
 import { inboundProtocols, normalizeInboundOptions, readOptions, relayEligible, versionAtLeast } from './inboundOptions881'
+import { NodePathDialog } from '@/components/shared/NodePathDialog'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
 
@@ -137,7 +138,8 @@ export function AdminSingbox() {
   const [egressChecks,setEgressChecks]=useState<Record<number,string>>({})
   const hiddenEndpoint = (value?: string) => value ? (showEgressDetails ? value : '••••') : '—'
   const [topologyId,setTopologyId] = useState<number | null>(null)
-  const [returnToInbound,setReturnToInbound] = useState(false)
+  const [pathInboundID, setPathInboundID] = useState<number | null>(null)
+  const pathTrigger = useRef<HTMLButtonElement | null>(null)
   const [inboundSearch,setInboundSearch] = useState('')
   const [inboundScope,setInboundScope] = useState<number|null>(null)
   const [removeIds,setRemoveIds] = useState<number[]>([])
@@ -674,6 +676,9 @@ export function AdminSingbox() {
     }
     return {labels:[...labels,'入口不可用'],active:false}
   }
+  const pathInbound = inbounds.find(item => item.id === pathInboundID)
+  const pathPreview = pathInbound ? trace(pathInbound) : null
+
   const topologyTone = (label:string) =>
     label==='客户端' ? 'border-border bg-muted text-muted-foreground' :
     label.startsWith('入口：') ? 'border-sky-500/30 bg-sky-500/10' :
@@ -813,7 +818,7 @@ export function AdminSingbox() {
         <TabsList>
           <TabsTrigger value="inbounds">入站代理 ({inbounds.length})</TabsTrigger>
           <TabsTrigger value="tls">TLS 配置 ({tlsList.length})</TabsTrigger>
-          <TabsTrigger value="topology">出口链路拓扑 ({egresses.length})</TabsTrigger>
+          <TabsTrigger value="topology">出口链路拓扑</TabsTrigger>
           <TabsTrigger value="preview">配置预览</TabsTrigger>
         </TabsList>
 
@@ -900,7 +905,7 @@ export function AdminSingbox() {
                     <Button variant="outline" size="sm" onClick={() => openInboundDrawer(item)}>
                       <Edit3 className="h-3.5 w-3.5" /> 编辑
                     </Button>
-                    <Button variant="ghost" size="sm" onClick={()=>{setTopologyId(item.id);setReturnToInbound(true);setTab('topology')}}>查看链路</Button>
+                    <Button variant="ghost" size="sm" onClick={event => { pathTrigger.current = event.currentTarget; setPathInboundID(item.id) }}><Workflow aria-hidden="true" className="h-3.5 w-3.5" /> 查看链路</Button>
                     <div className="ml-auto flex gap-1">
                       <Button size="sm" variant="ghost" aria-label={`上移 ${item.tag}`} disabled={loading||reordering||!!inboundSearch.trim()||index===0} onClick={()=>reorderInbound(item.id,-1)}><ArrowUp aria-hidden className="size-4" /></Button>
                       <Button size="sm" variant="ghost" aria-label={`下移 ${item.tag}`} disabled={loading||reordering||!!inboundSearch.trim()||index===group.length-1} onClick={()=>reorderInbound(item.id,1)}><ArrowDown aria-hidden className="size-4" /></Button>
@@ -913,7 +918,7 @@ export function AdminSingbox() {
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
                         <DropdownMenuItem onSelect={()=>navigate(`/admin/setup?from=singbox&inbound=${item.id}`)}><Compass className="h-3.5 w-3.5" /> 打开此入站的配置向导</DropdownMenuItem>
-                        {eligibleSource(item)&&<DropdownMenuItem onSelect={()=>openChain(item)}>串联新落地</DropdownMenuItem>}
+                        {eligibleSource(item)&&<DropdownMenuItem onSelect={()=>openChain(item)}><Workflow aria-hidden="true" className="h-3.5 w-3.5" /> 串联新落地</DropdownMenuItem>}
                         <DropdownMenuItem onClick={() => cloneInboundDisabled(item)}>
                           <Copy className="h-3.5 w-3.5" /> 克隆（默认停用）
                         </DropdownMenuItem>
@@ -993,7 +998,7 @@ export function AdminSingbox() {
           </div>
 
           <Card className="p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-sm font-semibold">入口 → 出口链路视图</h2>{returnToInbound&&<Button variant="ghost" size="sm" onClick={()=>{setTab('inbounds');setReturnToInbound(false)}}>返回入站代理</Button>}</div>
+            <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-sm font-semibold">入口至出口链路</h2><Button variant="outline" size="sm" onClick={() => setTab('inbounds')}>返回入站配置</Button></div>
             <div className="flex flex-wrap items-center justify-between gap-2"><div aria-label="链路图例" className="flex flex-wrap gap-1.5">{[['客户端','客户端'],['入口：','入口'],['中转落地：','落地'],['代理出口：','代理出口'],['互联网','互联网']].map(([key,label])=><span key={key} className={`rounded-md border px-2 py-1 text-xs ${topologyTone(key)}`}>{label}</span>)}</div><div className="flex flex-wrap items-center gap-2"><Button size="sm" variant="outline" aria-pressed={showEgressDetails} onClick={()=>setShowEgressDetails(v=>!v)}>{showEgressDetails?'隐藏连接信息':'显示连接信息'}</Button>{topologyId != null && <Button size="sm" variant="ghost" onClick={()=>setTopologyId(null)}>显示全部链路</Button>}</div></div>
             {inbounds.length===0?<EmptyState title="暂无链路"/>:<>
               <Select aria-label="当前入站" value={topologyId != null && inbounds.some(i=>i.id===topologyId)?String(topologyId):''} onChange={e=>setTopologyId(e.target.value?Number(e.target.value):null)}>
@@ -1137,6 +1142,14 @@ export function AdminSingbox() {
             setRemoveIds([]);await load()
           }finally{batchLock.current=false;setRemoving(false)}
         }}/>
+      <NodePathDialog name={pathInbound?.tag}
+        description="按流量经过的顺序显示此入站的当前配置链路。"
+        hops={pathPreview?.labels ?? []}
+        warning={pathPreview && !pathPreview.active ? '这条链路当前停用或不可用。' : undefined}
+        returnLabel="返回入站配置"
+        onClose={() => setPathInboundID(null)}
+        returnFocus={() => pathTrigger.current}
+      />
       <Sheet open={drawerType !== null} onOpenChange={o=>{if(!o&&!importLock.current)closeDrawer()}}>
         <SheetContent size="lg">
           {drawerType === 'inbound' && (
