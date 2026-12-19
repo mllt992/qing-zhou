@@ -16,6 +16,7 @@ import (
 
 	"qingzhou/internal/assets"
 	"qingzhou/internal/store"
+	"qingzhou/internal/version"
 )
 
 func newNodeUpgradeAPI(t *testing.T) (*API, *store.Store) {
@@ -49,6 +50,9 @@ func upgradeReq(id int64) *http.Request {
 // what matters is not merely that the endpoint works, but that it ANSWERS
 // promptly and leaves the work running behind it.
 func TestNodeSingboxUpgradeReturnsBeforeInstallFinishes(t *testing.T) {
+	savedVersion := version.Version
+	version.Version = "v0.5.10"
+	t.Cleanup(func() { version.Version = savedVersion })
 	a, st := newNodeUpgradeAPI(t)
 	// Hold a real local TCP connection before the SSH banner. Reserved Internet
 	// addresses may reject immediately (sandbox / CI routing), so they cannot
@@ -197,10 +201,10 @@ func TestNodeSingboxUpgradeRejectsUnreachableConfig(t *testing.T) {
 // namespace where /usr is writable again.
 func TestLocalInstallEscapesProtectSystem(t *testing.T) {
 	const sr = "/usr/bin/systemd-run"
-	direct := []string{"bash", "-s", "--", "--force"}
+	direct := []string{"bash", "-s", "--", "v0.5.10", "1.14.10+qz-trojan.fixture"}
 	wrapped := []string{sr, "--pipe", "--wait", "--collect", "--quiet",
 		"--unit=qingzhou-singbox-install", "-p", "RuntimeMaxSec=600", "--",
-		"bash", "-s", "--", "--force"}
+		"bash", "-s", "--", "v0.5.10", "1.14.10+qz-trojan.fixture"}
 	for _, tc := range []struct {
 		name     string
 		readOnly bool
@@ -220,7 +224,7 @@ func TestLocalInstallEscapesProtectSystem(t *testing.T) {
 		want: direct,
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := localInstallArgv(tc.readOnly, tc.sr)
+			got := localInstallArgv(tc.readOnly, tc.sr, "v0.5.10", "1.14.10+qz-trojan.fixture")
 			if strings.Join(got, " ") != strings.Join(tc.want, " ") {
 				t.Fatalf("argv = %q, want %q", got, tc.want)
 			}
@@ -242,7 +246,7 @@ func TestLocalInstallHint(t *testing.T) {
 	// systemd-run failing before the script ever ran is the one failure whose
 	// output carries no trace of the install — but the wrapper is only used
 	// after a real EROFS, so the sandbox is known to be the reason regardless.
-	if h := localInstallHint(wrapped, "Failed to start transient service"); !strings.Contains(h, "手动执行") {
+	if h := localInstallHint(wrapped, "Failed to start transient service"); !strings.Contains(h, "不要用强制重装") {
 		t.Fatalf("a failed systemd-run should still offer the manual command, got %q", h)
 	}
 	// A script that failed on its own terms (no network, not root, no such
@@ -277,8 +281,8 @@ func TestDirReadOnly(t *testing.T) {
 // actually installs into, or the probe silently tests the wrong mount.
 func TestLocalSingboxBinDirMatchesScript(t *testing.T) {
 	want := "BIN=" + localSingboxBinDir + "/sing-box"
-	if !strings.Contains(assets.InstallScript(), want) {
-		t.Fatalf("install-singbox.sh no longer sets %q; localSingboxBinDir must follow it", want)
+	if !strings.Contains(assets.ManagedUpgradeScript(), want) {
+		t.Fatalf("managed upgrade script no longer sets %q; localSingboxBinDir must follow it", want)
 	}
 }
 

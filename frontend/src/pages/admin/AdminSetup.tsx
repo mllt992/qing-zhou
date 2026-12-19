@@ -9,7 +9,7 @@ import { Select } from '@/components/ui/select'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 
 type Server = { id:number; name:string; domain?:string }
-type Inbound = { id:number; server_id:number; type:string; tag:string; listen_port:number; tls_id:number; enabled:boolean; upstream_broken?:boolean }
+type Inbound = { revision?:number; id:number; server_id:number; type:string; tag:string; listen_port:number; tls_id:number; enabled:boolean; upstream_broken?:boolean }
 type Cert = { id:number; name:string; domain:string; status?:string; decrypt_failed?:boolean; self_signed?:boolean }
 type Tls = { id:number; name:string; server_id:number; cert_id:number; mode:string; server_json?:string; client_json?:string }
 type Check = { ok:boolean; stage?:string; warnings?:string[] }
@@ -50,6 +50,8 @@ export function AdminSetup() {
   const [error,setError]=useState('')
   const [serverId,setServerId]=useState(queryServer)
   const [editId,setEditId]=useState(queryInbound)
+  const [editRevision,setEditRevision]=useState<number|undefined>()
+  const [editConflict,setEditConflict]=useState(false)
   const [editing,setEditing]=useState(!!queryInbound)
   const [step,setStep]=useState(0)
   const [preset,setPreset]=useState(presets[0])
@@ -87,7 +89,7 @@ export function AdminSetup() {
       ])
       setServers(s);setInbounds(i);setTls(t);setCerts(c)
       const contextual=i.find(x=>x.id===queryInbound)
-      if(contextual&&s.some(x=>x.id===contextual.server_id)) {setEditing(true);setEditId(contextual.id);setServerId(contextual.server_id);setTag(contextual.tag);setPort(String(contextual.listen_port))}
+      if(contextual&&s.some(x=>x.id===contextual.server_id)) {setEditing(true);setEditId(contextual.id);setEditRevision(contextual.revision);setEditConflict(false);setServerId(contextual.server_id);setTag(contextual.tag);setPort(String(contextual.listen_port))}
       if((queryInbound&&!contextual)||(queryServer&&!s.some(x=>x.id===queryServer)))setError('入口指定的入站或服务器不可用，请重新选择已纳管资源。')
     } catch {setError('向导未能读取配置，请重新加载。')}
     finally {setLoading(false)}
@@ -95,13 +97,13 @@ export function AdminSetup() {
   }
   useEffect(()=>{void load()},[])
   function start(mode:boolean) {
-    setEditing(mode);setEditId(0);setCertId(0);setTlsId(0);setSaved(null);setCheck(null);setStep(0)
+    setEditing(mode);setEditId(0);setEditRevision(undefined);setEditConflict(false);setCertId(0);setTlsId(0);setSaved(null);setCheck(null);setStep(0)
     setTag(preset.tag);setPort(String(preset.port));setServerId(queryServer)
     if(queryInbound){const q=new URLSearchParams(params);q.delete('inbound');setParams(q,{replace:true})}
   }
   function selectEdit(id:number) {
     const item=inbounds.find(i=>i.id===id)
-    setEditId(id);setServerId(item?.server_id||0);setTag(item?.tag||'');setPort(item?String(item.listen_port):'')
+    setEditId(id);setEditRevision(item?.revision);setEditConflict(false);setServerId(item?.server_id||0);setTag(item?.tag||'');setPort(item?String(item.listen_port):'')
   }
   async function save() {
     if(!canSave||lock.current)return
@@ -115,14 +117,19 @@ export function AdminSetup() {
         setTls(list=>[...list,{...created,server_id:serverId,cert_id:chosenCert.id,mode:'tls',server_json:JSON.stringify({server_name:domain})}])
         setTlsId(tlsRef)
       }
-      const fields={tag:tag.trim(),listen_port:Number(port)}
+      const fields={tag:tag.trim(),listen_port:Number(port),...(editing&&editRevision?{revision:editRevision}:{})}
       const result=editing
         ? await apiPut<Inbound>(`/api/admin/sb/inbounds/${editId}`,fields)
         : await apiPost<Inbound>('/api/admin/sb/inbounds',{...fields,server_id:serverId,type:preset.type,listen:'::',tls_id:tlsRef,enabled:false,options:JSON.stringify(preset.options)})
       if(!result?.id||result.server_id!==serverId||(editing&&result.id!==editId)) { setConfirm(false);setError('没有收到已保存的入站记录。请先到入站配置核对，避免重复创建。');setStep(0);return }
       setInbounds(list=>[...list.filter(i=>i.id!==result.id),result]);setSaved(result);setConfirm(false);setCheck(null);setStep(3)
       toast.success(editing?'入站已保存；请核对配置同步状态。':'已保存为停用配置。')
-    } catch {
+    } catch (err) {
+      if((err as {status?:number})?.status===409||(err as {status?:number})?.status===428) {
+        setConfirm(false);setEditConflict(true)
+        toast.error('入站配置已更新，草稿未保存。请对照最新配置后再修改。')
+        return
+      }
       toast.error(tlsRef&&!usableTls?'TLS 已准备，入站未确认保存；请先核对入站列表。':'未能确认保存，请先在入站列表核对。')
       setConfirm(false);setStep(0)
     } finally { lock.current=false;setBusy(false) }
@@ -141,8 +148,9 @@ export function AdminSetup() {
   return <div className="space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div><Link className="text-sm text-muted-foreground underline" to={back[0]}>{back[1]}</Link><h1 className="text-xl font-semibold">节点配置向导</h1><p className="text-sm text-muted-foreground">按步骤配置已纳管服务器上的入站。连接授权与用户分配请在节点管理完成。</p></div>
-      <Button size="sm" variant="outline" disabled={loading||busy} onClick={load}>重新加载</Button>
+      <Button size="sm" variant="outline" disabled={loading||busy||step>0} onClick={load}>重新加载</Button>
     </div>
+    {editConflict&&<p role="alert">入站已改动，当前草稿未被覆盖。请记录所需变更并重新打开入站编辑。</p>}
     {error&&<p role="alert" className="text-sm text-red-600">{error}</p>}
     <Card className="space-y-4 p-4 sm:p-5">
       <ol aria-label="配置步骤" className="flex flex-wrap gap-2 text-sm">{labels.map((label,i)=><li key={label} aria-current={i===step?'step':undefined} className={i===step?'rounded-md bg-primary px-2 py-1 text-primary-foreground':'rounded-md bg-muted px-2 py-1 text-muted-foreground'}>{i+1}. {label}</li>)}</ol>
@@ -184,7 +192,7 @@ export function AdminSetup() {
         </section>}
         {step<3&&<footer className="flex flex-wrap justify-between gap-2 border-t pt-3">
           {step>0?<Button size="sm" variant="outline" disabled={busy} onClick={()=>setStep(step-1)}>上一步</Button>:<Link className="text-sm underline" to={back[0]}>取消并返回</Link>}
-          {step<2?<Button size="sm" disabled={step===0?!server||(editing&&(!edit||!!edit.upstream_broken)):needsTls&&!usableTls&&!chosenCert} onClick={()=>setStep(step+1)}>下一步</Button>:<Button size="sm" disabled={!canSave||busy} onClick={()=>setConfirm(true)}>核对并保存</Button>}
+          {step<2?<Button size="sm" disabled={step===0?!server||(editing&&(!edit||!!edit.upstream_broken)):needsTls&&!usableTls&&!chosenCert} onClick={()=>setStep(step+1)}>下一步</Button>:<Button size="sm" disabled={!canSave||busy||editConflict} onClick={()=>setConfirm(true)}>核对并保存</Button>}
         </footer>}
       </>}
     </Card>

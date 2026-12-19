@@ -22,3 +22,9 @@ var installScript string
 func InstallScript() string {
 	return installScript
 }
+
+//go:embed upgrade-singbox-managed.sh
+var managedUpgradeScript string
+
+// ManagedUpgradeScript stages and activates only a previously managed binary.
+func ManagedUpgradeScript() string { return managedUpgradeScript }

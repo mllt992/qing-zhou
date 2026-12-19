@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -17,14 +19,28 @@ import (
 	"qingzhou/internal/assets"
 	"qingzhou/internal/sbctl"
 	"qingzhou/internal/sbver"
+	"qingzhou/internal/sshctl"
 	"qingzhou/internal/store"
+	"qingzhou/internal/version"
 )
 
 var (
-	errNotFound  = errors.New("服务器不存在")
-	errNoCreds   = errors.New("未配置 SSH 密钥或密码，无法连接")
-	errLinuxOnly = errors.New("一键升级仅支持 Linux 部署；请在服务器上手动执行安装脚本")
+	errNotFound      = errors.New("服务器不存在")
+	errManagedLayout = errors.New("自定义内核路径、配置路径或 systemd 服务，不支持后台托管升级")
+	errDisabledNode  = errors.New("请先启用这台服务器再升级")
+	errNoCreds       = errors.New("未配置 SSH 密钥或密码，无法连接")
+	errLinuxOnly     = errors.New("一键升级仅支持 Linux 部署；请在服务器上手动执行安装脚本")
 )
+
+var managedPanelRelease = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+
+func managedUpgradeRelease() (string, error) {
+	tag := version.Current()
+	if !managedPanelRelease.MatchString(tag) {
+		return "", errors.New("面板不是固定的正式发布版，托管内核更新不会猜测下载目标")
+	}
+	return tag, nil
+}
 
 func runtimeIsLinux() bool { return runtime.GOOS == "linux" }
 
@@ -76,11 +92,16 @@ func (a *API) handleAdminNodeVersions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	jobs := a.upgradeSnapshot()
-	rows := []nodeVersionView{viewFor(store.LocalNodeID, "面板本机", "", true, true, observed, jobs)}
+	local := viewFor(store.LocalNodeID, "面板本机", "", true, true, observed, jobs)
+	local.Upgradable = local.Upgradable && a.defaultManagedLocalTarget()
+	rows := []nodeVersionView{local}
+	_, releaseErr := managedUpgradeRelease()
+	rows[0].Upgradable = rows[0].Upgradable && releaseErr == nil && a.defaultManagedLocalTarget()
+
 	for _, sv := range servers {
 		v := viewFor(sv.ID, sv.Name, sv.Host, false, sv.Enabled, observed, jobs)
 		// Without credentials there is no way in, so the button must not pretend.
-		v.Upgradable = serverHasCredentials(sv)
+		v.Upgradable = releaseErr == nil && serverHasCredentials(sv) && sshctl.DefaultManagedSingBoxTarget(sv.SingBoxBin, sv.ConfigPath, sv.SystemdUnit)
 		rows = append(rows, v)
 	}
 	ok(w, J{
@@ -193,7 +214,11 @@ func (a *API) finishUpgrade(id int64, out string, err error) {
 // What the node did is not lost by going async: the script's output is kept on
 // the job and shown when the poll picks it up.
 func (a *API) handleAdminNodeSingboxUpgrade(w http.ResponseWriter, r *http.Request) {
-	id := atoi(chi.URLParam(r, "id"))
+	id, parseErr := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if parseErr != nil || id < 0 {
+		fail(w, http.StatusBadRequest, "无效的服务器 ID")
+		return
+	}
 	// Everything that can be judged without touching the node is judged now, so
 	// a misconfigured server still answers with a real error instead of a job
 	// that fails a minute later somewhere the operator has to go looking.
@@ -202,7 +227,15 @@ func (a *API) handleAdminNodeSingboxUpgrade(w http.ResponseWriter, r *http.Reque
 			fail(w, http.StatusBadRequest, errLinuxOnly.Error())
 			return
 		}
+		if !a.defaultManagedLocalTarget() {
+			fail(w, http.StatusBadRequest, errManagedLayout.Error())
+			return
+		}
 	} else if err := a.checkRemoteUpgradable(id); err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if _, err := managedUpgradeRelease(); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -234,14 +267,26 @@ func (a *API) handleAdminNodeSingboxUpgrade(w http.ResponseWriter, r *http.Reque
 	ok(w, J{"started": true})
 }
 
+func (a *API) defaultManagedLocalTarget() bool {
+	return sshctl.DefaultManagedSingBoxTarget(os.Getenv("QZ_SINGBOX_BIN"),
+		a.sbSetting("QZ_SINGBOX_CONFIG", "sb_config_path", "/etc/sing-box/config.json"),
+		a.sbSetting("QZ_SINGBOX_UNIT", "sb_systemd_unit", "sing-box"))
+}
+
 // checkRemoteUpgradable reports why a node cannot be reinstalled, or nil.
 func (a *API) checkRemoteUpgradable(id int64) error {
 	sv, err := a.st.GetServer(id)
 	if err != nil || sv == nil {
 		return errNotFound
 	}
+	if !sv.Enabled {
+		return errDisabledNode
+	}
 	if !serverHasCredentials(sv) {
 		return errNoCreds
+	}
+	if !sshctl.DefaultManagedSingBoxTarget(sv.SingBoxBin, sv.ConfigPath, sv.SystemdUnit) {
+		return errManagedLayout
 	}
 	return nil
 }
@@ -251,14 +296,21 @@ func (a *API) upgradeRemoteSingBox(ctx context.Context, id int64) (string, error
 	if err != nil || sv == nil {
 		return "", errNotFound
 	}
+	if !sv.Enabled {
+		return "", errDisabledNode
+	}
 	if !serverHasCredentials(sv) {
 		return "", errNoCreds
 	}
 	// Generous timeout: the script downloads a binary of tens of megabytes.
-	rm := a.newRemoteManager(2 * time.Minute)
+	rm := a.newRemoteManager(7 * time.Minute)
 	// RefreshVersions invalidates the controller's long-lived binary cache after
 	// a successful job. This per-request manager starts with no cache of its own.
-	return rm.UpgradeSingBox(ctx, sbctl.SSHConfigFor(sv), assets.InstallScript())
+	tag, err := managedUpgradeRelease()
+	if err != nil {
+		return "", err
+	}
+	return rm.UpgradeSingBox(ctx, sbctl.SSHConfigFor(sv), assets.ManagedUpgradeScript(), tag, sbver.CurrentReleaseVersion)
 }
 
 // localSingboxBinDir is where the install script puts the binary — it must stay
@@ -271,10 +323,14 @@ func upgradeLocalSingBox(ctx context.Context) (string, error) {
 	if !runtimeIsLinux() {
 		return "", errLinuxOnly
 	}
+	tag, err := managedUpgradeRelease()
+	if err != nil {
+		return "", err
+	}
 	systemdRun, _ := exec.LookPath("systemd-run")
-	argv := localInstallArgv(dirReadOnly(localSingboxBinDir), systemdRun)
+	argv := localInstallArgv(dirReadOnly(localSingboxBinDir), systemdRun, tag, sbver.CurrentReleaseVersion)
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Stdin = strings.NewReader(assets.InstallScript())
+	cmd.Stdin = strings.NewReader(assets.ManagedUpgradeScript())
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		if hint := localInstallHint(argv, string(out)); hint != "" {
@@ -304,7 +360,7 @@ func localInstallHint(argv []string, out string) string {
 	if !viaSystemdRun && !strings.Contains(out, "Read-only file system") {
 		return ""
 	}
-	manually := "请登录服务器手动执行：curl -fsSL <面板地址>/install-singbox.sh | bash -s -- --force"
+	manually := "请登录服务器检查托管升级权限；不要用强制重装覆盖正在使用的配置。"
 	if viaSystemdRun {
 		return "安装路径对面板进程只读，已改由 systemd-run 代跑，但仍失败。" + manually
 	}
@@ -340,8 +396,8 @@ func localInstallHint(argv []string, out string) string {
 // second install over the top of the first (the same collision claimUpgrade
 // prevents in-process), and RuntimeMaxSec stops an orphan outliving the job
 // that is supposed to own it. --collect frees the name again either way.
-func localInstallArgv(binDirReadOnly bool, systemdRun string) []string {
-	direct := []string{"bash", "-s", "--", "--force"}
+func localInstallArgv(binDirReadOnly bool, systemdRun, release, expected string) []string {
+	direct := []string{"bash", "-s", "--", release, expected}
 	if !binDirReadOnly || systemdRun == "" {
 		return direct
 	}

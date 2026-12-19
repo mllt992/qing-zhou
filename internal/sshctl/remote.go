@@ -399,22 +399,26 @@ func (m *RemoteManager) ApplyConfigForce(ctx context.Context, cfg *ServerConfig,
 		}
 		return false, fmt.Errorf("validate config: %w", err)
 	}
-	if err := m.installConfig(ctx, client, cfg, stage); err != nil {
-		return false, err
+	backup, err := m.snapshotConfig(ctx, client, cfg)
+	if err != nil {
+		return false, fmt.Errorf("保留原配置失败，未下发：%w", err)
 	}
-
+	if err := m.installConfig(ctx, client, cfg, stage); err != nil {
+		// SSH may lose the result after the rename was executed. Check what is
+		// actually on disk rather than assuming a returned error means no change.
+		return false, m.rollbackConfig(ctx, client, cfg, backup, configJSON, err, false)
+	}
 	if err := m.restartService(ctx, client, cfg); err != nil {
-		// The config is already in place but the service is not running on it.
-		// Remember that, or the "node already has these bytes" check above would
-		// call the next pass a no-op and report a node that is down as healthy.
 		m.mu.Lock()
 		if m.restartPending == nil {
 			m.restartPending = make(map[int64]bool)
 		}
 		m.restartPending[cfg.ID] = true
 		m.mu.Unlock()
-		return true, fmt.Errorf("restart service: %w", err)
+		return true, m.rollbackConfig(ctx, client, cfg, backup, configJSON, fmt.Errorf("restart service: %w", err), true)
 	}
+	m.removeConfigSnapshot(client, cfg, backup)
+
 	m.mu.Lock()
 	delete(m.restartPending, cfg.ID)
 	m.mu.Unlock()
@@ -881,7 +885,7 @@ func (m *RemoteManager) restartService(ctx context.Context, client *ssh.Client, 
 // node, so a slow start does not depend on another SSH round trip per second.
 // The marker comment lets tests recognise the command.
 func awaitActiveCommand(unitQuoted string) string {
-	return fmt.Sprintf("i=0; while [ \"$i\" -lt 10 ]; do systemctl is-active --quiet -- %s && exit 0; i=$((i+1)); sleep 1; done; echo 'sing-box 未在 10 秒内就绪'; systemctl status --no-pager -l -- %s; exit 1 # qz-await-active", unitQuoted, unitQuoted)
+	return fmt.Sprintf("i=0; while [ \"$i\" -lt 10 ]; do (systemctl is-active --quiet -- %s && sleep 1 && systemctl is-active --quiet -- %s) && exit 0; i=$((i+1)); sleep 1; done; echo 'sing-box 未在 10 秒内就绪'; systemctl status --no-pager -l -- %s; exit 1 # qz-await-active", unitQuoted, unitQuoted, unitQuoted)
 }
 
 func (m *RemoteManager) awaitServiceActive(ctx context.Context, client *ssh.Client, cfg *ServerConfig, unitQuoted string) error {
@@ -1303,23 +1307,20 @@ func remoteBytes(data []byte) []byte {
 	return out
 }
 
-// UpgradeSingBox reinstalls sing-box on the remote node by running the panel's
-// own install script there with --force.
-//
-// The script is pushed over the existing SSH session rather than fetched by the
-// node from a URL. Two reasons: the node does not have to be able to reach the
-// panel (a landing box may well have no route back), and the bytes that run are
-// the ones embedded in this binary rather than whatever an intercepted URL
-// would have served.
-//
-// Reusing the script instead of reimplementing the download is deliberate — it
-// already knows to prefer the panel's own sing-box build (the official one is
-// built without with_v2ray_api, so installing it silently ends traffic
-// accounting on that node), and to re-apply the tuning and unit file.
-//
-// Returns the script's combined output, which is what the operator needs to see
-// when it does not work.
-func (m *RemoteManager) UpgradeSingBox(ctx context.Context, cfg *ServerConfig, script string) (string, error) {
+// DefaultManagedSingBoxTarget refuses to apply the default layout to a
+// different service or set of paths recorded for the selected machine.
+func DefaultManagedSingBoxTarget(bin, config, unit string) bool {
+	return (bin == "" || bin == "/usr/local/bin/sing-box") &&
+		(config == "" || config == "/etc/sing-box/config.json") &&
+		(unit == "" || unit == "sing-box" || unit == "sing-box.service")
+}
+
+// UpgradeSingBox stages a pinned release on a default managed node through
+// the existing SSH session. The managed script never performs a fresh install.
+func (m *RemoteManager) UpgradeSingBox(ctx context.Context, cfg *ServerConfig, script, release, expected string) (string, error) {
+	if cfg == nil || !DefaultManagedSingBoxTarget(cfg.SingBoxBin, cfg.ConfigPath, cfg.SystemdUnit) {
+		return "", errors.New("自定义内核路径、配置路径或 systemd 服务，不支持后台托管升级")
+	}
 	client, err := m.dial(ctx, cfg)
 	if err != nil {
 		return "", err
@@ -1343,9 +1344,7 @@ func (m *RemoteManager) UpgradeSingBox(ctx context.Context, cfg *ServerConfig, s
 		return "", fmt.Errorf("上传安装脚本失败: %w", err)
 	}
 
-	// install-singbox.sh dies on `[ "$(id -u)" = 0 ]`, so on a non-root account
-	// this is the difference between reinstalling and printing "请用 root 运行".
-	out, err := m.runElevated(ctx, client, cfg, "bash "+shellQuote(remote)+" --force")
+	out, err := m.runElevated(ctx, client, cfg, "bash "+shellQuote(remote)+" "+shellQuote(release)+" "+shellQuote(expected))
 	if err != nil {
 		return out, fmt.Errorf("安装脚本执行失败: %w", err)
 	}

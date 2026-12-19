@@ -106,11 +106,13 @@ func TestApplyConfigDoesNotRestartANodeThatAlreadyHasTheConfig(t *testing.T) {
 // fakeNode is a minimal stand-in for a managed node: a filesystem, a unit, and
 // enough shell literacy to run the handful of commands ApplyConfig sends.
 type fakeNode struct {
-	mu       sync.Mutex
-	files    map[string]string
-	active   bool
-	restarts int
-	tempSeq  int
+	mu             sync.Mutex
+	files          map[string]string
+	active         bool
+	restarts       int
+	tempSeq        int
+	failStartup    bool
+	rollbackDenied bool
 }
 
 func newFakeNode() *fakeNode {
@@ -142,6 +144,15 @@ func (n *fakeNode) handleWithInput(command, input string) (string, uint32) {
 	command = strings.TrimPrefix(command, "sudo -n -- ")
 
 	switch {
+	case strings.Contains(command, "qz-snapshot-config"):
+		data, ok := n.files["/etc/sing-box/config.json"]
+		if !ok {
+			return "absent", 0
+		}
+		name := "/etc/sing-box/.qz-prev.0123456789"
+		n.files[name] = data
+		return configHash([]byte(data)) + " " + name, 0
+
 	case strings.HasPrefix(command, "umask 077; cat > "):
 		file, rest, ok := cutQuoted(strings.TrimPrefix(command, "umask 077; cat > "))
 		if !ok || rest != " && chmod 600 "+shellQuote(file) {
@@ -161,6 +172,20 @@ func (n *fakeNode) handleWithInput(command, input string) (string, uint32) {
 
 	case strings.HasPrefix(command, "for c in "):
 		return "/usr/local/bin/sing-box\n", 0
+
+	case strings.Contains(command, "qz-rollback-config"):
+		if n.rollbackDenied {
+			return "disconnected", 1
+		}
+		name := "/etc/sing-box/.qz-prev.0123456789"
+		data, ok := n.files[name]
+		if !ok {
+			delete(n.files, "/etc/sing-box/config.json")
+			return "withdrawn", 0
+		}
+		n.files["/etc/sing-box/config.json"] = data
+		delete(n.files, name)
+		return "restored", 0
 
 	case strings.Contains(command, "sha256sum "):
 		// sha256sum PATH | cut -d' ' -f1; systemctl is-active UNIT
@@ -224,9 +249,14 @@ func (n *fakeNode) handleWithInput(command, input string) (string, uint32) {
 		}
 		return "", 0
 
+	case strings.Contains(command, "qz-await-active"):
+		if n.active {
+			return "", 0
+		}
+		return "fixture: service failed to start", 1
 	case strings.HasPrefix(command, "systemctl restart "):
 		n.restarts++
-		n.active = true
+		n.active = !n.failStartup || !strings.Contains(n.files["/etc/sing-box/config.json"], "candidate")
 		return "", 0
 
 	default:
@@ -261,5 +291,33 @@ func quotedArgs(command string) []string {
 		}
 		out = append(out, rest[:end])
 		command = rest[end+1:]
+	}
+}
+
+func TestManagedApplyRollsBackAfterServiceFailure(t *testing.T) {
+	for _, denied := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rollbackDenied=%v", denied), func(t *testing.T) {
+			node := newFakeNode()
+			file := "/etc/sing-box/config.json"
+			previous := string(remoteBytes([]byte(`{"inbounds":[]}`)))
+			node.files[file] = previous
+			node.active = true
+			node.failStartup = true
+			node.rollbackDenied = denied
+			host, port := startApplyTestSSHServerWithInput(t, node.handleWithInput)
+			m := New(WithTimeout(2 * time.Second))
+			cfg := &ServerConfig{ID: 1, Host: host, Port: port, SSHUser: "fixture", SSHPassword: "fixture", ConfigPath: file}
+			changed, err := m.ApplyConfig(context.Background(), cfg, []byte(`{"log":{"level":"info"},"candidate":true}`))
+			if !changed || err == nil || !strings.Contains(err.Error(), "fixture: service failed to start") {
+				t.Fatalf("changed %v error %v", changed, err)
+			}
+			if denied {
+				if strings.Contains(err.Error(), "确认服务可用") || node.restartCount() != 1 {
+					t.Fatalf("unverified recovery misreported: %v", err)
+				}
+			} else if !strings.Contains(err.Error(), "确认服务可用") || node.file(file) != previous || node.restartCount() != 2 {
+				t.Fatalf("old config/service not restored: %v", err)
+			}
+		})
 	}
 }

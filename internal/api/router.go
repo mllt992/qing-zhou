@@ -541,6 +541,7 @@ func (a *API) Router() http.Handler {
 		ar.Post("/api/admin/servers/{id}/test", a.handleAdminTestServer)
 		ar.With(a.rejectAPIToken).Post("/api/admin/servers/{id}/tcp-check", a.handleAdminServerTCPCheck)
 		ar.Post("/api/admin/servers/{id}/rebuild", a.handleAdminRebuildServer)
+		ar.Post("/api/admin/servers/{id}/rebuild/retry", a.handleAdminRetryServerRebuild)
 		// Recover from a legitimately changed host key (reinstalled/replaced node).
 		ar.Post("/api/admin/servers/{id}/clear-host-key", a.handleAdminClearServerHostKey)
 		ar.Post("/api/admin/servers/{id}/dns", a.handleAdminServerCFDNS)

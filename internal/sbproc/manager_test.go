@@ -42,8 +42,8 @@ func TestApply_RetriesAfterFailedReload(t *testing.T) {
 	}
 	// The config did land on disk — that is exactly what used to poison the
 	// fast path.
-	if b, _ := os.ReadFile(path); string(b) != string(cfg) {
-		t.Fatalf("config on disk = %q, want %q", b, cfg)
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("first failed config should be withdrawn, got %v", err)
 	}
 
 	// Same bytes again: must retry the reload rather than short-circuit.
@@ -255,5 +255,30 @@ func TestWriteConfig_EscalatedWriteIsVerified(t *testing.T) {
 		func(p string, _ []byte) error { return erofs(p) }, nil)
 	if !strings.Contains(err.Error(), "ProtectSystem") {
 		t.Errorf("no escape and no explanation either: %v", err)
+	}
+}
+
+func TestFailedManagedApplyRestoresLastWorkingConfig(t *testing.T) {
+	var calls int
+	var path string
+	cause := errors.New("candidate failed to start")
+	m, p := newTestManager(t, func() error {
+		calls++
+		if b, err := os.ReadFile(path); err == nil && string(b) == `{"new":true}` {
+			return cause
+		}
+		return nil
+	})
+	path = p
+	if err := m.Apply([]byte(`{"old":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := m.ApplyChanged([]byte(`{"new":true}`))
+	if !changed || !errors.Is(err, cause) || !strings.Contains(err.Error(), "确认服务可用") || calls != 3 {
+		t.Fatalf("changed=%v err=%v calls=%d", changed, err, calls)
+	}
+	b, _ := os.ReadFile(path)
+	if string(b) != `{"old":true}` {
+		t.Fatalf("got %s", b)
 	}
 }

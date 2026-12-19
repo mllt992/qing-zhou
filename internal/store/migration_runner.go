@@ -119,6 +119,19 @@ func (s *Store) migrations() []migration {
 			_, err := tx.Exec(manualNotificationScheduleIndex)
 			return err
 		}},
+		{29, "sb_inbound_revision", func(tx *sql.Tx) error {
+			if err := execLegacyStatement(tx, `ALTER TABLE sb_inbounds ADD COLUMN revision INTEGER NOT NULL DEFAULT 1`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(`
+CREATE TRIGGER IF NOT EXISTS sb_inbound_revision_after_update
+AFTER UPDATE ON sb_inbounds FOR EACH ROW
+WHEN NEW.revision = OLD.revision
+BEGIN
+  UPDATE sb_inbounds SET revision = OLD.revision + 1 WHERE id = OLD.id;
+END;`)
+			return err
+		}},
 	}
 }
 

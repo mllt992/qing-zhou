@@ -230,3 +230,18 @@ it('creates a landing once, separately confirms attachment, and retries attachme
   expect(api.apiPost).toHaveBeenCalledTimes(1)
   expect(api.apiPut).toHaveBeenLastCalledWith('/api/admin/sb/inbounds/1/landing',{upstream_inbound_id:99})
 })
+
+it('keeps a conflicting inbound draft open without retrying or replacing its captured revision',async()=>{
+  api.apiList.mockImplementation(async(url:string)=>url.endsWith('/inbounds')?[{...inbound,revision:4}]:url.endsWith('/servers')?[{id:2,name:'甲服务器'}]:[])
+  api.apiPut.mockRejectedValueOnce(Object.assign(new Error('入站配置已更新。'),{status:409}))
+  render(<MemoryRouter><AdminSingbox/></MemoryRouter>)
+  fireEvent.click(await screen.findByRole('button',{name:/^编辑$/}))
+  const pane=within(await screen.findByRole('dialog'))
+  fireEvent.change(pane.getByLabelText('入站标识 (tag)'),{target:{value:'my-local-draft'}})
+  fireEvent.click(pane.getByRole('button',{name:'保存入站'}))
+  expect(await pane.findByRole('alert')).toHaveTextContent('当前草稿保留')
+  expect(pane.getByLabelText('入站标识 (tag)')).toHaveValue('my-local-draft')
+  expect(pane.getByRole('button',{name:'保存入站'})).toBeDisabled()
+  expect(api.apiPut).toHaveBeenCalledTimes(1)
+  expect(api.apiPut).toHaveBeenCalledWith('/api/admin/sb/inbounds/1',expect.objectContaining({revision:4,tag:'my-local-draft'}))
+})

@@ -280,10 +280,12 @@ func (m *Manager) ApplyChangedForce(config []byte, force bool) (bool, error) {
 	//
 	// Skipped while a reload is outstanding: matching bytes on disk only means
 	// the file was swapped, not that sing-box picked it up.
-	if !m.reloadFailed && !force {
-		if cur, err := os.ReadFile(m.configPath); err == nil && bytes.Equal(cur, config) {
-			return false, nil
-		}
+	previous, existed, err := ReadPreviousConfig(m.configPath)
+	if err != nil {
+		return false, fmt.Errorf("读取原配置，无法建立回退副本：%w", err)
+	}
+	if existed && !m.reloadFailed && !force && bytes.Equal(previous, config) {
+		return false, nil
 	}
 
 	if err := m.Validate(config); err != nil {
@@ -301,10 +303,8 @@ func (m *Manager) ApplyChangedForce(config []byte, force bool) (bool, error) {
 
 	if m.reload != nil {
 		if err := m.reload(); err != nil {
-			// Leave the flag set so the next Apply retries the reload instead of
-			// short-circuiting on the already-swapped file.
 			m.reloadFailed = true
-			return true, err
+			return true, RestoreAfterConfigFailure(m.configPath, previous, existed, err, m.reload)
 		}
 	}
 	m.reloadFailed = false
@@ -343,6 +343,16 @@ func SystemdReload(unit string) func() error {
 		out, err := exec.CommandContext(ctx, "systemctl", "restart", unit).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("systemctl restart %s: %v: %s", unit, err, out)
+		}
+		// Two active observations separated by one second reject immediate
+		// crash/restart cycles, not just systemctl accepting the request.
+		for i := 0; i < 2; i++ {
+			if i > 0 {
+				time.Sleep(time.Second)
+			}
+			if out, err := exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", "--", unit).CombinedOutput(); err != nil {
+				return fmt.Errorf("服务 %s 启动后未保持运行: %w: %s", unit, err, out)
+			}
 		}
 		return nil
 	}

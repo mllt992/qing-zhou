@@ -2,11 +2,14 @@ package sbctl
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"time"
 
 	"github.com/google/uuid"
+
+	"qingzhou/internal/sbproc"
 )
 
 // AllTarget is the SyncStatus key for a full (every-server) rebuild. Real server
@@ -17,10 +20,11 @@ const AllTarget int64 = -1
 // async (non-blocking) rebuild can still report to the admin UI whether it
 // actually landed on each machine.
 type SyncStatus struct {
-	State   string `json:"state"` // pending | running | ok | failed
-	Error   string `json:"error,omitempty"`
-	Warning string `json:"warning,omitempty"`
-	At      int64  `json:"at"` // unix seconds of the last state change
+	State    string `json:"state"` // pending | running | ok | failed
+	Error    string `json:"error,omitempty"`
+	Warning  string `json:"warning,omitempty"`
+	Recovery string `json:"recovery,omitempty"` // restored only after verified rollback
+	At       int64  `json:"at"`                 // unix seconds of the last state change
 	// Revision distinguishes outcomes written in the same second.
 	Revision uint64 `json:"revision"`
 	// RequestRevision is the newest queued full rebuild included by this pass.
@@ -59,11 +63,41 @@ func (c *Controller) syncEpochLocked() string {
 // returns immediately.
 func (c *Controller) ScheduleRebuildServer(serverID int64) { c.schedule(serverID) }
 
+var (
+	ErrSingleServerRetryScope = errors.New("中转链路联动开启，不能单台重试。请到链路拓扑核对影响范围后重新同步。")
+	ErrServerRetryInProgress  = errors.New("该机器已在下发队列中，请等待本次完成。")
+)
+
+// ScheduleSingleServerRetry only permits this machine. Unlike the legacy path
+// it cannot promote a retry to a fleet rebuild even if relay mode changes
+// after the request was accepted.
+func (c *Controller) ScheduleSingleServerRetry(serverID int64) (SyncTicket, error) {
+	if metering, ok := c.st.(relayMeteringStore); ok && metering.RelayMeteringEnabled() {
+		return SyncTicket{}, ErrSingleServerRetryScope
+	}
+	c.schedMu.Lock()
+	defer c.schedMu.Unlock()
+	switch c.syncStatus[serverID].State {
+	case "pending", "running":
+		return SyncTicket{}, ErrServerRetryInProgress
+	}
+	if c.pendingStrictRetry == nil {
+		c.pendingStrictRetry = map[int64]bool{}
+	}
+	c.pendingStrictRetry[serverID] = true
+	return c.scheduleLocked(serverID), nil
+}
+
 // schedule marks a target dirty and ensures exactly one drain goroutine is
 // running. Repeated calls while a pass is in flight coalesce into a single
 // follow-up pass, so a burst of admin edits doesn't reload each node N times.
 func (c *Controller) schedule(target int64) SyncTicket {
 	c.schedMu.Lock()
+	defer c.schedMu.Unlock()
+	return c.scheduleLocked(target)
+}
+
+func (c *Controller) scheduleLocked(target int64) SyncTicket {
 	if target == AllTarget {
 		c.pendingAll = true
 	} else {
@@ -78,11 +112,9 @@ func (c *Controller) schedule(target int64) SyncTicket {
 	c.putStatusLocked(target, st)
 	ticket := SyncTicket{Epoch: c.syncEpochLocked(), Revision: revision}
 	if c.schedRunning {
-		c.schedMu.Unlock()
 		return ticket
 	}
 	c.schedRunning = true
-	c.schedMu.Unlock()
 	go c.drain()
 	return ticket
 }
@@ -98,6 +130,8 @@ func (c *Controller) drain() {
 		c.pendingAll = false
 		c.pendingAllRevision = 0
 		var servers []int64
+		strict := c.pendingStrictRetry
+		c.pendingStrictRetry = nil
 		for id := range c.pendingServer {
 			servers = append(servers, id)
 			delete(c.pendingServer, id)
@@ -126,7 +160,7 @@ func (c *Controller) drain() {
 		}
 		for _, id := range servers {
 			id := id
-			c.runOne(id, func() error { return c.RebuildServer(id) })
+			c.runOne(id, func() error { return c.rebuildServer(id, !strict[id]) })
 		}
 	}
 }
@@ -152,10 +186,21 @@ func (c *Controller) runTrackedRebuild(requestRevision uint64, fn func() error) 
 func (c *Controller) runOne(target int64, fn func() error) {
 	c.setStatus(target, "running", "")
 	if err := fn(); err != nil {
-		c.setStatus(target, "failed", err.Error())
+		c.setApplyFailure(target, err, "")
 		return
 	}
 	c.setStatus(target, "ok", "")
+}
+
+func (c *Controller) setApplyFailure(id int64, err error, warning string) {
+	st := SyncStatus{State: "failed", Error: err.Error(), Warning: warning, At: time.Now().Unix()}
+	var apply *sbproc.ConfigApplyError
+	if errors.As(err, &apply) && apply.Restored {
+		st.Recovery = "restored"
+	}
+	c.schedMu.Lock()
+	defer c.schedMu.Unlock()
+	c.putStatusLocked(id, st)
 }
 
 func (c *Controller) setStatus(id int64, state, errMsg string) {
