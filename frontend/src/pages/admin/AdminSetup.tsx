@@ -1,144 +1,194 @@
-import { useEffect, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, ArrowRight, CheckCircle2, Circle, RefreshCw, ShieldCheck } from 'lucide-react'
-import { apiGet, apiPost } from '@/api'
+import { useEffect, useRef, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { apiGet, apiList, apiPost, apiPut } from '@/api'
 import { useToast } from '@/contexts/ToastContext'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { Badge } from '@/components/ui/badge'
+import { Input } from '@/components/ui/input'
+import { Select } from '@/components/ui/select'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
-import { fmtDateTime } from '@/utils/format'
-import { LoadingState } from '@/components/shared/EmptyState'
 
-interface CheckStep { id: string; title: string; detail: string; path?: string; done: boolean; optional?: boolean; severity?: string }
-interface Onboarding { complete: boolean; checked_at: number; steps: CheckStep[] }
-interface ConfigCheck { ok: boolean; stage?: string; output?: string; warnings?: string[] }
-const safePaths = new Set(['/admin/settings','/admin/servers','/admin/singbox','/admin/packages','/admin/certs','/admin/content','/admin/codes'])
+type Server = { id:number; name:string; domain?:string }
+type Inbound = { id:number; server_id:number; type:string; tag:string; listen_port:number; tls_id:number; enabled:boolean; upstream_broken?:boolean }
+type Cert = { id:number; name:string; domain:string; status?:string; decrypt_failed?:boolean; self_signed?:boolean }
+type Tls = { id:number; name:string; server_id:number; cert_id:number; mode:string; server_json?:string; client_json?:string }
+type Check = { ok:boolean; stage?:string; warnings?:string[] }
+type Onboarding = { steps:{id:string; title:string; detail:string; path?:string; done:boolean}[] }
+const allowedLinks = new Set(['/admin/settings','/admin/servers','/admin/singbox','/admin/packages','/admin/certs','/admin/content','/admin/codes'])
+const labels=['选择用途与服务器','域名与证书','配置入站','校验与下一步']
+const presets = [
+  { key:'https',title:'HTTPS 代理（Mixed）',type:'mixed',port:7648,tag:'https-proxy',options:{},tls:true },
+  { key:'trojan',title:'Trojan + TLS',type:'trojan',port:443,tag:'trojan',options:{},tls:true },
+  { key:'vless',title:'VLESS + WebSocket + TLS',type:'vless',port:443,tag:'vless-ws',options:{flow:'none',transport:{type:'ws',path:'/ws'}},tls:true },
+  { key:'hysteria2',title:'Hysteria2',type:'hysteria2',port:8443,tag:'hy2',options:{up_mbps:100,down_mbps:100},tls:true },
+  { key:'tuic',title:'TUIC',type:'tuic',port:8443,tag:'tuic',options:{congestion_control:'bbr'},tls:true },
+  { key:'ss',title:'Shadowsocks',type:'shadowsocks',port:8388,tag:'ss',options:{method:'2022-blake3-aes-128-gcm'},tls:false },
+]
+function obj(raw?:string):Record<string,unknown> {
+  try { return raw ? JSON.parse(raw) || {} : {} } catch { return {} }
+}
+function covers(certDomain:string, host:string) {
+  const cert=certDomain.toLowerCase().trim(), name=host.toLowerCase().trim()
+  if(!cert||!name)return false
+  if(cert===name)return true
+  const base=cert.slice(1)
+  return cert.startsWith('*.')&&name.endsWith(base)&&!!name.slice(0,-base.length)&&!name.slice(0,-base.length).includes('.')
+}
 
 export function AdminSetup() {
-  const navigate = useNavigate()
-  const [searchParams] = useSearchParams()
-  const toast = useToast()
+  const [params,setParams]=useSearchParams()
+  const queryServer=Number(params.get('server'))||0
+  const queryInbound=Number(params.get('inbound'))||0
+  const from=params.get('from')
+  const toast=useToast()
+  const [servers,setServers]=useState<Server[]>([])
+  const [inbounds,setInbounds]=useState<Inbound[]>([])
+  const [tls,setTls]=useState<Tls[]>([])
+  const [certs,setCerts]=useState<Cert[]>([])
+  const [site,setSite]=useState<Onboarding|null>(null)
+  const [loading,setLoading]=useState(true)
+  const [error,setError]=useState('')
+  const [serverId,setServerId]=useState(queryServer)
+  const [editId,setEditId]=useState(queryInbound)
+  const [editing,setEditing]=useState(!!queryInbound)
+  const [step,setStep]=useState(0)
+  const [preset,setPreset]=useState(presets[0])
+  const [tag,setTag]=useState(presets[0].tag)
+  const [port,setPort]=useState(String(presets[0].port))
+  const [certId,setCertId]=useState(0)
+  const [tlsId,setTlsId]=useState(0)
+  const [saved,setSaved]=useState<Inbound|null>(null)
+  const [check,setCheck]=useState<Check|null>(null)
+  const [busy,setBusy]=useState(false)
+  const [confirm,setConfirm]=useState(false)
+  const lock=useRef(false)
+  const edit=inbounds.find(i=>i.id===editId)
+  const server=servers.find(s=>s.id===serverId)
+  const domain=server?.domain?.trim()||''
+  const availableCerts=certs.filter(c=>!c.decrypt_failed&&!c.self_signed&&['valid','expiring'].includes(c.status||'')&&covers(c.domain,domain))
+  const trustedTls=tls.filter(t=>{
+    const serverConfig=obj(t.server_json), client=obj(t.client_json)
+    return t.mode==='tls'&&(!t.server_id||t.server_id===serverId)&&availableCerts.some(c=>c.id===t.cert_id)&&serverConfig.server_name===domain&&client.insecure!==true
+  })
+  const usableTls=trustedTls.find(t=>t.id===tlsId)
+  const chosenCert=availableCerts.find(c=>c.id===certId)
+  const needsTls=!editing&&preset.tls
+  const validTag=!!tag.trim()&&!/\s/.test(tag.trim())&&!inbounds.some(i=>i.tag===tag.trim()&&i.id!==editId)
+  const validPort=/^\d+$/.test(port)&&Number(port)>0&&Number(port)<=65535&&!inbounds.some(i=>i.server_id===serverId&&i.listen_port===Number(port)&&i.id!==editId)
+  const canSave = !!server&&validTag&&validPort&&(!editing||(!!edit&&!edit.upstream_broken))&&(!needsTls||!!usableTls||!!chosenCert)
+  const back = from==='servers'?['/admin/servers','返回服务器']:from==='nodes'?['/admin/nodes','返回节点管理']:['/admin/singbox','返回入站配置']
 
-  const from = searchParams.get('from')
-  const backInfo =
-    from === 'servers'
-      ? { label: '返回服务器', to: '/admin/servers' }
-      : from === 'singbox'
-        ? { label: '返回入站配置', to: '/admin/singbox' }
-        : null
-
-  const [onboarding, setOnboarding] = useState<Onboarding | null>(null)
-  const [sbCheck, setSbCheck] = useState<ConfigCheck | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-  const [confirm, setConfirm] = useState(false)
-  const [applying, setApplying] = useState(false)
-
-  const load = async () => {
-    setLoading(true)
-    setError('')
-    const [obRes, chkRes] = await Promise.allSettled([
-      apiGet<Onboarding>('/api/admin/onboarding'),
-      apiGet<ConfigCheck>('/api/admin/sb/check'),
-    ])
-    setOnboarding(obRes.status === 'fulfilled' && Array.isArray(obRes.value?.steps) ? obRes.value : null)
-    setSbCheck(chkRes.status === 'fulfilled' && typeof chkRes.value?.ok === 'boolean' ? chkRes.value : null)
-    if (obRes.status === 'rejected' || chkRes.status === 'rejected') setError('部分配置检查未能完成，请重新检查。')
-    setLoading(false)
+  async function load() {
+    setLoading(true);setError('')
+    try {
+      const [s,i,t,c]=await Promise.all([
+        apiList<Server>('/api/admin/servers'),apiList<Inbound>('/api/admin/sb/inbounds'),
+        apiList<Tls>('/api/admin/sb/tls'),apiList<Cert>('/api/admin/certs'),
+      ])
+      setServers(s);setInbounds(i);setTls(t);setCerts(c)
+      const contextual=i.find(x=>x.id===queryInbound)
+      if(contextual&&s.some(x=>x.id===contextual.server_id)) {setEditing(true);setEditId(contextual.id);setServerId(contextual.server_id);setTag(contextual.tag);setPort(String(contextual.listen_port))}
+      if((queryInbound&&!contextual)||(queryServer&&!s.some(x=>x.id===queryServer)))setError('入口指定的入站或服务器不可用，请重新选择已纳管资源。')
+    } catch {setError('向导未能读取配置，请重新加载。')}
+    finally {setLoading(false)}
+    try {setSite(await apiGet<Onboarding>('/api/admin/onboarding'))}catch{setSite(null)}
+  }
+  useEffect(()=>{void load()},[])
+  function start(mode:boolean) {
+    setEditing(mode);setEditId(0);setCertId(0);setTlsId(0);setSaved(null);setCheck(null);setStep(0)
+    setTag(preset.tag);setPort(String(preset.port));setServerId(queryServer)
+    if(queryInbound){const q=new URLSearchParams(params);q.delete('inbound');setParams(q,{replace:true})}
+  }
+  function selectEdit(id:number) {
+    const item=inbounds.find(i=>i.id===id)
+    setEditId(id);setServerId(item?.server_id||0);setTag(item?.tag||'');setPort(item?String(item.listen_port):'')
+  }
+  async function save() {
+    if(!canSave||lock.current)return
+    lock.current=true;setBusy(true)
+    let tlsRef=usableTls?.id||0
+    try {
+      if(needsTls&&!tlsRef&&chosenCert) {
+        const created=await apiPost<Tls>('/api/admin/sb/tls/cert',{name:`${domain} TLS`,server_id:serverId,server_name:domain,cert_id:chosenCert.id,insecure:false})
+        if(!created?.id) throw new Error()
+        tlsRef=created.id
+        setTls(list=>[...list,{...created,server_id:serverId,cert_id:chosenCert.id,mode:'tls',server_json:JSON.stringify({server_name:domain})}])
+        setTlsId(tlsRef)
+      }
+      const fields={tag:tag.trim(),listen_port:Number(port)}
+      const result=editing
+        ? await apiPut<Inbound>(`/api/admin/sb/inbounds/${editId}`,fields)
+        : await apiPost<Inbound>('/api/admin/sb/inbounds',{...fields,server_id:serverId,type:preset.type,listen:'::',tls_id:tlsRef,enabled:false,options:JSON.stringify(preset.options)})
+      if(!result?.id||result.server_id!==serverId||(editing&&result.id!==editId)) { setConfirm(false);setError('没有收到已保存的入站记录。请先到入站配置核对，避免重复创建。');setStep(0);return }
+      setInbounds(list=>[...list.filter(i=>i.id!==result.id),result]);setSaved(result);setConfirm(false);setCheck(null);setStep(3)
+      toast.success(editing?'入站已保存；请核对配置同步状态。':'已保存为停用配置。')
+    } catch {
+      toast.error(tlsRef&&!usableTls?'TLS 已准备，入站未确认保存；请先核对入站列表。':'未能确认保存，请先在入站列表核对。')
+      setConfirm(false);setStep(0)
+    } finally { lock.current=false;setBusy(false) }
+  }
+  async function verify() {
+    if(!saved||!servers.some(s=>s.id===saved.server_id)||lock.current)return
+    lock.current=true;setBusy(true);setCheck(null)
+    try {
+      const result=await apiGet<Check>(`/api/admin/sb/check?server_id=${saved.server_id}`)
+      if(typeof result?.ok!=='boolean')throw new Error()
+      setCheck(result)
+    }catch{toast.error('无法读取此服务器的配置校验结果。')}
+    finally{lock.current=false;setBusy(false)}
   }
 
-  useEffect(() => {
-    load()
-  }, [])
-
-  if (loading && !onboarding && !sbCheck) return <LoadingState text="正在检查站点部署状态…" />
-
-  const steps = onboarding?.steps ?? []
-
-  return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          {backInfo && (
-            <button
-              type="button"
-              onClick={() => navigate(backInfo.to)}
-              className="mb-1 inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" /> {backInfo.label}
-            </button>
-          )}
-          <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">配置向导</h1>
-          <p className="text-xs text-muted-foreground">按顺序完成站点初始化检查、入站校验与配置下发</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={load}>
-            <RefreshCw className="h-3.5 w-3.5" /> 重新检查
-          </Button>
-          <Button
-            size="sm"
-            disabled={loading || applying || !onboarding || !sbCheck?.ok}
-            onClick={() => setConfirm(true)}
-          >
-            <ShieldCheck className="h-3.5 w-3.5" /> 立即下发配置
-          </Button>
-        </div>
-      </div>
-
-      {error && <p role="alert" className="text-xs text-[var(--status-danger)]">{error}</p>}
-      {onboarding?.checked_at ? <p className="text-xs text-muted-foreground">{onboarding.complete ? '必选检查均已通过' : '还有必选检查待完成'} · {fmtDateTime(onboarding.checked_at)}</p> : null}
-      <Card className="divide-y divide-border">
-        {steps.map((step) => (
-          <div
-            key={step.id}
-            className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
-          >
-            <div className="flex min-w-0 items-start gap-3">
-              {step.done ? (
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-ok)]" />
-              ) : (
-                <Circle className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
-              )}
-              <div>
-                <div className="flex items-center gap-2 text-sm font-medium">
-                  <span>{step.title}</span>
-                  <Badge variant={step.done ? 'ok' : 'default'}>
-                    {step.done ? '已就绪' : step.optional ? '可选' : '待完成'}
-                  </Badge>
-                </div>
-                {step.detail && <p className="mt-0.5 text-xs text-muted-foreground">{step.detail}</p>}
-              </div>
-            </div>
-            {step.path && safePaths.has(step.path) && (
-              <Button variant="outline" size="sm" onClick={() => navigate(step.path!)}>
-                前往配置 <ArrowRight className="h-3.5 w-3.5" />
-              </Button>
-            )}
-          </div>
-        ))}
-      </Card>
-
-      {sbCheck && (
-        <Card className="p-4 text-xs space-y-2">
-          <div className="font-semibold text-sm">sing-box 配置自检结果</div>
-          <pre className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">
-            {sbCheck.output || (sbCheck.ok ? '当前配置检查通过' : '当前配置未通过校验')}
-          </pre>
-          {sbCheck.warnings?.length ? <ul className="list-disc pl-4">{sbCheck.warnings.map(msg => <li key={msg}>{msg}</li>)}</ul> : null}
-        </Card>
-      )}
-      <ConfirmDialog open={confirm} onOpenChange={setConfirm} loading={applying} title="确认重建并下发当前配置？" description="该操作会更新节点上的实际配置，可能短暂影响连接。" confirmText="确认下发" onConfirm={async () => {
-        if (!sbCheck?.ok || applying) return
-        setApplying(true)
-        try {
-          await apiPost('/api/admin/rebuild')
-          toast.success('已触发配置重建与下发')
-          setConfirm(false)
-          load()
-        } catch (e: any) { toast.error(e?.message || '下发失败') }
-        finally { setApplying(false) }
-      }} />
+  return <div className="space-y-4">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div><Link className="text-sm text-muted-foreground underline" to={back[0]}>{back[1]}</Link><h1 className="text-xl font-semibold">节点配置向导</h1><p className="text-sm text-muted-foreground">按步骤配置已纳管服务器上的入站。连接授权与用户分配请在节点管理完成。</p></div>
+      <Button size="sm" variant="outline" disabled={loading||busy} onClick={load}>重新加载</Button>
     </div>
-  )
+    {error&&<p role="alert" className="text-sm text-red-600">{error}</p>}
+    <Card className="space-y-4 p-4 sm:p-5">
+      <ol aria-label="配置步骤" className="flex flex-wrap gap-2 text-sm">{labels.map((label,i)=><li key={label} aria-current={i===step?'step':undefined} className={i===step?'rounded-md bg-primary px-2 py-1 text-primary-foreground':'rounded-md bg-muted px-2 py-1 text-muted-foreground'}>{i+1}. {label}</li>)}</ol>
+      {loading?<p role="status">正在读取已纳管资源…</p>:<>
+        {step===0&&<section className="space-y-3" aria-label={labels[0]}>
+          <div className="flex flex-wrap gap-2"><Button size="sm" variant={!editing?'default':'outline'} aria-pressed={!editing} onClick={()=>start(false)}>新建配置</Button><Button size="sm" variant={editing?'default':'outline'} aria-pressed={editing} disabled={!inbounds.some(i=>servers.some(s=>s.id===i.server_id))} onClick={()=>start(true)}>编辑已有入站</Button></div>
+          {editing?<label className="grid max-w-md gap-1">选择已有入站<Select value={editId} onChange={e=>selectEdit(Number(e.target.value))}><option value={0}>请选择</option>{inbounds.filter(i=>servers.some(s=>s.id===i.server_id)).map(i=><option key={i.id} value={i.id}>{i.tag}</option>)}</Select></label>:<>
+            <label className="grid max-w-md gap-1">选择用途<Select value={preset.key} onChange={e=>{const p=presets.find(p=>p.key===e.target.value);if(p){setPreset(p);setTag(p.tag);setPort(String(p.port))}}}>{presets.map(p=><option value={p.key} key={p.key}>{p.title}</option>)}</Select></label>
+            <label className="grid max-w-md gap-1">选择服务器<Select value={serverId} onChange={e=>{setServerId(Number(e.target.value));setTlsId(0);setCertId(0)}}><option value={0}>选择已纳管服务器</option>{servers.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</Select></label>
+          </>}
+          {server&&<p className="text-sm">当前服务器：{server.name}</p>}
+          {edit?.upstream_broken&&<p role="alert">当前入站的上游缺失。请先到入站配置修复链路，向导不会移除这项警告。</p>}
+          <p className="text-sm text-muted-foreground">面板本机及特殊协议请在 <Link className="underline" to="/admin/singbox">入站配置</Link> 管理。没有服务器？<Link className="underline" to="/admin/servers">前往服务器管理</Link>。</p>
+        </section>}
+        {step===1&&<section className="space-y-3" aria-label={labels[1]}>
+          <h2 className="font-semibold">域名与证书</h2><p className="text-sm">已绑定域名：{domain||'尚未绑定'}。</p>
+          {editing?<p className="text-sm">保留已有证书、TLS 配置和传输参数；需要修改请到 <Link className="underline" to="/admin/singbox">入站配置</Link>。</p>:!needsTls?<p className="text-sm">此用途无需 TLS 证书。</p>:<>
+            <p className="text-sm">域名需要正确解析到这台服务器。先在 <Link className="underline" to="/admin/servers">服务器管理</Link> 绑定域名，在 <Link className="underline" to="/admin/certs">证书中心</Link> 申请或导入受信证书，再回来重新加载。只显示有效、非自签且覆盖该域名的证书。</p>
+            {domain&&<><label className="grid max-w-lg gap-1">复用 TLS 配置<Select value={tlsId} onChange={e=>{setTlsId(Number(e.target.value));setCertId(0)}}><option value={0}>不复用</option>{trustedTls.map(t=><option value={t.id} key={t.id}>{t.name}</option>)}</Select></label>
+            {!usableTls&&<label className="grid max-w-lg gap-1">选择受信证书<Select value={certId} onChange={e=>setCertId(Number(e.target.value))}><option value={0}>请选择证书</option>{availableCerts.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</Select></label>}</>}
+            {chosenCert&&<p className="text-sm">保存时会新建 TLS 配置并安排配置重建，不关闭证书验证。</p>}
+          </>}
+        </section>}
+        {step===2&&<section className="space-y-3" aria-label={labels[2]}>
+          <h2 className="font-semibold">{editing?'编辑入站':'新建停用入站'}</h2>
+          <p className="text-sm">{server?.name} · {editing?edit?.type:preset.title}</p>
+          <label className="grid max-w-sm gap-1">入站名称（tag）<Input value={tag} onChange={e=>setTag(e.target.value)} /></label>
+          <label className="grid max-w-sm gap-1">监听端口<Input type="number" min={1} max={65535} value={port} onChange={e=>setPort(e.target.value)} /></label>
+          {!validTag&&<p className="text-sm">名称不能为空，不能包含空格，也不能与已有入站重名。</p>}
+          {!validPort&&<p className="text-sm">端口应为 1–65535，且不能与本机已配置的入站重复。</p>}
+          <p className="text-sm">核对服务器防火墙：{['tuic','hysteria','hysteria2'].includes(editing?edit?.type||'':preset.type)?'UDP':'TCP'} {port}。向导不会修改防火墙。</p>
+        </section>}
+        {step===3&&saved&&<section className="space-y-3" aria-label={labels[3]}>
+          <h2 className="font-semibold">入站「{saved.tag}」已保存</h2>
+          {!saved.enabled&&<p className="text-sm">入站当前停用，不会提供服务。启用前请检查证书、防火墙及节点授权。</p>}
+          <Button size="sm" variant="outline" disabled={busy} onClick={verify}>校验当前服务器配置</Button>
+          {check&&<div role="status" className="space-y-1 text-sm"><p>{check.stage==='no-binary'?'只完成结构检查，未执行 sing-box 校验。':check.ok?'服务器配置通过校验；不代表已下发或客户端可达。':'服务器配置未通过校验。'}</p>{check.warnings?.map((warning,i)=><p key={i}>{warning}</p>)}</div>}
+          <div className="flex flex-wrap gap-3 text-sm"><Link className="underline" to="/admin/nodes">去节点管理绑定</Link><Link className="underline" to="/admin/singbox">查看入站配置</Link><Button variant="outline" size="sm" onClick={()=>start(false)}>再配一个</Button></div>
+        </section>}
+        {step<3&&<footer className="flex flex-wrap justify-between gap-2 border-t pt-3">
+          {step>0?<Button size="sm" variant="outline" disabled={busy} onClick={()=>setStep(step-1)}>上一步</Button>:<Link className="text-sm underline" to={back[0]}>取消并返回</Link>}
+          {step<2?<Button size="sm" disabled={step===0?!server||(editing&&(!edit||!!edit.upstream_broken)):needsTls&&!usableTls&&!chosenCert} onClick={()=>setStep(step+1)}>下一步</Button>:<Button size="sm" disabled={!canSave||busy} onClick={()=>setConfirm(true)}>核对并保存</Button>}
+        </footer>}
+      </>}
+    </Card>
+    {site?.steps?.length?<details className="rounded-md border p-3"><summary className="cursor-pointer font-medium">站点初始化检查（另行查看）</summary><ul className="divide-y text-sm">{site.steps.map(s=><li key={s.id} className="py-2"><strong>{s.title} · {s.done?'已就绪':'待处理'}</strong>{s.path&&allowedLinks.has(s.path)&&<Link className="ml-2 underline" to={s.path}>前往配置</Link>}<p className="text-muted-foreground">{s.detail}</p></li>)}</ul></details>:null}
+    <ConfirmDialog open={confirm} loading={busy} onOpenChange={open=>{if(!lock.current)setConfirm(open)}} title={`确认保存入站「${tag.trim()}」？`} description={editing?'保存会安排后台同步；保留原高级参数、TLS 和链路。改名后请核对节点绑定。':'新入站以停用状态保存，不会自动启用。若新建 TLS，系统会安排常规配置重建。'} confirmText="确认保存" onConfirm={save}/>
+  </div>
 }

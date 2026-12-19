@@ -18,8 +18,14 @@ function fixture(refundStatus = 200) {
       ],
     }]
     if (u.pathname === '/api/admin/user-groups') data = [{ id: 10, name: '指定组' }]
-    if (u.pathname === '/api/admin/users') data = [{ id: 23, username: '体验用户' }]
-    if (u.pathname.endsWith('/23/plans')) data = [{ id: 8, name: '试用套餐', status: 'active', used: 0, traffic_limit: 1024 ** 3 }]
+    if (u.pathname === '/api/admin/users') data = [{ id: 23, username: '体验用户' }, { id: 51, username: '另一位用户' }]
+    if (u.pathname === '/api/admin/package-entitlements') {
+      const page = Number(u.searchParams.get('page'))
+      const item = { id: 8, user_id: 23, username: '体验用户', name: '五月权益', status: 'active', used: 0, traffic_limit: 1024 ** 3 }
+      const other = { ...item, id: 9, user_id: 51, username: '另一位用户', name: '六月权益' }
+      const next = { ...item, id: 10, user_id: 77, username: '下一页用户', name: '七月权益' }
+      data = { items: u.searchParams.get('q') ? [other] : page > 1 ? [next] : [item, other], total: u.searchParams.get('q') ? 1 : 21, page, page_size: 20 }
+    }
     if (u.pathname === '/api/admin/orders') data = u.searchParams.has('group_by') && !u.searchParams.has('group')
       ? {orders:[],total:0,groups:[{key:'试用套餐',count:19,points:9500}]}
       : {orders:[order],total:420,groups:[]}
@@ -54,12 +60,31 @@ describe('v0.5.5 商品、权益、订单与版本接口', () => {
     render(<ToastProvider><AdminPackages /></ToastProvider>)
     await screen.findByText('250 积分')
     fireEvent.mouseDown(screen.getByRole('tab',{name:'已开通权益'}),{button:0,ctrlKey:false})
-    await screen.findByRole('option',{name:'体验用户'})
-    fireEvent.change(screen.getByLabelText('当前用户'),{target:{value:'23'}})
-    fireEvent.click(await screen.findByRole('button',{name:'撤销'}))
+    const first = await screen.findByText('五月权益')
+    expect(screen.getByText('六月权益')).toBeVisible()
+    expect(screen.getByLabelText('开通 / 赠送给')).toHaveValue('')
+    expect(fetch.mock.calls.some(([url]) => url.includes('/plans'))).toBe(false)
+    await screen.findByRole('option',{name:'另一位用户'})
+    fireEvent.change(screen.getByLabelText('开通 / 赠送给'),{target:{value:'51'}})
+    const row = first.closest<HTMLElement>('[data-slot="card"]')!
+    fireEvent.click(within(row).getByRole('button',{name:'撤销'}))
+    expect(within(screen.getByRole('dialog')).getByText('体验用户 · 五月权益')).toBeVisible()
     expect(fetch.mock.calls.some(([, arg]) => arg?.method==='DELETE')).toBe(false)
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:'确认操作'}))
     await waitFor(() => expect(fetch.mock.calls.some(([url,arg]) => url==='/api/admin/users/23/plans/8' && arg?.method==='DELETE')).toBe(true))
+  }, 15000)
+  it('权益列表按服务器分页和搜索', async () => {
+    const fetch = fixture()
+    render(<ToastProvider><AdminPackages /></ToastProvider>)
+    await screen.findByText('250 积分')
+    fireEvent.mouseDown(screen.getByRole('tab',{name:'已开通权益'}),{button:0,ctrlKey:false})
+    expect(await screen.findByText(/共 21 条/)).toBeVisible()
+    fireEvent.click(screen.getByRole('button',{name:'下一页'}))
+    expect(await screen.findByText('七月权益')).toBeVisible()
+    fireEvent.change(screen.getByLabelText('搜索用户'),{target:{value:'另一位用户'}})
+    expect(await screen.findByText('六月权益')).toBeVisible()
+    expect(screen.queryByText('七月权益')).not.toBeInTheDocument()
+    expect(fetch.mock.calls.some(([url]) => url.includes('page=1&page_size=20&q='))).toBe(true)
   }, 15000)
   it('订单分页读服务器总数；测算失败不允许退款', async () => {
     const fetch = fixture(503)

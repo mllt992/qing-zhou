@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Check, CreditCard, RefreshCw, ShoppingBag } from 'lucide-react'
+import { Check, CreditCard, RefreshCw } from 'lucide-react'
 import { apiGet, apiPost } from '@/api'
 import { formatBytes } from '@/utils/format'
 import { useAuth } from '@/contexts/AuthContext'
 import { useToast } from '@/contexts/ToastContext'
 import { Card } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
+import { UserOrders } from './UserOrders'
+import { UserPoints } from './UserPoints'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -52,9 +56,33 @@ export function UserShop() {
   const [error, setError] = useState('')
   const [selected, setSelected] = useState<{ pkg: ShopPackage; tier: PriceTier; key: string } | null>(null)
   const [buying, setBuying] = useState(false)
+  const [tab, setTab] = useState('buy')
+  const [history, setHistory] = useState('orders')
+  const [chosen, setChosen] = useState<Record<number, number>>({})
+  const [redeemOpen, setRedeemOpen] = useState(false)
+  const [code, setCode] = useState('')
+  const [redeeming, setRedeeming] = useState(false)
+  const redeemPending = useRef(false)
+  const redeemCode = async () => {
+    if (!code.trim() || redeemPending.current) return
+    redeemPending.current = true
+    setRedeeming(true)
+    try {
+      await apiPost('/api/user/points/redeem', { code: code.trim() })
+      setCode('')
+      setRedeemOpen(false)
+      toast.success('积分兑换成功')
+      await fetchMe()
+    } catch (e: any) {
+      toast.error(e?.message || '兑换失败')
+    } finally {
+      setRedeeming(false)
+      redeemPending.current = false
+    }
+  }
   const requestPending = useRef(false)
   const openCheckout = (pkg: ShopPackage, tier: PriceTier) => {
-    if (requestPending.current) return
+    if (requestPending.current || pkg.stock === 0 || (typeof user?.points === 'number' && user.points < tier.price_points)) return
     const random = new Uint8Array(16)
     try { crypto.getRandomValues(random) } catch { toast.error('无法生成安全的订单标识，请刷新后重试。'); return }
     const key = Array.from(random, x=>x.toString(16).padStart(2,'0')).join('')
@@ -93,7 +121,7 @@ export function UserShop() {
   }
 
   const handlePurchase = async () => {
-    if (!selected || requestPending.current) return
+    if (!selected || requestPending.current || (typeof user?.points === 'number' && user.points < selected.tier.price_points)) return
     if (selected.pkg.options?.length&&!selected.tier.days) {
       toast.error('商品档位信息不完整，请刷新后重新选择。')
       return
@@ -126,99 +154,91 @@ export function UserShop() {
   if (error && packages.length === 0) return <ErrorState message={error} onRetry={load} />
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">积分商城</h1>
-          <p className="text-xs text-muted-foreground">使用账户积分开通或续费订阅套餐与流量包</p>
+          <p className="text-xs text-muted-foreground">对比额度和时长，再决定购买哪一档</p>
         </div>
-        <div className="flex items-center gap-2">
-          <Badge variant="outline" className="h-8 px-3 text-xs tabular-nums">
-            <CreditCard className="h-3.5 w-3.5" /> 当前积分：{user?.points ?? 0}
-          </Badge>
-          <Button variant="outline" size="sm" onClick={() => navigate('/points')}>
-            兑换积分码
-          </Button>
-          <Button variant="outline" size="icon" onClick={load} aria-label="刷新商品">
-            <RefreshCw className="h-4 w-4" />
-          </Button>
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="inline-flex items-center gap-1.5 tabular-nums">
+            <CreditCard className="size-4" /> {typeof user?.points === 'number' ? `${user.points} 积分` : '积分暂未读取'}
+          </span>
+          <Button variant="outline" size="sm" onClick={() => { setCode(''); setRedeemOpen(true) }}>兑换码</Button>
+          <Button variant="ghost" size="icon" onClick={load} aria-label="刷新商品"><RefreshCw className="size-4" /></Button>
         </div>
       </div>
 
-      {packages.length === 0 ? (
-        <EmptyState title="暂无在售商品" description="管理员尚未上架可购买套餐。" />
-      ) : (
-        /* 同排商品卡等宽，顺序：名称 -> 描述和特点 -> 各档积分价格 -> 操作，价格与操作各自基线对齐 */
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {packages.map((pkg) => {
-            const tiers = getTiers(pkg)
-            return (
-              <Card key={pkg.id} className="flex flex-col p-4">
-                {/* 1. 名称 */}
-                <div className="flex items-start justify-between gap-2">
-                  <h2 className="text-base font-semibold leading-snug">{pkg.name}</h2>
-                  <Badge variant={pkg.type === 'traffic' ? 'info' : 'default'}>
-                    {pkg.type === 'traffic' ? '流量包' : '订阅套餐'}
-                  </Badge>
-                </div>
+      <Tabs value={tab} onValueChange={setTab}>
+        <TabsList aria-label="积分商城页面">
+          <TabsTrigger value="buy">选购</TabsTrigger>
+          <TabsTrigger value="history">交易记录</TabsTrigger>
+        </TabsList>
+        <TabsContent value="buy" className="mt-3">
+          {error && packages.length > 0 && <ErrorState message={error} onRetry={load} />}
+          {packages.length === 0 ? <EmptyState title="暂无在售商品" description="管理员尚未上架可购买套餐。" /> : (
+            <div className="tiles products qz-shop-cards">
+              {packages.map(pkg => {
+                const tiers = getTiers(pkg)
+                const index = Math.min(chosen[pkg.id] ?? 0, tiers.length - 1)
+                const tier = tiers[index]
+                const sold = pkg.stock === 0
+                const insufficient = typeof user?.points === 'number' && user.points < tier.price_points
+                const scope = pkg.type === 'traffic' ? '账户流量补充' : '以套餐绑定的节点为准'
+                const timing = pkg.type === 'traffic' ? '补充额度到账后生效' : '同续期组已有有效套餐时排队'
+                return <Card key={pkg.id} className="panel product7 qz-shop-product">
+                  <header className="flex min-h-7 items-start justify-between gap-2">
+                    <h2 className="min-w-0 text-sm font-semibold [overflow-wrap:anywhere]">{pkg.name}</h2>
+                    <Badge className="shrink-0" variant={pkg.type === 'traffic' ? 'info' : 'default'}>{pkg.type === 'traffic' ? '流量包' : '订阅套餐'}</Badge>
+                  </header>
+                  <div className="qz-shop-intro">
+                    <p className="min-h-11 text-xs text-muted-foreground [overflow-wrap:anywhere]">{pkg.description || ' '}</p>
+                    <ul className="features82" aria-label="套餐亮点">
+                      {Array.from({length: Math.max(3, pkg.highlights?.length ?? 0)}, (_,i) => <li key={i} aria-hidden={!pkg.highlights?.[i] || undefined}>
+                        {pkg.highlights?.[i] && <><Check className="size-3.5 shrink-0 text-[var(--status-ok)]" /><span className="[overflow-wrap:anywhere]">{pkg.highlights[i]}</span></>}
+                      </li>)}
+                    </ul>
+                  </div>
+                  <div className="terms82" role="group" aria-label={pkg.name + '有效期选项'}>
+                    {tiers.map((option,i)=><Button key={i} size="sm" variant={i===index?'secondary':'outline'} aria-pressed={i===index}
+                      onClick={()=>setChosen(previous=>({...previous,[pkg.id]:i}))}>
+                      <strong>{labelFor(pkg,option)}</strong><span>{option.price_points} 积分</span>
+                    </Button>)}
+                  </div>
+                  <p className="my-2 text-xs text-muted-foreground">所选档位：{labelFor(pkg,tier)} · 库存 {pkg.stock == null ? '未提供' : pkg.stock < 0 ? '不限' : pkg.stock}</p>
+                  <dl className="mb-2 rounded-lg bg-muted p-2">
+                    {[['流量', quotaFor(pkg,tier) || '未标明'], ['有效期', labelFor(pkg,tier)], ['适用范围', scope], ['生效规则', timing]].map(([key,value])=>
+                      <div key={key} className="tightline flex flex-wrap justify-between gap-x-2 py-1 text-xs"><dt className="text-muted-foreground">{key}</dt><dd className="min-w-0 text-right font-medium">{value}</dd></div>)}
+                  </dl>
+                  <footer className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
+                    <span className="tabular-nums"><strong className="text-xl">{tier.price_points}</strong> <span className="text-xs">积分</span></span>
+                    <Button size="sm" disabled={sold || insufficient} aria-label={`${pkg.name} ${sold ? '售罄' : insufficient ? '积分不足' : '购买'}`} onClick={()=>openCheckout(pkg,tier)}>
+                      {sold?'售罄':insufficient?'积分不足':'购买'}
+                    </Button>
+                  </footer>
+                </Card>
+              })}
+            </div>
+          )}
+        </TabsContent>
+        <TabsContent value="history" className="mt-3">
+          <Tabs value={history} onValueChange={setHistory}>
+            <TabsList aria-label="交易记录分类"><TabsTrigger value="orders">订单与退款</TabsTrigger><TabsTrigger value="points">积分收支</TabsTrigger></TabsList>
+            <TabsContent value="orders" className="mt-3"><UserOrders embedded /></TabsContent>
+            <TabsContent value="points" className="mt-3"><UserPoints embedded /></TabsContent>
+          </Tabs>
+        </TabsContent>
+      </Tabs>
 
-                {/* 2. 描述和特点 */}
-                <div className="mt-2.5 flex-1 space-y-2 text-xs text-muted-foreground">
-                  {pkg.description && <p className="leading-relaxed">{pkg.description}</p>}
-                  <ul className="space-y-1 text-foreground/90">
-                    {!pkg.options?.length&&pkg.traffic_bytes ? (
-                      <li className="flex items-center gap-1.5">
-                        <Check className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" />
-                        <span>流量额度：{formatBytes(pkg.traffic_bytes)}</span>
-                      </li>
-                    ) : null}
-                    {pkg.type === 'traffic' && pkg.duration_days ? (
-                      <li className="flex items-center gap-1.5">
-                        <Check className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" />
-                        <span>有效期：{pkg.duration_days} 天</span>
-                      </li>
-                    ) : null}
-                    {(pkg.highlights || []).map((f, i) => (
-                      <li key={i} className="flex items-center gap-1.5">
-                        <Check className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" />
-                        <span>{f}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-
-                {/* 3. 各档积分价格 */}
-                <div className="mt-4 grid grid-cols-2 gap-2 pt-3 border-t border-border">
-                  {tiers.map((tier, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      disabled={pkg.stock===0}
-                      onClick={() => openCheckout(pkg, tier)}
-                      className="rounded-md border border-border bg-muted/50 px-2.5 py-2 text-left transition-colors hover:border-primary hover:bg-accent/60"
-                    >
-                      <div className="text-[11px] text-muted-foreground">
-                        {labelFor(pkg,tier)}
-                      </div>
-                      <div className="mt-0.5 text-sm font-semibold text-foreground tabular-nums">
-                        {tier.price_points} 积分
-                      </div>
-                      {quotaFor(pkg,tier)&&<div className="text-[11px] text-muted-foreground">{quotaFor(pkg,tier)}</div>}
-                    </button>
-                  ))}
-                </div>
-
-                {/* 4. 操作基线 */}
-                <div className="mt-3 pt-1">
-                  <Button className="w-full" size="sm" disabled={pkg.stock===0} onClick={() => openCheckout(pkg, tiers[0])}>
-                    <ShoppingBag className="h-3.5 w-3.5" /> {pkg.stock===0?'已售罄':'立即购买'}
-                  </Button>
-                </div>
-              </Card>
-            )
-          })}
-        </div>
-      )}
+      <Dialog open={redeemOpen} onOpenChange={o => { if (!redeeming) setRedeemOpen(o) }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader><DialogTitle>兑换积分</DialogTitle><DialogDescription>输入管理员签发的兑换码，兑换成功后积分立即到账。</DialogDescription></DialogHeader>
+          <form onSubmit={e=>{ e.preventDefault(); void redeemCode() }} className="space-y-4">
+            <label className="grid gap-1.5 text-sm">积分兑换码<Input autoComplete="off" value={code} onChange={e=>setCode(e.target.value)} disabled={redeeming} /></label>
+            <DialogFooter><Button variant="outline" disabled={redeeming} onClick={()=>setRedeemOpen(false)}>取消</Button><Button type="submit" disabled={redeeming || !code.trim()}>{redeeming?'兑换中…':'立即兑换'}</Button></DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={!!selected} onOpenChange={(o) => !o && !requestPending.current && setSelected(null)}>
         <DialogContent className="max-w-sm">
@@ -252,7 +272,7 @@ export function UserShop() {
             <Button variant="outline" onClick={() => setSelected(null)} disabled={buying}>
               取消
             </Button>
-            <Button onClick={handlePurchase} disabled={buying}>
+            <Button onClick={handlePurchase} disabled={buying || (!!selected && typeof user?.points === 'number' && user.points < selected.tier.price_points)}>
               {buying ? '处理中…' : '确认支付'}
             </Button>
           </DialogFooter>

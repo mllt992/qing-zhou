@@ -444,6 +444,7 @@ func (a *API) Router() http.Handler {
 		ar.Post("/api/admin/users/{id}/assign-plan", a.handleAdminAssignPlan)
 		ar.Post("/api/admin/users/{id}/reset-node-creds", a.handleAdminResetNodeCreds)
 		ar.Get("/api/admin/packages", a.handleAdminListPackages)
+		ar.Get("/api/admin/package-entitlements", a.handleAdminPackageEntitlements)
 		ar.Post("/api/admin/packages", a.handleAdminCreatePackage)
 		ar.Post("/api/admin/packages/reorder", a.handleAdminReorderPackages)
 		ar.Put("/api/admin/packages/{id}", a.handleAdminUpdatePackage)

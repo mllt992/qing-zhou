@@ -99,7 +99,7 @@ export function UserDashboard() {
   const used = dash?.traffic?.used ?? 0
   const total = dash?.traffic?.total ?? 0
   const remaining = dash?.traffic?.remaining ?? Math.max(0, total - used)
-  const usedPct = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0
+  const usedPct = total > 0 ? Math.max(0, Math.min(100, (used / total) * 100)) : 0
   const plans = dash?.plans || []
   const livePlans = plans.filter((p) => p.status === 'active' || p.status === 'queued')
   const primaryPlan = livePlans[0]
@@ -156,9 +156,11 @@ export function UserDashboard() {
               </span>
             </div>
             <p className="metric-value tabular-nums">{fmtBytes(remaining)}</p>
-            <div className="track h-1.5 w-full overflow-hidden rounded-full bg-muted">
-              <i className="block h-full rounded-full bg-primary" style={{ width: `${100 - usedPct}%` }} />
-            </div>
+            {total > 0 && <div className="track h-1.5 w-full overflow-hidden rounded-full bg-muted"
+              role="progressbar" aria-label="本期流量已用比例" aria-valuemin={0} aria-valuemax={100}
+              aria-valuenow={Math.round(usedPct * 100) / 100} aria-valuetext={`已用 ${fmtBytes(used)}，总额 ${fmtBytes(total)}`}>
+              <i className="block h-full rounded-full bg-primary" style={{ width: `${usedPct}%` }} />
+            </div>}
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs opacity-85">
               <span className="tabular-nums">
                 已用 {fmtBytes(used)}

@@ -22,7 +22,7 @@ interface PointLog {
   created_at: number
 }
 
-export function UserPoints() {
+export function UserPoints({ embedded = false }: { embedded?: boolean } = {}) {
   const { user, fetchMe } = useAuth()
   const toast = useToast()
 
@@ -75,7 +75,7 @@ export function UserPoints() {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      {!embedded && <><div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">积分记录</h1>
           <p className="text-xs text-muted-foreground">兑换积分码并查看积分变动明细</p>
@@ -111,7 +111,7 @@ export function UserPoints() {
             </Button>
           </form>
         </CardContent>
-      </Card>
+      </Card></>}
 
       {loading && logs.length === 0 ? (
         <LoadingState text="加载积分明细…" />

@@ -17,6 +17,7 @@ import { useToast } from '@/contexts/ToastContext'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input, SecretInput } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -109,6 +110,15 @@ type GroupMember = Pick<AdminUser, 'id' | 'username' | 'email'>
 const memberIds = (items: GroupMember[]) => [...new Set(items.map((u) => u.id))].sort((a, b) => a - b)
 const sameMemberIds = (a: GroupMember[], b: GroupMember[]) => memberIds(a).join(',') === memberIds(b).join(',')
 
+
+const USER_GROUP_VIEW_PREF = 'qz_admin_users_grouped'
+type EditUserDraft = {
+  email: string; remark: string; status: string; groupIds: number[]; password: string; resetTraffic: boolean
+  manualEnabled: boolean; manualTraffic: string; manualExpiry: string
+}
+type ManualBaseline = { enabled: boolean; traffic: string; expiry: string; bytes: number; expiryAt: number }
+const sameGroupIds = (a: number[], b: number[]) => [...new Set(a)].sort((x,y)=>x-y).join(",") === [...new Set(b)].sort((x,y)=>x-y).join(",")
+type EditUserPatch = { email?: string; remark?: string; status?: string; group_ids?: number[]; password?: string; reset_traffic?: true; manual_enabled?: boolean; manual_traffic?: number; manual_expiry?: number }
 
 const STAT_FILTERS = [
   '全部',
@@ -203,6 +213,14 @@ export function AdminUsers() {
     }
   })
 
+  const [grouped, setGrouped] = useState<boolean>(() => {
+    try { return localStorage.getItem(USER_GROUP_VIEW_PREF) !== 'flat' } catch { return true }
+  })
+  const selectGrouping = (value: boolean) => {
+    setGrouped(value)
+    try { localStorage.setItem(USER_GROUP_VIEW_PREF, value ? 'grouped' : 'flat') } catch {}
+  }
+
   const [statFilter, setStatFilter] = useState<StatFilter>('全部')
   const [groupFilter, setGroupFilter] = useState('all')
   const [sortBy, setSortBy] = useState('created')
@@ -212,8 +230,126 @@ export function AdminUsers() {
   const [pageSize, setPageSize] = useState(20)
 
   // 单一抽屉（支持从详情进套餐再回同一用户详情）
-  const [drawerMode, setDrawerMode] = useState<null | 'detail' | 'plans' | 'create' | 'recharge'>(null)
+  const [drawerMode, setDrawerMode] = useState<null | 'detail' | 'plans' | 'create' | 'recharge' | 'edit'>(null)
   const [activeUser, setActiveUser] = useState<AdminUser | null>(null)
+  const [editDraft, setEditDraft] = useState<EditUserDraft | null>(null)
+  const [editManual, setEditManual] = useState<{ owner: number; baseline?: ManualBaseline; error?: string } | null>(null)
+  const [editManualRefresh, setEditManualRefresh] = useState(0)
+  const [editPending, setEditPending] = useState<{ patch: EditUserPatch; effects: string[] } | null>(null)
+  const [editError, setEditError] = useState('')
+  const [editBusy, setEditBusy] = useState(false)
+  const editLock = useRef(false)
+  const editUserId = drawerMode === 'edit' ? activeUser?.id : undefined
+
+  useEffect(() => {
+    if (editUserId == null) return
+    const request = new AbortController()
+    setEditManual({ owner: editUserId })
+    void apiList<UserPlan>(`/api/admin/users/${editUserId}/plans`, { signal: request.signal })
+      .then((plans) => {
+        if (request.signal.aborted) return
+        const grant = plans.find(p => p.kind === 'plan' && p.package_id === 0)
+        const baseline = { enabled: !!grant, traffic: grant ? String(grant.traffic_limit / GB) : '', expiry: grant?.expiry_at ? toLocalDatetimeInput(grant.expiry_at) : '', bytes: grant?.traffic_limit || 0, expiryAt: grant?.expiry_at || 0 }
+        setEditManual({ owner: editUserId, baseline })
+        setEditDraft(d => d ? { ...d, manualEnabled: baseline.enabled, manualTraffic: baseline.traffic, manualExpiry: baseline.expiry } : d)
+      })
+      .catch(e => { if (!request.signal.aborted) setEditManual({ owner: editUserId, error: e?.message || '读取手动额度失败' }) })
+    return () => request.abort()
+  }, [editUserId, editManualRefresh])
+
+  const openEditUser = (u: AdminUser) => {
+    setActiveUser(u)
+    setEditDraft({
+      email: u.email || '', remark: u.remark || '', status: u.status, groupIds: [...(u.group_ids || [])],
+      password: '', resetTraffic: false, manualEnabled: false, manualTraffic: '', manualExpiry: '',
+    })
+    setEditManual(null)
+    setEditPending(null)
+    setEditError('')
+    setDrawerMode('edit')
+  }
+  const updateEdit = (patch: Partial<EditUserDraft>) => {
+    setEditDraft(d => d ? { ...d, ...patch } : d)
+    setEditError('')
+  }
+
+  const saveEditUser = async () => {
+    if (!activeUser || !editDraft || editLock.current) return
+    const u = activeUser, d = editDraft
+    const patch: EditUserPatch = {}
+    const effects: string[] = []
+    setEditError('')
+    const email = d.email.trim(), remark = d.remark.trim()
+    if (email !== (u.email || '')) {
+      patch.email = email
+      effects.push(email ? '直接更改用户的已验证邮箱，不发送验证信' : '解除用户的邮箱绑定')
+    }
+    if (remark !== (u.remark || '')) patch.remark = remark
+    if (d.status !== u.status) {
+      patch.status = d.status
+      if (d.status === 'banned') effects.push('封禁账号并结束现有登录会话')
+    }
+    const groupsChanged = !sameGroupIds(d.groupIds, u.group_ids || [])
+    if (!groupReadError && groupsChanged) {
+      patch.group_ids = d.groupIds
+      effects.push('调整用户组会改变其专属套餐购买资格，已购套餐不受影响')
+    }
+    if (d.password) {
+      if (new TextEncoder().encode(d.password).length < 6 || new TextEncoder().encode(d.password).length > 72) { setEditError('新密码长度须为 6 至 72 字节'); return }
+      patch.password = d.password
+      effects.push('重置密码并结束现有登录会话')
+    }
+    if (d.resetTraffic) {
+      patch.reset_traffic = true
+      effects.push('清零该用户所有份的已用流量')
+    }
+    const manual = editManual?.owner === u.id ? editManual.baseline : undefined
+    if (manual && (d.manualEnabled !== manual.enabled || (d.manualEnabled && (d.manualTraffic !== manual.traffic || d.manualExpiry !== manual.expiry)))) {
+      patch.manual_enabled = d.manualEnabled
+      if (d.manualEnabled) {
+        const bytes = d.manualTraffic === manual.traffic ? manual.bytes : Math.round(Number(d.manualTraffic) * GB)
+        const expiry = d.manualExpiry === manual.expiry ? manual.expiryAt : (d.manualExpiry ? Math.floor(Date.parse(d.manualExpiry) / 1000) : 0)
+        if (!Number.isSafeInteger(bytes) || bytes <= 0) { setEditError('手动额度必须是大于 0 的有效流量'); return }
+        if (!Number.isSafeInteger(expiry) || expiry < 0) { setEditError('手动额度到期时间无效'); return }
+        patch.manual_traffic = bytes
+        patch.manual_expiry = expiry
+        effects.push('更新独立手动额度，不改变购买的套餐')
+      } else effects.push('移除独立手动额度，不改变购买的套餐')
+    }
+    if (!Object.keys(patch).length) { setDrawerMode(null); return }
+    if (effects.length && !editPending) { setEditPending({ patch, effects }); return }
+    const confirmed = editPending?.patch || patch
+    editLock.current = true
+    setEditBusy(true)
+    try {
+      if (confirmed.group_ids !== undefined) {
+        const live = (await apiList<AdminUser>(`/api/admin/users?q=${encodeURIComponent(u.username)}`)).find(row => row.id === u.id)
+        if (!Array.isArray(live?.group_ids) || !sameGroupIds(live.group_ids, u.group_ids || [])) {
+          throw new Error('所属用户组已更新或无法核对，请取消并刷新后重新编辑')
+        }
+      }
+      if (confirmed.manual_enabled !== undefined) {
+        const live = (await apiList<UserPlan>(`/api/admin/users/${u.id}/plans`)).find(p => p.kind === 'plan' && p.package_id === 0)
+        if (!manual || manual.enabled !== !!live || manual.bytes !== (live?.traffic_limit || 0) || manual.expiryAt !== (live?.expiry_at || 0)) {
+          throw new Error('手动额度已更新或无法核对，请取消并刷新后重新编辑')
+        }
+      }
+      // This API accepts optional fields. Never send unchanged email, group,
+      // quota or reset fields, even when the old create/edit UI did so.
+      const saved = await apiPut<AdminUser>(`/api/admin/users/${u.id}`, confirmed)
+      if (saved?.id === u.id) setUsers(old => old.map(row => row.id === u.id ? { ...row, ...saved } : row))
+      setEditPending(null)
+      setDrawerMode(null)
+      toast.success('用户已保存')
+      void load()
+    } catch (e: any) {
+      setEditError(e?.message || '保存失败，请刷新核对已生效的字段后再试')
+    } finally {
+      editLock.current = false
+      setEditBusy(false)
+    }
+  }
+
   const [plansFromDetail, setPlansFromDetail] = useState(false)
   const [plansRead, setPlansRead] = useState<{ owner: number; items?: UserPlan[]; error?: string } | null>(null)
   const [plansRefresh, setPlansRefresh] = useState(0)
@@ -468,7 +604,29 @@ export function AdminUsers() {
     setPage(1)
   }, [statFilter, groupFilter, query, sortBy])
 
-  const paged = filtered.slice((page - 1) * pageSize, page * pageSize)
+  const lastPage = Math.max(1, Math.ceil(filtered.length / pageSize))
+  const currentPage = Math.min(page, lastPage)
+  useEffect(() => { if (page > lastPage) setPage(lastPage) }, [page, lastPage])
+  const paged = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize)
+  const groupSections = useMemo(() => {
+    if (!grouped) return [{ key: 'flat', label: '', users: paged }]
+    const sections = new Map<number, AdminUser[]>()
+    for (const user of paged) {
+      const ids = groupFilter !== 'all' && groupFilter !== 'none'
+        ? [Number(groupFilter)] : [...new Set(user.group_ids || [])]
+      for (const id of ids.length ? ids : [0]) {
+        const list = sections.get(id)
+        if (list) list.push(user)
+        else sections.set(id, [user])
+      }
+    }
+    const order = new Map(groups.map(g => [g.id, g.sort_order ?? 0]))
+    return [...sections.entries()].sort(([a], [b]) => {
+      if (a === 0) return 1
+      if (b === 0) return -1
+      return (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity) || a - b
+    }).map(([id, users]) => ({ key: String(id), label: id === 0 ? '未分组' : groupMap.get(id) || `分组 #${id}`, users }))
+  }, [grouped, paged, groups, groupMap, groupFilter])
 
   const openDetail = (u: AdminUser) => {
     setActiveUser(u)
@@ -786,6 +944,9 @@ export function AdminUsers() {
               </div>
             </div>
 
+            <Button className="h-9" variant={grouped ? 'secondary' : 'outline'} aria-label="按分组显示" aria-pressed={grouped} onClick={() => selectGrouping(!grouped)}>
+              按分组显示
+            </Button>
             <Button className="h-9" variant="outline" onClick={load}>
               <RefreshCw className="h-3.5 w-3.5" /> 刷新
             </Button>
@@ -835,8 +996,9 @@ export function AdminUsers() {
                     <th>操作</th>
                   </tr>
                 </thead>
-                <tbody>
-                  {paged.map((u) => {
+                {groupSections.map(section => <tbody key={section.key}>
+                  {section.label && <tr><th scope="rowgroup" colSpan={10}><span className="font-semibold">{section.label}</span><span className="ml-2 text-xs text-muted-foreground">{section.users.length} 人（本页）</span></th></tr>}
+                  {section.users.map((u) => {
                     const exp = getFinalExpiry(u)
                     const active = hasActivePlan(u)
                     const soon = isExpiringSoon(u)
@@ -904,6 +1066,9 @@ export function AdminUsers() {
                             <Button variant="outline" size="sm" onClick={() => openRecharge(u)}>
                               积分
                             </Button>
+                            <Button variant="outline" size="sm" aria-label={`编辑用户 ${u.username}`} onClick={() => openEditUser(u)}>
+                              编辑
+                            </Button>
                             <Button variant="ghost" size="sm" onClick={() => openDetail(u)}>
                               详情
                             </Button>
@@ -912,12 +1077,15 @@ export function AdminUsers() {
                       </tr>
                     )
                   })}
-                </tbody>
+                </tbody>)}
               </table>
             </div>
           ) : (
-            <div className="user-tiles82">
-              {paged.map((u) => {
+            <div className="space-y-4">
+              {groupSections.map(section => <section key={section.key} aria-label={section.label || '全部用户'} className="space-y-2">
+              {section.label && <h3 className="flex items-center gap-2 text-sm font-semibold"><Users size={14} />{section.label}<span className="text-xs font-normal text-muted-foreground">{section.users.length} 人（本页）</span></h3>}
+              <div className="user-tiles82">
+              {section.users.map((u) => {
                 const exp = getFinalExpiry(u)
                 const active = hasActivePlan(u)
                 const soon = isExpiringSoon(u)
@@ -981,9 +1149,12 @@ export function AdminUsers() {
                       </div>
                     </dl>
 
-                    <div className="qz88-user-foot">
+                    <div className="qz88-user-foot flex-wrap">
                       <Button variant="outline" size="sm" onClick={() => openPlans(u, false)}>
                         <Package className="h-3.5 w-3.5" /> 套餐管理
+                      </Button>
+                      <Button variant="outline" size="sm" aria-label={`编辑用户 ${u.username}`} onClick={() => openEditUser(u)}>
+                        <Pencil size={14} /> 编辑
                       </Button>
                       <Button variant="ghost" size="sm" onClick={() => openDetail(u)}>
                         详情
@@ -992,11 +1163,13 @@ export function AdminUsers() {
                   </article>
                 )
               })}
+              </div>
+              </section>)}
             </div>
           )}
 
           <Pagination
-            page={page}
+            page={currentPage}
             pageSize={pageSize}
             total={filtered.length}
             onPageChange={setPage}
@@ -1122,8 +1295,55 @@ export function AdminUsers() {
       </Sheet>
       <ConfirmDialog open={!!groupDelete} title={`删除分组「${groupDelete?.name || ''}」？`} description="此操作不删除用户。若此组是某套餐的唯一购买限制，需先为套餐改绑其他分组。" destructive loading={groupBusy} onOpenChange={(open) => { if (!open && !groupWriteLock.current) setGroupDelete(null) }} onConfirm={deleteGroup} />
       {/* 单一抽屉：详情 / 套餐管理 / 新建 / 积分调整 */}
-      <Sheet open={drawerMode !== null} onOpenChange={(o) => { if (!o && !planWriteLock.current) { resetPlanAction(); setDrawerMode(null) } }}>
+      <Sheet open={drawerMode !== null} onOpenChange={(o) => { if (!o && !planWriteLock.current && !editLock.current) { resetPlanAction(); setDrawerMode(null) } }}>
         <SheetContent size="md">
+          {drawerMode === 'edit' && activeUser && editDraft && (
+            <>
+              <SheetHeader>
+                <SheetTitle>编辑用户：{activeUser.username}</SheetTitle>
+                <SheetDescription>用户名和角色不可在此修改。仅保存本次改动。</SheetDescription>
+              </SheetHeader>
+              <SheetBody className="space-y-4 text-sm">
+                {editError && <p role="alert" className="text-destructive">{editError}</p>}
+                {editPending ? (
+                  <section className="space-y-2 rounded-md border border-border p-3" aria-label="确认用户改动">
+                    <strong>确认修改 {activeUser.username}？</strong>
+                    <ul className="list-disc space-y-1 pl-5">{editPending.effects.map(effect => <li key={effect}>{effect}</li>)}</ul>
+                  </section>
+                ) : (
+                  <fieldset className="space-y-4" disabled={editBusy}>
+                    <div className="space-y-1"><Label htmlFor="edit-user-email">邮箱</Label><Input id="edit-user-email" type="email" value={editDraft.email} onChange={e => updateEdit({ email: e.target.value })} /><p className="text-xs text-muted-foreground">留空解除绑定，修改前会提示确认。</p></div>
+                    <div className="space-y-1"><Label htmlFor="edit-user-remark">备注</Label><Textarea id="edit-user-remark" maxLength={200} rows={3} value={editDraft.remark} onChange={e => updateEdit({ remark: e.target.value })} /></div>
+                    <div className="space-y-1"><Label htmlFor="edit-user-status">账号状态</Label><Select id="edit-user-status" value={editDraft.status} onChange={e => updateEdit({ status: e.target.value })}><option value="active">正常</option><option value="banned">已封禁</option></Select></div>
+                    <fieldset className="space-y-2 rounded-md border border-border p-3" disabled={!!groupReadError} aria-label="所属用户组">
+                      <legend className="px-1 font-medium">所属用户组</legend>
+                      {groupReadError && <p role="status">用户组暂不可编辑：{groupReadError}</p>}
+                      {!groupReadError && !groups.length && <p className="text-xs text-muted-foreground">暂无可分配分组。</p>}
+                      <div className="grid max-h-40 gap-2 overflow-y-auto">{groups.map(g => <label key={g.id} className="flex items-center gap-2"><input type="checkbox" checked={editDraft.groupIds.includes(g.id)} onChange={e => updateEdit({ groupIds: e.target.checked ? [...editDraft.groupIds, g.id] : editDraft.groupIds.filter(id => id !== g.id) })} />{g.name}</label>)}</div>
+                    </fieldset>
+                    <fieldset className="space-y-2 rounded-md border border-border p-3" aria-label="独立手动额度">
+                      <legend className="px-1 font-medium">独立手动额度</legend>
+                      {editManual?.error && <div className="space-y-2"><p role="status">未能读取原额度，不会修改：{editManual.error}</p><Button type="button" size="sm" variant="outline" onClick={() => setEditManualRefresh(n => n + 1)}>重新读取额度</Button></div>}
+                      {editManual?.baseline ? <>
+                        <label className="flex items-center gap-2"><input type="checkbox" checked={editDraft.manualEnabled} onChange={e => updateEdit({ manualEnabled: e.target.checked })} />启用手动额度</label>
+                        {editDraft.manualEnabled && <div className="grid gap-2 sm:grid-cols-2">
+                          <div><Label htmlFor="edit-user-manual-traffic">额度（GiB）</Label><Input id="edit-user-manual-traffic" type="number" step="any" min="0" value={editDraft.manualTraffic} onChange={e => updateEdit({ manualTraffic: e.target.value })} /></div>
+                          <div><Label htmlFor="edit-user-manual-expiry">到期（留空永久）</Label><Input id="edit-user-manual-expiry" type="datetime-local" step="1" value={editDraft.manualExpiry} onChange={e => updateEdit({ manualExpiry: e.target.value })} /></div>
+                        </div>}
+                      </> : !editManual?.error && <p role="status">读取现有额度…</p>}
+                    </fieldset>
+                    <div className="space-y-1"><Label htmlFor="edit-user-password">新密码（留空不重置）</Label><Input id="edit-user-password" type="password" autoComplete="new-password" value={editDraft.password} onChange={e => updateEdit({ password: e.target.value })} /></div>
+                    <label className="flex items-center gap-2"><input type="checkbox" checked={editDraft.resetTraffic} onChange={e => updateEdit({ resetTraffic: e.target.checked })} />清零所有已用流量</label>
+                  </fieldset>
+                )}
+              </SheetBody>
+              <SheetFooter>
+                <Button size="sm" variant="outline" disabled={editBusy} onClick={() => { if (editPending) { setEditPending(null); setEditError('') } else setDrawerMode(null) }}>{editPending ? '返回编辑' : '取消'}</Button>
+                <Button size="sm" disabled={editBusy} onClick={saveEditUser}>{editBusy ? '保存中…' : editPending ? '确认保存' : '保存用户'}</Button>
+              </SheetFooter>
+            </>
+          )}
+
           {drawerMode === 'detail' && activeUser && (
             <>
               <SheetHeader>
@@ -1165,6 +1385,7 @@ export function AdminUsers() {
                 </dl>
 
                 <div className="flex flex-wrap gap-2 border-t border-border pt-3">
+                  <Button size="sm" variant="outline" onClick={() => openEditUser(activeUser)}><Pencil size={14} /> 编辑用户</Button>
                   <Button size="sm" onClick={() => openPlans(activeUser, true)}>
                     <Package className="h-3.5 w-3.5" /> 套餐管理
                   </Button>

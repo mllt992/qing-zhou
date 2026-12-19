@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { Bell, CheckCheck, MessageSquare, Pin, Plus, RefreshCw, Send } from 'lucide-react'
+import { ArrowRight, Bell, CheckCheck, MessageSquare, Pin, Plus, RefreshCw, Send } from 'lucide-react'
 import { apiGet, apiPost } from '@/api'
 import { formatDateTime } from '@/utils/format'
 import { renderMarkdown } from '@/utils/markdown'
@@ -15,6 +15,7 @@ import {
   SheetBody,
   SheetContent,
   SheetDescription,
+  SheetFooter,
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
@@ -36,6 +37,41 @@ interface InAppNotice {
   category: string
   read_at: number
   created_at: number
+}
+
+type ReadableNotice = Announcement | InAppNotice
+
+function readableSummary(raw: string) {
+  const normalized = raw.slice(0, 4096)
+    .replace(/!?\[([^\]\n]+)\]\([^\s)]*(?:\)|$)/g, '$1')
+    .replace(/https?:\/\/[^\s)]+/g, '链接')
+    .replace(/^\s{0,3}(?:#{1,6}|>|[-*+])\s+/gm, '')
+    .replace(/\*\*([^*]+)\*\*|`([^`]+)`/g, '$1$2')
+    .replace(/\s+/g, ' ').trim()
+  if (!normalized) return '暂无正文'
+  return normalized.length > 210 ? normalized.slice(0, 210).trimEnd() + '…' : normalized
+}
+
+function NoticeCard({ item, onOpen }: { item: ReadableNotice; onOpen: (opener: HTMLButtonElement) => void }) {
+  const isInbox = 'read_at' in item
+  const heading = `user-${isInbox ? 'inbox' : 'announcement'}-${item.id}`
+  return (
+    <article aria-labelledby={heading} className="relative flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-3 text-card-foreground shadow-xs transition-colors hover:border-primary/40 sm:p-4">
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+        {!isInbox && item.pinned && <Badge variant="info"><Pin className="size-3" />置顶</Badge>}
+        {(isInbox ? !item.read_at : !item.read) && <Badge variant="warn">未读</Badge>}
+        {isInbox && <Badge variant="outline">{item.category === 'ticket' ? '工单' : item.category === 'refund' ? '退款' : '通知'}</Badge>}
+        {!!item.created_at && <time dateTime={new Date(item.created_at * 1000).toISOString()} className="tabular-nums">{formatDateTime(item.created_at)}</time>}
+      </div>
+      <h2 id={heading} className="line-clamp-2 min-w-0 text-sm font-semibold leading-snug [overflow-wrap:anywhere]">{item.title}</h2>
+      <p className="line-clamp-3 min-w-0 text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{readableSummary(item.content || '')}</p>
+      <footer className="mt-auto flex min-w-0 border-t border-border pt-2">
+        <Button size="sm" variant="ghost" className="after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring" aria-label={`查看详情：${item.title}`} onClick={(event) => onOpen(event.currentTarget)}>
+          查看详情 <ArrowRight className="size-3.5" />
+        </Button>
+      </footer>
+    </article>
+  )
 }
 
 interface Ticket {
@@ -82,7 +118,8 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
   const [loading, setLoading] = useState(true)
   const [errors, setErrors] = useState<{ announcements?: string; inbox?: string; tickets?: string }>({})
   const ticketRequest = useRef(0)
-  const [reading, setReading] = useState<Announcement | null>(null)
+  const [reading, setReading] = useState<ReadableNotice | null>(null)
+  const noticeOpener = useRef<HTMLButtonElement | null>(null)
 
   const [createOpen, setCreateOpen] = useState(false)
   const [newSubject, setNewSubject] = useState('')
@@ -154,6 +191,12 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
       setInbox((prev) => prev.map((x) => (x.id === n.id ? { ...x, read_at: Math.floor(Date.now() / 1000) } : x)))
       setUnreadInbox((v) => Math.max(0, v - 1))
     } catch {}
+  }
+
+  const openNotice = (item: ReadableNotice, opener: HTMLButtonElement) => {
+    noticeOpener.current = opener
+    setReading(item)
+    if ('read_at' in item) void markOneInboxRead(item)
   }
 
   const openTicket = async (t: Ticket) => {
@@ -232,7 +275,7 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
   const error = errors[tab]
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 max-w-full space-y-4 max-sm:px-0.5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">{ticketsOnly ? '我的工单' : '通知公告'}</h1>
@@ -281,48 +324,8 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
         items.length === 0 ? (
           <EmptyState title="暂无公告" description="站点发布维护或更新通知后将在此展示。" />
         ) : (
-          <div className="space-y-3">
-            {items.map((item) => {
-              const isLong = (item.content || '').length > 180 || (item.content || '').includes('\n\n')
-              return (
-                <Card key={item.id} className="p-4">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      {item.pinned && (
-                        <Badge variant="info">
-                          <Pin className="h-3 w-3" /> 置顶
-                        </Badge>
-                      )}
-                      {!item.read && <Badge variant="warn">未读</Badge>}
-                      <h2 className="text-sm font-semibold">{item.title}</h2>
-                    </div>
-                    <span className="text-xs text-muted-foreground tabular-nums">
-                      {formatDateTime(item.created_at)}
-                    </span>
-                  </div>
-                  <div className="mt-2 text-xs leading-relaxed text-muted-foreground">
-                    {isLong ? (
-                      <>
-                        <p className="line-clamp-3">{item.content}</p>
-                        <Button
-                          variant="link"
-                          size="sm"
-                          className="mt-1 h-auto p-0 text-xs"
-                          onClick={() => setReading(item)}
-                        >
-                          阅读全文
-                        </Button>
-                      </>
-                    ) : (
-                      <div
-                        className="prose prose-sm max-w-none text-foreground/90"
-                        dangerouslySetInnerHTML={{ __html: renderMarkdown(item.content || '') }}
-                      />
-                    )}
-                  </div>
-                </Card>
-              )
-            })}
+          <div className="grid min-w-0 max-w-full grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-3">
+            {items.map(item => <NoticeCard key={item.id} item={item} onOpen={opener => openNotice(item, opener)} />)}
           </div>
         )
       )}
@@ -331,30 +334,8 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
         inbox.length === 0 ? (
           <EmptyState title="暂无站内通知" description="工单回复、退款进度和管理员通知会出现在这里。" />
         ) : (
-          <div className="space-y-2.5">
-            {inbox.map((n) => (
-              <Card
-                key={n.id}
-                className="cursor-pointer p-4 transition-colors hover:bg-muted/30"
-                onClick={() => markOneInboxRead(n)}
-              >
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {n.read_at === 0 && <Badge variant="warn">未读</Badge>}
-                    <Badge variant="outline">
-                      {n.category === 'ticket' ? '工单' : n.category === 'refund' ? '退款' : '通知'}
-                    </Badge>
-                    <h2 className="text-sm font-semibold">{n.title}</h2>
-                  </div>
-                  <span className="text-xs text-muted-foreground tabular-nums">
-                    {formatDateTime(n.created_at)}
-                  </span>
-                </div>
-                <p className="mt-1.5 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
-                  {n.content}
-                </p>
-              </Card>
-            ))}
+          <div className="grid min-w-0 max-w-full grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-3">
+            {inbox.map(item => <NoticeCard key={item.id} item={item} onOpen={opener => openNotice(item, opener)} />)}
           </div>
         )
       )}
@@ -401,21 +382,29 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
         )
       )}
 
-      {/* 公告全文抽屉 */}
+      {/* 公告与站内通知共享全文抽屉；仅站内通知沿用打开标为已读。 */}
       <Sheet open={!!reading} onOpenChange={(o) => !o && setReading(null)}>
-        <SheetContent size="md">
+        <SheetContent size="lg" onCloseAutoFocus={(event) => {
+          const opener = noticeOpener.current
+          noticeOpener.current = null
+          if (opener?.isConnected) {
+            event.preventDefault()
+            opener.focus({ preventScroll: true })
+          }
+        }}>
           <SheetHeader>
-            <SheetTitle>{reading?.title}</SheetTitle>
+            <SheetTitle className="overflow-visible whitespace-normal [overflow-wrap:anywhere]">{reading?.title}</SheetTitle>
             <SheetDescription>
-              发布于 {reading ? formatDateTime(reading.created_at) : ''}
+              {reading && 'read_at' in reading ? '站内通知' : '站点公告'}{reading?.created_at ? ` · ${formatDateTime(reading.created_at)}` : ''}
             </SheetDescription>
           </SheetHeader>
-          <SheetBody>
+          <SheetBody className="min-w-0">
             <div
-              className="space-y-3 text-sm leading-relaxed text-foreground"
-              dangerouslySetInnerHTML={{ __html: renderMarkdown(reading?.content || '') }}
+              className="md-body min-w-0 max-w-full text-sm leading-relaxed text-foreground [overflow-wrap:anywhere] [&_img]:h-auto [&_img]:max-w-full [&_pre]:max-w-full"
+              dangerouslySetInnerHTML={{ __html: renderMarkdown(reading?.content || '暂无正文') }}
             />
           </SheetBody>
+          <SheetFooter><Button variant="outline" onClick={() => setReading(null)}>返回列表</Button></SheetFooter>
         </SheetContent>
       </Sheet>
 

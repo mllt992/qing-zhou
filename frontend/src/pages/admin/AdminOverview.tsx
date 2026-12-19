@@ -199,7 +199,10 @@ export function AdminOverview() {
         setUserOpts(usageOptions(us.value))
       }
       if (srvs.status === 'fulfilled') {
-        setMachineOpts(srvs.value.map((s: any) => ({ value: String(s.id), label: s.name })))
+        const machines = srvs.value.map((s: any) => ({ value: String(s.id), label: s.name }))
+        const local = monSrvs.status === 'fulfilled' ? monSrvs.value.find((s: any) => s.id === 0 && s.local) : undefined
+        if (local && !machines.some((m: MultiOption) => m.value === '0')) machines.unshift({ value: '0', label: local.name || '面板本机' })
+        setMachineOpts(machines)
       }
       if (pkgList.status === 'fulfilled') {
         setPackageOpts(usageOptions(pkgList.value))
@@ -221,9 +224,7 @@ export function AdminOverview() {
         ? '机器逐用户采样目前只支持近 7 天、近 30 天，请切换时间范围。'
         : dimension === 'machines' && (selectedUsers.length || selectedPackages.length)
           ? '机器统计目前不支持与用户或套餐筛选做交集，清除此两项后再查看机器。'
-          : dimension === 'machines' && (selectedMachines.length === 0 || selectedMachines.length > 8)
-            ? '请选择 1 至 8 台机器比较采样。'
-            : dimension !== 'machines' && selectedMachines.length
+          : dimension !== 'machines' && selectedMachines.length
               ? '机器采样不等于业务扣量。清除机器筛选后可查看用户或套餐统计。'
               : selectedUsers.length > 100 || selectedPackages.length > 100
                 ? '一次最多比较 100 个用户或套餐，请缩小选项范围。'
@@ -258,34 +259,52 @@ export function AdminOverview() {
         }
       }
       if (dimension === 'machines') {
-        const settled = await Promise.allSettled(selectedMachines.map((id) => {
-          const params = new URLSearchParams({ server: id, days: period === '7d' ? '7' : '30' })
-          return apiGet<MachineUsageResponse>(`/api/admin/stats/usage/machine?${params}`, options)
-        }))
+        const all = selectedMachines.length === 0
+        const names = new Map(machineOpts.map(item => [item.value, item.label]))
+        let ids = selectedMachines
+        if (all) {
+          const list = await apiList<{id:number;name:string}>('/api/admin/servers', options)
+          ids = list.filter(s => Number.isSafeInteger(s.id) && s.id >= 0).map(s => {
+            const id = String(s.id)
+            names.set(id, s.name || `#${id}`)
+            return id
+          })
+          if (names.has('0') && !ids.includes('0')) ids.unshift('0')
+          ids = [...new Set(ids)]
+        }
+        if (!ids.length) return { rows: [], lines: [], daily: [], range: period === '7d' ? '近 7 天' : '近 30 天', coverage: '暂无已配置、可供比较的机器。' }
         const rows: UsageRow[] = []
-        const lines: Line[] = []
+        const recordedLines: Line[] = []
         let firstResponse: MachineUsageResponse | undefined
         let failed = 0
         let noSamples = 0
         const dayOf = (value: number) => new Date(value * 1000).toLocaleDateString('sv-SE')
-        settled.forEach((res, i) => {
-          if (res.status !== 'fulfilled' || !res.value?.report) { failed++; return }
-          firstResponse ||= res.value
-          const { report } = res.value
-          if (!report.coverage_start) { noSamples++; return }
-          const id = selectedMachines[i]
-          const name = machineOpts.find((option) => option.value === id)?.label || `#${id}`
-          const up = Number(report.up)
-          const down = Number(report.down)
-          rows.push({ id: Number(id), name, up, down, total: up + down })
-          lines.push({ name, days: report.days || [] })
-        })
-        if (!firstResponse) throw new Error('读取机器用量失败')
+        for (let offset=0; offset<ids.length && !request.signal.aborted; offset+=4) {
+          const batch = ids.slice(offset,offset+4)
+          const settled = await Promise.allSettled(batch.map(id => {
+            const params = new URLSearchParams({ server: id, days: period === '7d' ? '7' : '30' })
+            return apiGet<MachineUsageResponse>(`/api/admin/stats/usage/machine?${params}`, options)
+          }))
+          settled.forEach((res,i) => {
+            if (res.status !== 'fulfilled' || !res.value?.report) { failed++; return }
+            const { report } = res.value
+            firstResponse ||= res.value
+            if (!report.coverage_start) { noSamples++; return }
+            const up = Number(report.up), down = Number(report.down)
+            if (!Number.isFinite(up) || !Number.isFinite(down)) { failed++; return }
+            const id = batch[i], name = names.get(id) || `#${id}`
+            rows.push({ id: Number(id), name, up, down, total: up + down })
+            recordedLines.push({ name, days: report.days || [] })
+          })
+        }
+        if (!firstResponse || failed === ids.length) throw new Error('读取机器用量失败，请重试')
+        const daily = addRecordedDays(recordedLines)
+        const aggregate = recordedLines.length > 6
         return {
-          rows, lines, daily: addRecordedDays(lines),
+          rows, lines: aggregate ? [{ name: '已采样机器合计', days: daily }] : recordedLines, daily,
           range: joinDate(dayOf(firstResponse.from), dayOf(firstResponse.to)),
           coverage: `机器用户归因采样保留 ${firstResponse.retention_days} 天，不是网卡或厂商计费数据。`,
-          note: [failed ? `${failed} 台读取失败` : '', noSamples ? `${noSamples} 台无采样` : ''].filter(Boolean).join('；'),
+          note: [all ? `已查询全部 ${ids.length} 台机器` : '', failed ? `${failed} 台读取失败，未计入合计` : '', noSamples ? `${noSamples} 台无采样，不按零计` : '', aggregate ? '曲线显示已采样机器合计，排行榜保留每台机器' : ''].filter(Boolean).join('；'),
         }
       }
 

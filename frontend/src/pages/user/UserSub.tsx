@@ -60,6 +60,12 @@ interface UserPlan {
   auto_renew?: boolean
 }
 
+const planStatusText: Record<string, string> = {
+  active: '生效中', queued: '待生效', expired: '已过期', exhausted: '已用尽',
+  revoked: '已撤销', refunded: '已退款', cancelled: '已取消',
+}
+const planStatusLabel = (status: string) => Object.prototype.hasOwnProperty.call(planStatusText, status) ? planStatusText[status] : '状态未知'
+
 interface SubFormatLinks {
   default?: string
   clash?: string
@@ -136,6 +142,8 @@ export function UserSub() {
   const navigate = useNavigate()
 
   const [plans, setPlans] = useState<UserPlan[]>([])
+  const activePlans = plans.filter(plan => plan.status === 'active' || plan.status === 'queued').sort((a,b) => Number(a.status === 'queued') - Number(b.status === 'queued'))
+  const pastPlans = plans.filter(plan => plan.status !== 'active' && plan.status !== 'queued').sort((a,b) => (b.expiry_at || 0) - (a.expiry_at || 0))
   const [sub, setSub] = useState<SubInfo | null>(null)
   const [proxyAcc, setProxyAcc] = useState<ProxyAccount | null>(null)
   const [proxies, setProxies] = useState<UserProxyItem[]>([])
@@ -406,7 +414,7 @@ export function UserSub() {
       {/* 套餐卡片 */}
       <section className="space-y-2.5">
         <h2 className="text-sm font-semibold">我的套餐</h2>
-        {plans.length === 0 ? (
+        {activePlans.length === 0 ? (
           <EmptyState
             title="暂无有效套餐"
             description="前往积分商城开通套餐后，即可获取订阅地址与节点。"
@@ -418,10 +426,10 @@ export function UserSub() {
           />
         ) : (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {plans.map((p) => {
+            {activePlans.map((p) => {
               const pct =
                 p.traffic_limit > 0
-                  ? Math.min(100, Math.round((p.used / p.traffic_limit) * 100))
+                  ? Math.max(0, Math.min(100, (p.used / p.traffic_limit) * 100))
                   : 0
               return (
                 <Card key={p.id} className="flex flex-col justify-between p-4">
@@ -435,12 +443,14 @@ export function UserSub() {
                         </div>
                       </div>
                       <Badge variant={p.status === 'active' ? 'ok' : 'warn'}>
-                        {p.status === 'active' ? '生效中' : p.status === 'queued' ? '待生效' : p.status}
+                        {planStatusLabel(p.status)}
                       </Badge>
                     </div>
-                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                    {p.traffic_limit > 0 && <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted" role="progressbar"
+                      aria-label={p.name + '已用流量'} aria-valuemin={0} aria-valuemax={100}
+                      aria-valuenow={Math.round(pct * 100) / 100} aria-valuetext={`已用 ${formatBytes(p.used)}，总额 ${formatBytes(p.traffic_limit)}`}>
                       <div className="h-full rounded-full bg-primary" style={{ width: `${pct}%` }} />
-                    </div>
+                    </div>}
                     <dl className="grid grid-cols-2 gap-2 text-xs">
                       <div>
                         <dt className="text-muted-foreground">最终到期</dt>
@@ -475,6 +485,17 @@ export function UserSub() {
             })}
           </div>
         )}
+        {pastPlans.length > 0 && <details className="rounded-lg border border-border bg-card">
+          <summary className="cursor-pointer px-4 py-3 text-sm font-medium">历史套餐（{pastPlans.length}）</summary>
+          <ul className="divide-y divide-border border-t border-border px-4">
+            {pastPlans.map(p => <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm">
+              <div className="min-w-0 break-words"><strong>{p.name}</strong>
+                <p className="text-xs text-muted-foreground">已用 {formatBytes(p.used)}{p.expiry_at ? ` · 到期 ${formatDate(p.expiry_at)}` : ''}</p>
+              </div>
+              <Badge variant="outline">{planStatusLabel(p.status)}</Badge>
+            </li>)}
+          </ul>
+        </details>}
       </section>
 
       {/* 订阅地址 + 复制完整配置 + 通用代理凭据 */}

@@ -407,10 +407,19 @@ export function AdminSingbox() {
   if (error && inbounds.length === 0) return <ErrorState message={error} onRetry={load} />
 
   const serverMap = new Map(servers.map((s) => [s.id, s.name]))
+  const inboundServerName = (id: number) => id === 0 ? '面板本机' : serverMap.get(id) || `服务器 #${id}（未找到配置）`
   const tlsMap = new Map(tlsList.map((t) => [t.id, t.name]))
   const egressMap = new Map(egresses.map((e) => [e.id, e]))
 
-  const visibleInbounds = inbounds.filter(i => (inboundScope===null || (i.server_id||0)===inboundScope) && (!inboundSearch.trim() || [i.tag,i.type,serverMap.get(i.server_id||0)].some(x=>String(x||'').toLowerCase().includes(inboundSearch.trim().toLowerCase()))))
+  const visibleInbounds = inbounds.filter(i => (inboundScope===null || (i.server_id||0)===inboundScope) && (!inboundSearch.trim() || [i.tag,i.type,inboundServerName(i.server_id||0)].some(x=>String(x||'').toLowerCase().includes(inboundSearch.trim().toLowerCase()))))
+  const inboundByServer = new Map<number, SbInbound[]>()
+  for (const item of visibleInbounds) {
+    const id = item.server_id || 0
+    const bucket = inboundByServer.get(id) || []
+    bucket.push(item)
+    inboundByServer.set(id, bucket)
+  }
+  const visibleServerGroups = [...new Set([0, ...servers.map(s => s.id), ...inboundByServer.keys()])].filter(id => inboundByServer.has(id))
   const trace = (ib: SbInbound) => {
     const labels: string[] = [], seen=new Set<number>()
     let row:SbInbound|undefined=ib
@@ -599,11 +608,17 @@ export function AdminSingbox() {
               }
             />
           ) : (
-            <Card className="divide-y divide-border">
-              {visibleInbounds.map((item) => (
+            <div className="space-y-3">
+              {visibleServerGroups.map(serverId => (
+                <Card role="region" aria-label={inboundServerName(serverId)} key={serverId} className="divide-y divide-border">
+                  <div className="flex flex-wrap items-center gap-2 bg-muted/50 px-3 py-2">
+                    <h2 className="min-w-0 break-words text-sm font-semibold">{inboundServerName(serverId)}</h2>
+                    <Badge variant="outline" className="ml-auto tabular-nums">{inboundByServer.get(serverId)!.length} 个入站</Badge>
+                  </div>
+              {inboundByServer.get(serverId)!.map((item) => (
                 <div
                   key={item.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
                 >
                   <div className="flex min-w-0 items-center gap-3">
                     <Checkbox
@@ -622,13 +637,6 @@ export function AdminSingbox() {
                         <span className="text-sm font-semibold">{item.tag}</span>
                         <Badge variant="outline">{(item.type || 'unknown').toUpperCase()}</Badge>
                         <span className="font-mono text-muted-foreground">:{item.listen_port}</span>
-                        {item.server_id ? (
-                          <Badge variant="default">
-                            {serverMap.get(item.server_id) || `服务器 #${item.server_id}`}
-                          </Badge>
-                        ) : (
-                          <Badge variant="default">面板本机</Badge>
-                        )}
                         {item.tls_id ? (
                           <Badge variant="info">
                             TLS: {tlsMap.get(item.tls_id) || `#${item.tls_id}`}
@@ -661,6 +669,9 @@ export function AdminSingbox() {
                         </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
+                        <DropdownMenuItem onSelect={() => navigate(`/admin/setup?from=singbox&inbound=${item.id}`)}>
+                          <Compass className="h-3.5 w-3.5" /> 打开此入站的配置向导
+                        </DropdownMenuItem>
                         <DropdownMenuItem onClick={() => cloneInboundDisabled(item)}>
                           <Copy className="h-3.5 w-3.5" /> 克隆（默认停用）
                         </DropdownMenuItem>
@@ -688,7 +699,9 @@ export function AdminSingbox() {
                   </div>
                 </div>
               ))}
-            </Card>
+                </Card>
+              ))}
+            </div>
           )}
         </TabsContent>
 

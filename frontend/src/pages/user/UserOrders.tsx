@@ -63,7 +63,7 @@ const RR_STATUS: Record<string, { label: string; variant: 'ok' | 'warn' | 'dange
   rejected: { label: '已驳回', variant: 'danger' },
 }
 
-export function UserOrders() {
+export function UserOrders({ embedded = false }: { embedded?: boolean } = {}) {
   const toast = useToast()
   const [tab, setTab] = useState<'orders' | 'refunds'>('orders')
   const [orders, setOrders] = useState<UserOrder[]>([])
@@ -138,7 +138,7 @@ export function UserOrders() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-3">
+      {!embedded && <div className="flex items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">我的订单</h1>
           <p className="text-xs text-muted-foreground">查看套餐购买记录与退款申请进度</p>
@@ -146,7 +146,7 @@ export function UserOrders() {
         <Button variant="outline" size="sm" onClick={load}>
           <RefreshCw className="h-3.5 w-3.5" /> 刷新
         </Button>
-      </div>
+      </div>}
 
       <div className="flex items-center gap-1 border-b border-border pb-2">
         <button
