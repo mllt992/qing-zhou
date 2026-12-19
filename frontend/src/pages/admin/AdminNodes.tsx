@@ -289,7 +289,7 @@ export function AdminNodes() {
 
         <TabsContent value="topology" className="space-y-3">
           <Card className="space-y-3 p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2"><label className="flex items-center gap-2 text-sm font-medium">当前节点组<Select value={String(selectedGroup)} onChange={e=>setSelectedGroup(e.target.value==='all'?'all':Number(e.target.value))}><option value="all">全部节点</option>{groups.map(g=><option key={g.id} value={g.id}>{g.name}</option>)}</Select></label><Button variant="ghost" size="sm" onClick={()=>setMode('nodes')}>返回节点列表</Button></div>
+            <div className="flex flex-wrap items-center justify-between gap-2"><label className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium">当前节点组<Select containerClassName="max-w-56" value={String(selectedGroup)} onChange={e=>setSelectedGroup(e.target.value==='all'?'all':Number(e.target.value))}><option value="all">全部节点</option>{groups.map(g=><option key={g.id} value={g.id}>{g.name}</option>)}</Select></label><Button variant="ghost" onClick={()=>setMode('nodes')}>返回节点列表</Button></div>
             <div className="divide-y divide-border">{visibleNodes.map(n=><article key={n.id} className="space-y-1.5 py-2.5"><strong className="text-sm">{n.name}</strong><ol aria-label={n.name+' 链路方向'} className="flex flex-wrap items-center gap-1.5">{trace(n).map((hop,i)=><li key={i} className="flex items-center gap-1.5 break-all text-xs">{i>0&&<ArrowRight size={13} aria-hidden="true"/>}<span className="rounded-md bg-muted px-2 py-1">{hop}</span></li>)}</ol></article>)}</div>
             {!visibleNodes.length&&<EmptyState title="当前分组下暂无链路"/>}
           </Card>

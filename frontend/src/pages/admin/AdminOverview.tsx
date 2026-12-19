@@ -1,3 +1,4 @@
+import { FilterChoices } from '@/components/shared/FilterChoices'
 import { AdminUpstreamOverview56 } from "./AdminUpstreamOverview56"
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -38,7 +39,7 @@ interface OverviewStats {
 interface PackageStat {
   package_id: number
   name: string
-  enabled?: boolean
+  enabled: boolean
   orders?: number
   revenue?: number
   traffic?: number
@@ -146,6 +147,8 @@ export function AdminOverview() {
   const [overviewRange, setOverviewRange] = useState<OverviewRange>()
   const [overview, setOverview] = useState<OverviewStats | null>(null)
   const [pkgStats, setPkgStats] = useState<PackageStat[]>([])
+  const listedPkgStats = pkgStats.filter(p => p.enabled === true)
+  const totalPackageRevenue = pkgStats.reduce((sum, p) => sum + (p.revenue ?? 0), 0)
   const [dist, setDist] = useState<Record<string, number>>({})
   const [trafficSeries, setTrafficSeries] = useState<Array<{ date: string; up: number; down: number }>>([])
   const [monitorSummary, setMonitorSummary] = useState<{ total: number; online: number }>({ total: 0, online: 0 })
@@ -574,37 +577,35 @@ export function AdminOverview() {
             <Card className="lg:col-span-5">
               <CardHeader>
                 <CardTitle>套餐收入与用量概况</CardTitle>
-                <CardDescription>按商品汇总历史订单、积分收入与累计流量</CardDescription>
+                <CardDescription>仅显示在售套餐的历史订单、积分收入与累计流量；收入占比按全部套餐历史收入计算。</CardDescription>
               </CardHeader>
               <CardContent>
-                {packageError ? <ErrorState message="读取套餐经营统计失败" onRetry={()=>loadOverview(ovRange)} /> : pkgStats.length > 0 ? (() => {
-                  const totalRevenue = pkgStats.reduce((sum,p) => sum + (p.revenue ?? 0), 0)
-                  return (
-                    <div className="space-y-3 text-xs">
-                      {pkgStats.map((p) => {
-                        const pct = totalRevenue > 0 && p.revenue != null ? p.revenue / totalRevenue * 100 : null
-                        return (
-                          <div key={p.package_id} className="space-y-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="truncate font-medium">
-                                {p.name}
-                                {p.enabled === false && <Badge variant="default" className="ml-1.5">已下架</Badge>}
-                              </span>
-                              <span className="shrink-0 tabular-nums text-muted-foreground">
-                                {p.orders ?? 0} 单 · <strong className="text-foreground">{p.revenue ?? 0}</strong> 积分 · {fmtBytes(p.traffic ?? 0)}
-                              </span>
-                            </div>
-                            <p className="text-muted-foreground">收入占比：{pct == null ? '—' : pct.toLocaleString('zh-CN',{maximumFractionDigits:1}) + '%'} · 份均用量：{p.buckets && p.traffic != null ? fmtBytes(p.traffic / p.buckets) : '—'}</p>
-                            {pct != null && <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted" aria-hidden>
-                              <div className="h-full rounded-full bg-foreground/75" style={{ width: `${Math.min(100,Math.max(0,pct))}%` }} />
-                            </div>}
+                {packageError ? <ErrorState message="读取套餐经营统计失败" onRetry={()=>loadOverview(ovRange)} /> : listedPkgStats.length > 0 ? (
+                  <div className="space-y-3 text-xs">
+                    {listedPkgStats.map((p) => {
+                      const pct = totalPackageRevenue > 0 && p.revenue != null ? p.revenue / totalPackageRevenue * 100 : null
+                      return (
+                        <div key={p.package_id} className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate font-medium">
+                              {p.name}
+                            </span>
+                            <span className="shrink-0 tabular-nums text-muted-foreground">
+                              {p.orders ?? 0} 单 · <strong className="text-foreground">{p.revenue ?? 0}</strong> 积分 · {fmtBytes(p.traffic ?? 0)}
+                            </span>
                           </div>
-                        )
-                      })}
-                    </div>
-                  )
-                })() : (
-                  <EmptyState title="暂无套餐经营统计" description="产生订单后将自动汇总套餐占比与份均用量。" />
+                          <p className="text-muted-foreground">收入占比：{pct == null ? '—' : pct.toLocaleString('zh-CN',{maximumFractionDigits:1}) + '%'} · 份均用量：{p.buckets && p.traffic != null ? fmtBytes(p.traffic / p.buckets) : '—'}</p>
+                          {pct != null && <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted" aria-hidden>
+                            <div className="h-full rounded-full bg-foreground/75" style={{ width: `${Math.min(100,Math.max(0,pct))}%` }} />
+                          </div>}
+                        </div>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  pkgStats.length > 0
+                    ? <EmptyState title="暂无在售套餐" description="已下架套餐不在此展示，历史收入与订单仍计入统计。" />
+                    : <EmptyState title="暂无套餐经营统计" description="产生订单后将自动汇总套餐占比与份均用量。" />
                 )}
               </CardContent>
             </Card>
@@ -746,9 +747,7 @@ export function AdminOverview() {
               <Card className="min-w-0 p-4">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                   <h2 className="text-sm font-semibold">用量排行</h2>
-                  <Select aria-label="排行排序" className="w-32" value={usageSort} onChange={(e) => setUsageSort(e.target.value as 'total' | 'up' | 'down')}>
-                    <option value="total">按总流量</option><option value="up">按上行</option><option value="down">按下行</option>
-                  </Select>
+                  <FilterChoices label="排行排序" value={usageSort} options={[[ 'total', '总流量' ], [ 'up', '上行' ], [ 'down', '下行' ]]} onChange={setUsageSort} />
                 </div>
                 {filteredUsage.length === 0 ? <EmptyState title="当前筛选条件下暂无流量记录" description="可放宽时间范围或清除筛选条件重试。" /> :
                   <div className="overflow-x-auto">

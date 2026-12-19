@@ -4,10 +4,10 @@ import { apiDelete, apiList, apiPost, apiPut } from '@/api'
 import { formatBytes } from '@/utils/format'
 import { useToast } from '@/contexts/ToastContext'
 import { Card } from '@/components/ui/card'
+import { FilterChoices } from '@/components/shared/FilterChoices'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
-import { Select } from '@/components/ui/select'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Switch } from '@/components/ui/switch'
@@ -269,7 +269,7 @@ export function AdminPackages() {
           <div className="g87-stats">{summary.map(([label, total]) => <div key={label}><small>{label}</small><b>{total}</b></div>)}</div>
           <div className="g87-toolbar items-end">
             <label className="g87-field text-xs">搜索商品<Input placeholder="名称或描述" value={query} onChange={e => setQuery(e.target.value)} /></label>
-            <label className="g87-field text-xs">状态<Select value={statusFilter} onChange={e => setStatusFilter(e.target.value)}><option value="all">全部状态</option><option value="active">正在上架</option><option value="retired">已下架</option></Select></label>
+            <FilterChoices label="商品状态" value={statusFilter} options={[[ 'all', '全部状态' ], ['active', '正在上架'], ['retired', '已下架' ]]} onChange={setStatusFilter} />
           </div>
           {error && <ErrorState message={error} onRetry={load} />}
           {visible.length === 0 ? (

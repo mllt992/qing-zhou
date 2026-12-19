@@ -1,3 +1,4 @@
+import { FilterChoices } from '@/components/shared/FilterChoices'
 import React, { useEffect, useState } from 'react'
 import { UserLedgerSummary56 } from './UserLedgerSummary56'
 import { CreditCard, Gift, RefreshCw } from 'lucide-react'
@@ -146,12 +147,12 @@ export function UserPoints({ embedded = false }: { embedded?: boolean } = {}) {
           </section>
           <p className="text-xs text-muted-foreground">按所选范围统计，仅包含接口返回的最近最多 100 笔记录。</p>
           <UserLedgerSummary56 ledger="积分" entries={filtered.map(row=>({date:row.created_at,label:pointType(row.type),value:delta(row)}))} />
-          <div className="flex flex-wrap items-end gap-2">
-            <label className="grid gap-1 text-xs">收支<Select value={direction} onChange={e=>{setDirection(e.target.value);setPage(1)}}><option value="">全部</option><option value="in">收入</option><option value="out">支出</option></Select></label>
-            <label className="grid gap-1 text-xs">交易类型<Select value={category} onChange={e=>{setCategory(e.target.value);setPage(1)}}><option value="">全部</option>{[...new Set(logs.flatMap(log=>log.type?[log.type]:[]))].map(type=><option key={type} value={type}>{pointType(type)}</option>)}</Select></label>
-            <label className="grid gap-1 text-xs">开始日期<Input type="date" value={from} onChange={e=>{setFrom(e.target.value);setPage(1)}} /></label>
-            <label className="grid gap-1 text-xs">结束日期<Input type="date" value={to} min={from||undefined} onChange={e=>{setTo(e.target.value);setPage(1)}} /></label>
-            <label className="grid gap-1 text-xs">搜索备注<Input type="search" value={keyword} onChange={e=>{setKeyword(e.target.value);setPage(1)}} /></label>
+          <div className="flex min-w-0 flex-wrap items-end gap-2">
+            <FilterChoices showLabel label="收支" value={direction} onChange={value=>{setDirection(value);setPage(1)}} options={[["", "全部"], ["in", "收入"], ["out", "支出"]]} />
+            <label className="grid w-36 min-w-0 gap-1 text-xs">交易类型<Select value={category} onChange={e=>{setCategory(e.target.value);setPage(1)}}><option value="">全部</option>{[...new Set(logs.flatMap(log=>log.type?[log.type]:[]))].map(type=><option key={type} value={type}>{pointType(type)}</option>)}</Select></label>
+            <label className="grid w-36 min-w-0 gap-1 text-xs">开始日期<Input type="date" value={from} onChange={e=>{setFrom(e.target.value);setPage(1)}} /></label>
+            <label className="grid w-36 min-w-0 gap-1 text-xs">结束日期<Input type="date" value={to} min={from||undefined} onChange={e=>{setTo(e.target.value);setPage(1)}} /></label>
+            <label className="grid min-w-44 flex-1 basis-52 gap-1 text-xs sm:flex-none">搜索备注<Input type="search" value={keyword} onChange={e=>{setKeyword(e.target.value);setPage(1)}} /></label>
             <Button variant="ghost" onClick={()=>{setKeyword('');setDirection('');setCategory('');setFrom('');setTo('');setPage(1)}}>清除筛选</Button>
           </div>
           {!filtered.length && <EmptyState title="没有符合条件的积分记录" />}

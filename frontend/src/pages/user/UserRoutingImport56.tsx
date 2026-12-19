@@ -1,3 +1,4 @@
+import { FilterChoices } from '@/components/shared/FilterChoices'
 import { useState } from 'react'
 import { apiPost } from '@/api'
 import { useToast } from '@/contexts/ToastContext'
@@ -60,10 +61,8 @@ export function UserRoutingImport56({ version, allowText, allowURL, onSaved }: {
         <SheetHeader><SheetTitle>导入自定义规则</SheetTitle><SheetDescription>先解析预览，确认后才保存到自己的规则。</SheetDescription></SheetHeader>
         <SheetBody className="space-y-3">
           {!preview && <>
-            <label className="grid gap-1 text-sm">导入来源<Select value={source} onChange={e=>setSource(e.target.value as typeof source)} disabled={busy}>
-              {allowText&&<><option value="text">粘贴文本</option><option value="file">本地文件</option></>}
-              {allowURL&&<option value="url">规则网址</option>}
-            </Select></label>
+            <FilterChoices showLabel label="导入来源" value={source} onChange={value=>setSource(value as typeof source)} disabled={busy}
+              options={[...(allowText ? [['text','粘贴文本'],['file','本地文件']] as const : []), ...(allowURL ? [['url','规则网址']] as const : [])]} />
             {source==='text'&&<label className="grid gap-1 text-sm">规则文本<Textarea rows={6} value={text} onChange={e=>setText(e.target.value)} disabled={busy}/></label>}
             {source==='file'&&<label className="grid gap-1 text-sm">规则文件<Input type="file" onChange={e=>setFile(e.target.files?.[0]??null)} disabled={busy}/></label>}
             {source==='url'&&<label className="grid gap-1 text-sm">规则网址<Input type="url" value={url} onChange={e=>setURL(e.target.value)} disabled={busy}/></label>}
@@ -71,8 +70,10 @@ export function UserRoutingImport56({ version, allowText, allowURL, onSaved }: {
           {preview && <>
             <pre className="net87-pre">{JSON.stringify({统计:preview.stats,样例:preview.sample,提示:preview.issues},null,2)}</pre>
             {preview.rejected&&<p role="alert">{preview.reject_reason||'规则解析未通过'}</p>}
+            <div className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
             <label className="grid gap-1 text-sm">规则名称<Input value={name} onChange={e=>setName(e.target.value)} disabled={busy}/></label>
             <label className="grid gap-1 text-sm">执行动作<Select value={action} onChange={e=>setAction(e.target.value)} disabled={busy}><option value="proxy">走代理</option><option value="direct">直连</option><option value="block">屏蔽</option></Select></label>
+            </div>
           </>}
           {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
         </SheetBody>

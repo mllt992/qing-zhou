@@ -5,9 +5,9 @@ import { cn } from '@/lib/utils'
 /** 语义化、键盘友好的统一下拉选择（h-9，与 Input 等高） */
 export const Select = React.forwardRef<
   HTMLSelectElement,
-  React.SelectHTMLAttributes<HTMLSelectElement>
->(({ className, children, ...props }, ref) => (
-  <div className="relative inline-flex w-full items-center">
+  React.SelectHTMLAttributes<HTMLSelectElement> & { containerClassName?: string }
+>(({ className, containerClassName, children, ...props }, ref) => (
+  <div className={cn("relative inline-flex w-full min-w-0 items-center", containerClassName)}>
     <select
       ref={ref}
       data-slot="select-trigger"
@@ -19,7 +19,7 @@ export const Select = React.forwardRef<
     >
       {children}
     </select>
-    <ChevronDown className="pointer-events-none absolute right-2.5 h-4 w-4 text-muted-foreground" />
+    <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-2.5 h-4 w-4 text-muted-foreground" />
   </div>
 ))
 Select.displayName = 'Select'

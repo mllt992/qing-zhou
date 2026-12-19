@@ -23,7 +23,7 @@ it('shows no inline machine checklist and confirms all eligible machines for the
   expect(screen.queryByText(/已检版本低于发布目标/)).not.toBeInTheDocument()
   expect(pane.queryByRole('checkbox')).not.toBeInTheDocument()
   expect(pane.queryByText('演示甲')).not.toBeInTheDocument()
-  fireEvent.change(pane.getByRole('combobox',{name:'更新组件'}),{target:{value:'probe'}})
+  fireEvent.click(within(pane.getByRole('group',{name:'更新组件'})).getByRole('button',{name:'资源探针'}))
   expect(pane.getByRole('status')).toHaveTextContent('待升级 1 台')
   expect(pane.getByText('探针目标 v0.5.10')).toBeVisible()
   expect(pane.queryByText('演示丙')).not.toBeInTheDocument()

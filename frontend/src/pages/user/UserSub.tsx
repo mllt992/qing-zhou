@@ -557,7 +557,7 @@ export function UserSub() {
                 <div className="grid min-w-0 gap-x-4 gap-y-2 lg:grid-cols-[max-content_minmax(10rem,16rem)] lg:items-end">
                   <div className="min-w-0 space-y-1">
                     <p className="text-xs font-medium" id="subscription-mode-label">分流模式</p>
-                    <div role="group" aria-labelledby="subscription-mode-label" className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-md border border-border bg-card p-0.5">
+                    <div role="group" aria-labelledby="subscription-mode-label" className="inline-flex min-h-9 max-w-full flex-wrap items-center gap-1 rounded-md border border-border bg-card px-0.5">
                       {PROFILE_LABELS.map(item => (
                         <Button key={item.key} type="button" size="sm" variant={activeProfile === item.key ? 'secondary' : 'ghost'}
                           aria-pressed={activeProfile === item.key} className="px-2"
