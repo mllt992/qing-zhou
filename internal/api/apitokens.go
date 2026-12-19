@@ -1,7 +1,10 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"io"
 	"log"
 	"net/http"
 	"strings"
@@ -94,6 +97,45 @@ func (a *API) handleAdminCreateAPIToken(w http.ResponseWriter, r *http.Request) 
 		resp["mcp_config"] = BuildMCPClientConfig(mcpURL, plain)
 	}
 	ok(w, resp)
+}
+
+func (a *API) handleAdminUpdateMCPTokenScopes(w http.ResponseWriter, r *http.Request) {
+	if !a.requireJWTAdmin(w, r) {
+		return
+	}
+	id := int64(atoi(chi.URLParam(r, "id")))
+	var req struct {
+		Scopes   []string `json:"scopes"`
+		Expected []string `json:"expected_mcp_scopes"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	dec.DisallowUnknownFields()
+	if id <= 0 || dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF {
+		fail(w, http.StatusBadRequest, "无效的权限编辑请求")
+		return
+	}
+	scopes, err := store.NormalizeMCPTokenScopes(req.Scopes)
+	if err != nil {
+		fail(w, http.StatusBadRequest, "请选择有效的 MCP 权限")
+		return
+	}
+	expected, err := store.NormalizeMCPTokenScopes(req.Expected)
+	if err != nil {
+		fail(w, http.StatusBadRequest, "缺少有效的原始 MCP 权限，请重新打开编辑")
+		return
+	}
+	scopes, err = a.st.UpdateMCPTokenScopes(id, scopes, expected)
+	if errors.Is(err, sql.ErrNoRows) {
+		fail(w, http.StatusConflict, "MCP 令牌不存在、不可用或已变更，请刷新后重试")
+		return
+	}
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "更新 MCP 权限失败")
+		return
+	}
+	uid, _ := r.Context().Value(ctxUserID).(int64)
+	log.Printf("audit: api_token mcp scopes updated id=%d scopes=%v by=%d", id, scopes, uid)
+	ok(w, J{"id": id, "scopes": scopes})
 }
 
 // handleAdminRevokeAPIToken DELETE /api/admin/tokens/{id}

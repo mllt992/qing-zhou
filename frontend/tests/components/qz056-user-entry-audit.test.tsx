@@ -133,6 +133,25 @@ describe('v0.5.6 用户入口真实 API 合同', () => {
     expect(m.apiPost).toHaveBeenLastCalledWith('/api/user/email', { email: 'new@example.invalid' })
   })
 
+  it('个人中心可编辑并清空昵称和联系方式，不改变登录信息或 Bot 绑定', async () => {
+    const old = { nickname: '原昵称', contact_qq: '12345', contact_wechat: 'old-wx', contact_telegram: '' }
+    m.apiGet.mockImplementation(async (path: string) => path === '/api/user/profile' ? old : [])
+    m.apiPut.mockImplementation(async (_path: string, patch) => ({ ...old, ...patch }))
+    render(<UserAccount/>)
+    const nickname = await screen.findByLabelText('昵称')
+    expect(nickname).toHaveValue('原昵称')
+    fireEvent.change(nickname, { target: { value: ' 新昵称 ' } })
+    fireEvent.change(screen.getByLabelText('QQ'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('Telegram'), { target: { value: '@my_name' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存资料' }))
+    await waitFor(() => expect(m.apiPut).toHaveBeenCalledWith('/api/user/profile', { nickname: '新昵称', contact_qq: '', contact_telegram: '@my_name' }))
+    await waitFor(() => expect(nickname).toHaveValue('新昵称'))
+    expect(screen.getByLabelText('微信')).toHaveValue('old-wx')
+    expect(screen.getByText('测试账号')).toBeVisible()
+    expect(m.fetchMe).toHaveBeenCalledTimes(1)
+    expect(m.apiPost).not.toHaveBeenCalled()
+  })
+
   it('账户认证绑定和 Telegram 绑定读取各自不同链接字段', async () => {
     m.apiPost.mockImplementation(async (path: string) => path.includes('telegram') ? { url: 'https://t.me/fake?start=fixture' } : { authorization_url: '#bind-fixture' })
     render(<UserAccount/>)
@@ -142,6 +161,45 @@ describe('v0.5.6 用户入口真实 API 合同', () => {
     fireEvent.click(screen.getByRole('button', { name: '前往认证中心绑定' }))
     await waitFor(() => expect(window.location.hash).toBe('#bind-fixture'))
     expect(m.apiPost).toHaveBeenCalledWith('/api/user/oauth2/bind', { password: 'fixture-pw' })
+  })
+
+  it('解绑需单独确认并验证本地密码，失败后保留绑定，成功后回到绑定入口', async () => {
+    m.apiGet.mockImplementation(async (path: string) => path === '/api/user/oauth2'
+      ? { enabled: true, name: '测试认证中心', bound: true, can_unbind: true }
+      : [])
+    m.apiPost.mockRejectedValueOnce(new Error('当前本地密码错误'))
+      .mockResolvedValueOnce({ enabled: true, name: '测试认证中心', bound: false, can_unbind: false })
+    render(<UserAccount />)
+    const trigger = await screen.findByRole('button', { name: '解绑', exact: true })
+    fireEvent.click(trigger)
+    let modal = within(await screen.findByRole('dialog', { name: '解绑认证中心' }))
+    fireEvent.click(modal.getByRole('button', { name: '取消' }))
+    expect(m.apiPost).not.toHaveBeenCalled()
+    fireEvent.click(trigger)
+    modal = within(await screen.findByRole('dialog', { name: '解绑认证中心' }))
+    const password = modal.getByLabelText('本地登录密码')
+    const submit = modal.getByRole('button', { name: '确认解绑' })
+    expect(submit).toBeDisabled()
+    fireEvent.change(password, { target: { value: 'wrong' } })
+    fireEvent.click(submit)
+    expect(await modal.findByRole('alert')).toHaveTextContent('当前本地密码错误')
+    expect(password).toHaveValue('')
+    expect(screen.getByText('已绑定，可使用认证中心登录此账号')).toBeInTheDocument()
+    fireEvent.change(password, { target: { value: 'confirmed-local' } })
+    fireEvent.click(modal.getByRole('button', { name: '确认解绑' }))
+    await screen.findByRole('button', { name: '前往认证中心绑定' })
+    expect(m.apiPost).toHaveBeenLastCalledWith('/api/user/oauth2/unbind', { password: 'confirmed-local', confirm: true })
+    expect(screen.queryByRole('dialog', { name: '解绑认证中心' })).not.toBeInTheDocument()
+  })
+
+  it.each([true,false])('仅第三方登录时不允许解绑，按是否真实支持邮件重置提示 (%s)', async canReset => {
+    m.apiGet.mockImplementation(async (path: string) => path === '/api/user/oauth2'
+      ? { enabled: true, name: '测试认证中心', bound: true, can_unbind: false, can_reset_local_password: canReset }
+      : [])
+    render(<UserAccount />)
+    expect(await screen.findByRole('button', { name: '解绑', exact: true })).toBeDisabled()
+    expect(screen.getByText(canReset ? /通过登录页「找回密码」用已验证邮箱/ : /请联系管理员重置本地密码/)).toBeVisible()
+    expect(m.apiPost).not.toHaveBeenCalled()
   })
 
   it('工单只请求对应端点，错误不显示假空状态，详情可由原生按钮进入', async () => {

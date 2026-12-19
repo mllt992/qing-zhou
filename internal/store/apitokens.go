@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -199,6 +200,70 @@ func (s *Store) ListAPITokens() ([]*APIToken, error) {
 		out = append(out, &t)
 	}
 	return out, rows.Err()
+}
+
+// NormalizeMCPTokenScopes validates and sorts MCP grants for comparing snapshots.
+func NormalizeMCPTokenScopes(scopes []string) ([]string, error) {
+	normalized, err := normalizeScopes(scopes)
+	if err != nil {
+		return nil, err
+	}
+	for _, scope := range normalized {
+		if !strings.HasPrefix(scope, "mcp:") {
+			return nil, errors.New("仅允许修改 MCP 权限")
+		}
+	}
+	slices.Sort(normalized)
+	return normalized, nil
+}
+
+// UpdateMCPTokenScopes changes only the MCP grants of an active MCP credential.
+// REST grants and the credential itself are untouched.
+func (s *Store) UpdateMCPTokenScopes(id int64, scopes, expected []string) ([]string, error) {
+	normalized, err := NormalizeMCPTokenScopes(scopes)
+	if err != nil {
+		return nil, err
+	}
+	expected, err = NormalizeMCPTokenScopes(expected)
+	if err != nil {
+		return nil, err
+	}
+	var previous string
+	const active = "revoked_at=0 AND (expires_at=0 OR expires_at>?) AND EXISTS (SELECT 1 FROM users WHERE users.id=api_tokens.created_by AND role='admin' AND status='active')"
+	err = s.db.QueryRow("SELECT scopes FROM api_tokens WHERE id=? AND "+active, id, time.Now().Unix()).Scan(&previous)
+	if err != nil {
+		return nil, err
+	}
+	old := parseScopesJSON(previous)
+	var oldMCP, oldREST []string
+	for _, scope := range old {
+		if strings.HasPrefix(scope, "mcp:") {
+			oldMCP = append(oldMCP, scope)
+		} else {
+			oldREST = append(oldREST, scope)
+		}
+	}
+	oldMCP, err = NormalizeMCPTokenScopes(oldMCP)
+	if err != nil || !slices.Equal(oldMCP, expected) {
+		return nil, sql.ErrNoRows
+	}
+	normalized = append(normalized, oldREST...)
+	raw, err := scopesJSON(normalized)
+	if err != nil {
+		return nil, err
+	}
+	res, err := s.db.Exec("UPDATE api_tokens SET scopes=? WHERE id=? AND scopes=? AND "+active, raw, id, previous, time.Now().Unix())
+	if err != nil {
+		return nil, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if n == 0 {
+		return nil, sql.ErrNoRows
+	}
+	return normalized, nil
 }
 
 // RevokeAPIToken marks a token revoked. Idempotent.

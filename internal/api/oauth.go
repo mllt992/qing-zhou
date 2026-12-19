@@ -294,6 +294,7 @@ func (a *API) startOAuth(w http.ResponseWriter, r *http.Request, bind bool) {
 			return
 		}
 		state.UserID = u.ID
+		state.BindRevision = u.OAuthBindRevision
 		state.SessionID, _ = r.Context().Value(ctxJti).(string)
 		if state.SessionID == "" {
 			fail(w, 403, "请使用浏览器登录会话")
@@ -359,7 +360,12 @@ func (a *API) handleUserOAuth(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "读取绑定失败")
 		return
 	}
-	ok(w, J{"enabled": c.Enabled, "name": c.Name, "bound": binding != nil})
+	canUnbind := binding != nil && u.Status == "active" && u.PasswordHash != "" && u.PasswordHash != "!oauth2"
+	ok(w, J{
+		"enabled": c.Enabled, "name": c.Name, "bound": binding != nil,
+		"can_unbind":               canUnbind,
+		"can_reset_local_password": a.mailerConfigured() && u.EmailVerified && u.Email.Valid,
+	})
 }
 
 func (a *API) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
@@ -463,7 +469,7 @@ func (a *API) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			user, err := a.st.UserByID(state.UserID)
-			if err != nil || user == nil || user.PasswordHash != "!oauth2" || !a.mailerConfigured() {
+			if err != nil || user == nil || user.PasswordHash != "!oauth2" || user.OAuthBindRevision != state.BindRevision || !a.mailerConfigured() {
 				finish("account")
 				return
 			}
@@ -474,7 +480,7 @@ func (a *API) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, dest+"?email_sent=1", http.StatusSeeOther)
 			return
 		}
-		if a.st.BindOAuthIdentity(ctx, state.UserID, c.Issuer, id.Subject) != nil {
+		if a.st.BindOAuthIdentityAtRevision(ctx, state.UserID, c.Issuer, id.Subject, state.BindRevision) != nil {
 			finish("binding")
 			return
 		}

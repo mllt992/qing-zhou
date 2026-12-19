@@ -122,6 +122,7 @@ func adminUserViewWithWindow(u *store.User, groupIDs []int64, buckets []*store.B
 	v := J{
 		"id":             u.ID,
 		"username":       u.Username,
+		"nickname":       u.Nickname,
 		"email":          nsOr(u.Email),
 		"role":           u.Role,
 		"status":         u.Status,
@@ -288,6 +289,7 @@ func (a *API) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		// Admin note. Pointer so an older client that omits the field keeps the
 		// existing note instead of clearing it; "" from a new client clears it.
 		Remark *string `json:"remark"`
+		store.UserProfilePatch
 		// Address rebind on the admin's authority (see AdminSetUserEmail). Pointer
 		// for the same reason as Remark; "" unbinds. This exists because the user's
 		// own rebind (handleBindEmail) mails a confirmation link to the NEW address
@@ -347,6 +349,18 @@ func (a *API) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		changeEmail = newEmail != cur
 	}
 
+	profile := req.UserProfilePatch
+	if !profile.Empty() {
+		if kind, _ := r.Context().Value(ctxAuthKind).(string); kind == "api_token" {
+			fail(w, http.StatusForbidden, "账号资料只能通过管理面板修改")
+			return
+		}
+		if err := normalizeProfile(&profile); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+
 	var newRemark string
 	if req.Remark != nil {
 		newRemark = strings.TrimSpace(*req.Remark)
@@ -366,6 +380,22 @@ func (a *API) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// ---- writes ----
+
+	if !profile.Empty() && req.Password == nil && req.Email == nil && req.Remark == nil &&
+		req.Status == nil && req.GroupIDs == nil && !req.ResetTraffic &&
+		req.ManualEnabled == nil && req.ManualTraffic == nil && req.ManualExpiry == nil &&
+		req.TrafficLimit == nil && req.ExpiryAt == nil {
+		// A profile-only edit never provisions, syncs or recomputes subscriptions.
+		if err := a.st.SetUserProfile(id, profile); err != nil {
+			fail(w, http.StatusInternalServerError, "保存账号资料失败")
+			return
+		}
+		if profile.Nickname != nil {
+			u.Nickname = *profile.Nickname
+		}
+		ok(w, a.adminUserViewLoadGroups(u))
+		return
+	}
 
 	// Optional password reset (logs the user out everywhere).
 	if req.Password != nil && *req.Password != "" {
@@ -447,6 +477,12 @@ func (a *API) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	// session exists, not the user's status). Re-login is blocked by handleLogin.
 	if status == "banned" {
 		_ = a.st.DeleteUserSessions(id)
+	}
+	if !profile.Empty() {
+		if err := a.st.SetUserProfile(id, profile); err != nil {
+			fail(w, http.StatusInternalServerError, "保存账号资料失败")
+			return
+		}
 	}
 	a.invalidateLinks(id)
 	a.sbRebuildLog()
@@ -546,6 +582,13 @@ func (a *API) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "读取套餐失败")
 		return
 	}
+	// Machine tokens with users:read can use this list as before, but only
+	// browser administrators receive even the binding boolean. Do not put it
+	// into the shared user view used by other routes and MCP.
+	var telegramBound map[int64]bool
+	if kind, _ := r.Context().Value(ctxAuthKind).(string); kind != "api_token" {
+		telegramBound, _ = a.st.TelegramBoundUserIDs(ids) // nil on failure means unknown; omit the indicator
+	}
 	win := a.st.UserOnlineWindowSec()
 	out := make([]J, 0, len(users))
 	for _, u := range users {
@@ -555,7 +598,11 @@ func (a *API) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
 		if bs == nil {
 			bs = []*store.Bucket{}
 		}
-		out = append(out, adminUserViewWithWindow(u, groups[u.ID], bs, win))
+		view := adminUserViewWithWindow(u, groups[u.ID], bs, win)
+		if telegramBound != nil {
+			view["telegram_bot_bound"] = telegramBound[u.ID]
+		}
+		out = append(out, view)
 	}
 	ok(w, out)
 }

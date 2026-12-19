@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -52,6 +53,33 @@ func scanTelegramBind(sc scanner) (*TelegramBind, error) {
 
 func (s *Store) TelegramBindByUser(userID int64) (*TelegramBind, error) {
 	return scanTelegramBind(s.db.QueryRow(`SELECT `+telegramBindCols+` FROM telegram_binds WHERE user_id=?`, userID))
+}
+
+// TelegramBoundUserIDs only reads membership, never Telegram identity or contacts.
+// This is a page-sized batch query for the administrator account list.
+func (s *Store) TelegramBoundUserIDs(userIDs []int64) (map[int64]bool, error) {
+	bound := make(map[int64]bool, len(userIDs))
+	if len(userIDs) == 0 {
+		return bound, nil
+	}
+	args := make([]any, len(userIDs))
+	for i, uid := range userIDs {
+		args[i] = uid
+	}
+	in := strings.TrimSuffix(strings.Repeat("?,", len(args)), ",")
+	rows, err := s.db.Query(`SELECT user_id FROM telegram_binds WHERE user_id IN (`+in+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		bound[id] = true
+	}
+	return bound, rows.Err()
 }
 
 func (s *Store) TelegramBindByTelegramID(telegramID int64) (*TelegramBind, error) {

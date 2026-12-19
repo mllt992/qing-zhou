@@ -307,6 +307,7 @@ func userView(u *store.User) J {
 	return J{
 		"id":                    u.ID,
 		"username":              u.Username,
+		"nickname":              u.Nickname,
 		"email":                 email,
 		"email_verified":        u.EmailVerified,
 		"email_change_via_oidc": u.PasswordHash == "!oauth2",

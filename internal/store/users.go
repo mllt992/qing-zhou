@@ -21,13 +21,18 @@ var ErrCredsResetCooldown = errors.New("节点凭据重置冷却中")
 const NoCredsResetCooldown int64 = math.MaxInt64
 
 type User struct {
-	ID            int64
-	Username      string
-	Email         sql.NullString
-	PasswordHash  string
-	Role          string
-	Status        string
-	EmailVerified bool
+	ID                int64
+	Username          string
+	Nickname          string // Optional presentation label; never an authentication identifier.
+	ContactQQ         string
+	ContactWeChat     string
+	ContactTelegram   string
+	Email             sql.NullString
+	PasswordHash      string
+	OAuthBindRevision int64 `json:"-"`
+	Role              string
+	Status            string
+	EmailVerified     bool
 	// EmailGateExempt is a persisted compatibility decision made at account
 	// admission/migration time. It must not be inferred from a later purchase.
 	EmailGateExempt bool
@@ -71,7 +76,7 @@ const userCols = `id, username, email, password_hash, role, status, email_verifi
 	client_id, client_name, client_uuid, client_secret, sub_token, current_plan_id,
 	traffic_limit, used_up, used_down, expiry_at, created_at, updated_at,
 	last_online_at, sub_last_fetched_at, sub_last_format, sub_last_client,
-	creds_reset_at, proxy_username, proxy_password, proxy_expires_at, remark`
+	creds_reset_at, proxy_username, proxy_password, proxy_expires_at, remark, nickname, contact_qq, contact_wechat, contact_telegram, oauth_bind_revision`
 
 type scanner interface{ Scan(...any) error }
 
@@ -82,7 +87,7 @@ func scanUser(sc scanner) (*User, error) {
 		&u.ClientSecret, &u.SubToken, &u.CurrentPlanID, &u.TrafficLimit,
 		&u.UsedUp, &u.UsedDown, &u.ExpiryAt, &u.CreatedAt, &u.UpdatedAt, &u.LastOnlineAt,
 		&u.SubLastFetchedAt, &u.SubLastFormat, &u.SubLastClient,
-		&u.CredsResetAt, &u.ProxyUsername, &u.ProxyPassword, &u.ProxyExpiresAt, &u.Remark)
+		&u.CredsResetAt, &u.ProxyUsername, &u.ProxyPassword, &u.ProxyExpiresAt, &u.Remark, &u.Nickname, &u.ContactQQ, &u.ContactWeChat, &u.ContactTelegram, &u.OAuthBindRevision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -406,6 +411,28 @@ func (s *Store) DeleteUser(id int64) error {
 	return tx.Commit()
 }
 
+// UserProfilePatch keeps omission distinct from clearing a field.
+type UserProfilePatch struct {
+	Nickname        *string `json:"nickname"`
+	ContactQQ       *string `json:"contact_qq"`
+	ContactWeChat   *string `json:"contact_wechat"`
+	ContactTelegram *string `json:"contact_telegram"`
+}
+
+func (p UserProfilePatch) Empty() bool {
+	return p.Nickname == nil && p.ContactQQ == nil && p.ContactWeChat == nil && p.ContactTelegram == nil
+}
+
+// SetUserProfile changes cosmetic and contact data only. COALESCE preserves
+// omitted fields without racing another editor who changes a different field.
+func (s *Store) SetUserProfile(id int64, p UserProfilePatch) error {
+	_, err := s.db.Exec(`UPDATE users SET
+		nickname=COALESCE(?,nickname), contact_qq=COALESCE(?,contact_qq),
+		contact_wechat=COALESCE(?,contact_wechat), contact_telegram=COALESCE(?,contact_telegram),
+		updated_at=? WHERE id=?`, p.Nickname, p.ContactQQ, p.ContactWeChat, p.ContactTelegram, time.Now().Unix(), id)
+	return err
+}
+
 // SetUserRemark stores the admin's note on an account. It is deliberately its
 // own statement rather than a field on AdminUpdateUser: the note is pure panel
 // metadata, so it must not be able to fail (or roll back) an edit that also
@@ -536,8 +563,8 @@ func (s *Store) ListUsers(search string, limit int) ([]*User, error) {
 	if search != "" {
 		// The remark is searchable too: an admin who writes "公司同事张三" on an
 		// account expects to find it by that, not only by the login name.
-		q += ` WHERE username LIKE ? OR email LIKE ? OR remark LIKE ?`
-		args = append(args, "%"+search+"%", "%"+search+"%", "%"+search+"%")
+		q += ` WHERE username LIKE ? OR email LIKE ? OR remark LIKE ? OR nickname LIKE ?`
+		args = append(args, "%"+search+"%", "%"+search+"%", "%"+search+"%", "%"+search+"%")
 	}
 	q += ` ORDER BY id DESC LIMIT ?`
 	args = append(args, limit)

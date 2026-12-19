@@ -329,7 +329,7 @@ func (a *API) handleBindEmail(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "请联系管理员恢复认证中心后重试")
 			return
 		}
-		a.oauthAuthorization(w, r, c, store.OAuthState{UserID: u.ID, SessionID: jti, EmailChange: email})
+		a.oauthAuthorization(w, r, c, store.OAuthState{UserID: u.ID, SessionID: jti, EmailChange: email, BindRevision: u.OAuthBindRevision})
 		return
 	}
 	if !auth.CheckPassword(u.PasswordHash, req.Password) {

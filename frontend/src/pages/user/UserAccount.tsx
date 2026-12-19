@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { KeyRound, Mail, Monitor, Palette, Send, ShieldCheck, Trash2 } from 'lucide-react'
 import { apiGet, apiPost, apiPut } from '@/api'
 import { copyText } from '@/utils/clipboard'
@@ -12,7 +12,10 @@ import { Input, SecretInput } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { PaletteDialog } from '@/components/shared/PaletteDialog'
+import { contacts, diffProfile, isPrivateProfile, type PrivateProfile } from '@/utils/userProfile'
 
 interface SessionItem {
   id: string | number
@@ -24,7 +27,7 @@ interface SessionItem {
 }
 
 type TelegramInfo = { enabled?: boolean; bound?: boolean; username?: string; telegram_id?: number; bound_at?: number; notify_expiry?: boolean; notify_traffic?: boolean }
-type OAuthInfo = { enabled: boolean; name: string; bound: boolean }
+type OAuthInfo = { enabled: boolean; name: string; bound: boolean; can_unbind?: boolean; can_reset_local_password?: boolean }
 
 export function UserAccount() {
   const { user, fetchMe } = useAuth()
@@ -39,16 +42,68 @@ export function UserAccount() {
   const [oauthPassword, setOAuthPassword] = useState('')
   const [oauth, setOAuth] = useState<OAuthInfo | null>(null)
   const [oauthError, setOAuthError] = useState('')
+  const [unbindOpen, setUnbindOpen] = useState(false)
+  const [unbindPassword, setUnbindPassword] = useState('')
+  const [unbindBusy, setUnbindBusy] = useState(false)
+  const [unbindError, setUnbindError] = useState('')
   const [sessionsError, setSessionsError] = useState('')
   const [sessionsLoading, setSessionsLoading] = useState(true)
   const [tgLink, setTgLink] = useState('')
   const [tgBusy, setTgBusy] = useState(false)
   const [emailPrefBusy, setEmailPrefBusy] = useState(false)
+  const removalLock = useRef(false)
+  const [removalBusy, setRemovalBusy] = useState(false)
+  const [removal, setRemoval] = useState<
+    { kind: 'session'; session: SessionItem; ownerId: number | undefined } |
+    { kind: 'telegram'; label: string; ownerId: number | undefined } | null>(null)
   const [sessions, setSessions] = useState<SessionItem[]>([])
   const [emailPrefs, setEmailPrefs] = useState<Record<string, boolean>>({})
   const [tgInfo, setTgInfo] = useState<TelegramInfo | null>(null)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [profile, setProfile] = useState<PrivateProfile | null>(null)
+  const [profileDraft, setProfileDraft] = useState<PrivateProfile | null>(null)
+  const [profileError, setProfileError] = useState('')
+  const [profileBusy, setProfileBusy] = useState(false)
+  const [profileReload, setProfileReload] = useState(0)
+
+  useEffect(() => {
+    const ctrl = new AbortController()
+    setProfileError('')
+    setProfile(null)
+    setProfileDraft(null)
+    void apiGet<unknown>('/api/user/profile', { signal: ctrl.signal })
+      .then(data => {
+        if (ctrl.signal.aborted) return
+        if (!isPrivateProfile(data)) throw new Error('读取资料失败')
+        setProfile(data)
+        setProfileDraft(data)
+      })
+      .catch(err => { if (!ctrl.signal.aborted) setProfileError(err?.message || '读取资料失败') })
+    return () => ctrl.abort()
+  }, [user?.id, profileReload])
+
+  const saveProfile = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (profileBusy || !profile || !profileDraft) return
+    const patch = diffProfile(profileDraft, profile)
+    if (!Object.keys(patch).length) return
+    setProfileError('')
+    setProfileBusy(true)
+    try {
+      const saved = await apiPut<unknown>('/api/user/profile', patch)
+      if (!isPrivateProfile(saved)) throw new Error('服务器未返回已保存资料')
+      setProfile(saved)
+      setProfileDraft(saved)
+      if (patch.nickname !== undefined) await fetchMe()
+      toast.success('个人资料已保存')
+    } catch (err) {
+      setProfileError(err instanceof Error ? err.message : '保存资料失败')
+    } finally {
+      setProfileBusy(false)
+    }
+  }
+
 
   const loadExtras = async () => {
     setSessionsLoading(true)
@@ -56,7 +111,7 @@ export function UserAccount() {
       apiGet<SessionItem[] | { sessions?: SessionItem[] }>('/api/user/sessions'),
       apiGet<Record<string, boolean>>('/api/user/notifications/email'),
       config.telegram_enabled ? apiGet<TelegramInfo>('/api/user/telegram') : Promise.resolve(null),
-      config.oauth2_enabled ? apiGet<OAuthInfo>('/api/user/oauth2') : Promise.resolve(null),
+      apiGet<OAuthInfo>('/api/user/oauth2'),
     ])
     setSessionsLoading(false)
     setSessionsError(sRes.status === 'rejected' ? sRes.reason?.message || '读取登录设备失败' : '')
@@ -121,13 +176,30 @@ export function UserAccount() {
     }
   }
 
-  const revokeSession = async (id: string | number) => {
+  const confirmRemoval = async () => {
+    if (!removal || removalLock.current || removal.ownerId !== user?.id) return
+    const target = removal
+    removalLock.current = true
+    setRemovalBusy(true)
     try {
-      await apiPost(`/api/user/sessions/${id}/revoke`)
-      toast.success('已吊销该设备会话')
-      loadExtras()
+      if (target.kind === 'session') {
+        if (target.session.current) return
+        await apiPost(`/api/user/sessions/${encodeURIComponent(String(target.session.id))}/revoke`)
+        setSessions(items => items.filter(item => item.id !== target.session.id))
+        toast.success('已吊销该设备会话')
+      } else {
+        await apiPost('/api/user/telegram/unbind')
+        setTgLink('')
+        setTgInfo(prev => prev ? { ...prev, bound: false, username: undefined, telegram_id: undefined } : prev)
+        toast.success('已解绑 Telegram')
+      }
+      setRemoval(null)
+      await loadExtras()
     } catch (err: any) {
-      toast.error(err?.message || '吊销失败')
+      toast.error(err?.message || (target.kind === 'session' ? '吊销失败' : '解绑失败'))
+    } finally {
+      removalLock.current = false
+      setRemovalBusy(false)
     }
   }
 
@@ -177,6 +249,32 @@ export function UserAccount() {
     } finally { setBusy(false) }
   }
 
+  const changeUnbindOpen = (open: boolean) => {
+    if (unbindBusy) return
+    setUnbindOpen(open)
+    setUnbindPassword('')
+    setUnbindError('')
+  }
+
+  const unbindOAuth = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (unbindBusy || !oauth?.can_unbind || !unbindPassword) return
+    setUnbindBusy(true)
+    setUnbindError('')
+    try {
+      const updated = await apiPost<OAuthInfo>('/api/user/oauth2/unbind', { password: unbindPassword, confirm: true })
+      if (!updated || updated.bound !== false) throw new Error('未能确认解绑，请刷新后查看绑定状态')
+      setOAuth(updated)
+      setUnbindOpen(false)
+      toast.success('已解绑认证中心')
+    } catch (err) {
+      setUnbindError(err instanceof Error ? err.message : '解绑失败，请重试')
+    } finally {
+      setUnbindPassword('')
+      setUnbindBusy(false)
+    }
+  }
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -198,11 +296,52 @@ export function UserAccount() {
           <div><dt>角色</dt><dd>{user?.is_admin ? '管理员' : '用户'}</dd></div>
         </dl></CardContent>
       </Card>
-      {(oauth?.enabled || oauthError) && <Card>
+      <Card>
+        <CardHeader>
+          <CardTitle>个人资料</CardTitle>
+          <CardDescription>昵称用于显示，不影响登录。联系方式仅本人和管理员可见，留空可清除。</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {profileError && <p role="status" className="mb-2 text-sm text-destructive">{profileError}</p>}
+          {profile && profileDraft ? (
+            <form className="space-y-3" onSubmit={saveProfile}>
+              <fieldset className="grid min-w-0 gap-3 sm:grid-cols-2" disabled={profileBusy}>
+                <div className="space-y-1.5">
+                  <Label htmlFor="profile-nickname">昵称</Label>
+                  <Input id="profile-nickname" autoComplete="nickname" placeholder={user?.username}
+                    value={profileDraft.nickname} onChange={e => setProfileDraft({ ...profileDraft, nickname: e.target.value })} />
+                </div>
+                {contacts.map(({key, label, placeholder}) => (
+                  <div className="space-y-1.5" key={key}>
+                    <Label htmlFor={key}>{label}</Label>
+                    <Input id={key} autoComplete="off" placeholder={placeholder}
+                      value={profileDraft[key]} onChange={e => setProfileDraft({ ...profileDraft, [key]: e.target.value })} />
+                  </div>
+                ))}
+              </fieldset>
+              <Button type="submit" size="sm" disabled={profileBusy || Object.keys(diffProfile(profileDraft, profile)).length === 0}>
+                {profileBusy ? '保存中…' : '保存资料'}
+              </Button>
+            </form>
+          ) : profileError
+            ? <Button size="sm" variant="outline" onClick={() => setProfileReload(n => n + 1)}>重试读取资料</Button>
+            : <p role="status" className="text-xs text-muted-foreground">正在读取个人资料…</p>}
+        </CardContent>
+      </Card>
+      {(oauth?.enabled || oauth?.bound || (config.oauth2_enabled && oauthError)) && <Card>
         <CardHeader><CardTitle>{oauth?.name || config.oauth2_name || '认证中心'}</CardTitle></CardHeader>
         <CardContent>
           {oauthError ? <p role="alert">{oauthError}</p> : oauth?.bound
-            ? <Badge variant="ok">已绑定，可使用认证中心登录此账号</Badge>
+            ? <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Badge variant="ok">{oauth.enabled ? '已绑定，可使用认证中心登录此账号' : '已绑定，认证中心登录已停用'}</Badge>
+                <Button size="sm" variant="outline" disabled={!oauth.can_unbind} onClick={() => changeUnbindOpen(true)}>解绑</Button>
+              </div>
+              {!oauth.can_unbind && <p className="text-xs text-muted-foreground">
+                为避免无法登录，请先设置本地密码。
+                {oauth.can_reset_local_password ? '可通过登录页「找回密码」用已验证邮箱设置。' : '请联系管理员重置本地密码。'}
+              </p>}
+            </div>
             : <form onSubmit={bindOAuth} className="flex flex-wrap items-end gap-3">
               <div className="space-y-1.5"><Label htmlFor="acc-oauth-pw">绑定所需的当前密码</Label>
                 <SecretInput id="acc-oauth-pw" autoComplete="current-password" value={oauthPassword} onChange={e => setOAuthPassword(e.target.value)} required />
@@ -211,6 +350,28 @@ export function UserAccount() {
             </form>}
         </CardContent>
       </Card>}
+      <Dialog open={unbindOpen} onOpenChange={changeUnbindOpen}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>解绑认证中心</DialogTitle>
+            <DialogDescription>解绑后不能再通过此认证中心登录原账号，账号和套餐不变。请输入当前本地密码确认仍可用用户名登录。</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={unbindOAuth} className="space-y-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="acc-unbind-pw">本地登录密码</Label>
+              <SecretInput id="acc-unbind-pw" autoComplete="current-password" value={unbindPassword}
+                onChange={e => setUnbindPassword(e.target.value)} disabled={unbindBusy} required />
+            </div>
+            {unbindError && <p role="alert" className="text-sm text-destructive">{unbindError}</p>}
+            <DialogFooter>
+              <Button type="button" variant="outline" size="sm" disabled={unbindBusy} onClick={() => changeUnbindOpen(false)}>取消</Button>
+              <Button type="submit" size="sm" variant="destructive" disabled={unbindBusy || !unbindPassword}>
+                {unbindBusy ? '解绑中…' : '确认解绑'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {/* 修改密码 */}
         <Card>
@@ -368,14 +529,8 @@ export function UserAccount() {
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() =>
-                    apiPost('/api/user/telegram/unbind')
-                      .then(() => {
-                        toast.success('已解绑 Telegram')
-                        loadExtras()
-                      })
-                      .catch((e) => toast.error(e?.message || '解绑失败'))
-                  }
+                  disabled={tgBusy || removalBusy}
+                  onClick={() => setRemoval({ kind: 'telegram', label: tgInfo.username ? `@${tgInfo.username}` : tgInfo.telegram_id ? `ID ${tgInfo.telegram_id}` : '当前绑定的 Telegram 账号', ownerId: user?.id })}
                 >
                   解除绑定
                 </Button>
@@ -420,7 +575,8 @@ export function UserAccount() {
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() => revokeSession(s.id)}
+                      disabled={removalBusy}
+                      onClick={() => setRemoval({ kind: 'session', session: s, ownerId: user?.id })}
                     >
                       <Trash2 className="h-3.5 w-3.5" /> 下线
                     </Button>
@@ -432,6 +588,18 @@ export function UserAccount() {
         </CardContent>
       </Card>
 
+      <ConfirmDialog
+        open={removal !== null}
+        onOpenChange={open => { if (!open && !removalLock.current) setRemoval(null) }}
+        title={removal?.kind === 'telegram' ? '解除 Telegram 绑定？' : '让此登录设备下线？'}
+        description={removal?.kind === 'telegram'
+          ? `将解除「${removal.label}」的绑定并停止发送 Telegram 提醒。`
+          : removal ? `将撤销设备会话 #${removal.session.id}（${removal.session.user_agent || 'Web 浏览器'}，${removal.session.ip || '未知 IP'}）；该设备需要重新登录。` : ''}
+        confirmText={removal?.kind === 'telegram' ? '确认解绑' : '确认下线'}
+        destructive
+        loading={removalBusy}
+        onConfirm={confirmRemoval}
+      />
       <PaletteDialog open={paletteOpen} onOpenChange={setPaletteOpen} />
     </div>
   )

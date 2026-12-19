@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import {
+  ChevronDown,
   CreditCard,
   Pencil,
   LayoutGrid,
@@ -35,7 +36,8 @@ import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { Pagination } from '@/components/shared/Pagination'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
 import { cn } from '@/lib/utils'
-import { AdminUserOrderHistory } from './AdminUserOrderHistory'
+import { AdminUserOrderHistory, OrderSourceTag } from './AdminUserOrderHistory'
+import { contacts, diffProfile, isPrivateProfile, type Contacts, type PrivateProfile } from '@/utils/userProfile'
 import { UserTrafficTrend } from './UserAnalysis'
 
 function UserTrafficPanel({ userId }: { userId: number }) {
@@ -73,6 +75,8 @@ interface AdminPlanRollup {
 interface AdminUser {
   id: number
   username: string
+  nickname?: string
+  telegram_bot_bound?: boolean
   email?: string
   role: string
   status: string
@@ -92,6 +96,23 @@ interface AdminUser {
   created_at?: number
 }
 
+function UserIdentity({ user }: { user: AdminUser }) {
+  const indicator = user.telegram_bot_bound === true && (
+    <span role="img" aria-label="已绑定 Telegram Bot" title="已绑定 Telegram Bot" className="inline-flex shrink-0 text-sky-600 dark:text-sky-400">
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" className="size-3.5">
+        <path d="M21.8 3.7 2.9 11c-1.3.5-1.2 1.2-.2 1.5l4.8 1.5 1.8 5.5c.2.6.1.8.7.8.4 0 .6-.2.9-.5l2.3-2.2 4.8 3.5c.9.5 1.5.3 1.7-.8l3.1-15c.4-1.4-.5-2-1-1.6ZM8.6 13.7l10.6-6.9c.5-.3 1-.1.6.3l-8.8 8-.4 3.5-2-4.9Z" />
+      </svg>
+    </span>
+  )
+  if (!user.nickname) return <span className="inline-flex min-w-0 max-w-full items-center gap-1.5"><strong className="break-all">{user.username}</strong>{indicator}</span>
+  return <>
+    <strong className="break-all">{user.nickname}</strong>
+    <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+      <span className="break-all">账号：{user.username}</span>{indicator}
+    </div>
+  </>
+}
+
 interface UserPlan {
   id: number
   package_id: number
@@ -109,6 +130,8 @@ interface UserPlan {
   period_quota?: number
   advance_override?: number
   order_id?: number
+  order_source?: string
+  source_operator_id?: number
   manual_editable?: boolean
 }
 type PlanAction = { userId: number; plan: UserPlan; kind: 'remove' | 'quota' | 'monthly' | 'advance' | 'convert' | 'reset-used' | 'expiry'; operationId?: string }
@@ -178,13 +201,14 @@ const sameMemberIds = (a: GroupMember[], b: GroupMember[]) => memberIds(a).join(
 
 
 const USER_GROUP_VIEW_PREF = 'qz_admin_users_grouped'
+const botBindingLabel = (bound?: boolean | null) => bound === true ? '已绑定' : bound === false ? '未绑定' : '绑定状态暂不可用'
 type EditUserDraft = {
-  email: string; remark: string; status: string; groupIds: number[]; password: string; resetTraffic: boolean
+  nickname: string; email: string; remark: string; status: string; groupIds: number[]; password: string; resetTraffic: boolean
   manualEnabled: boolean; manualTraffic: string; manualExpiry: string
 }
 type ManualBaseline = { enabled: boolean; traffic: string; expiry: string; bytes: number; expiryAt: number }
 const sameGroupIds = (a: number[], b: number[]) => [...new Set(a)].sort((x,y)=>x-y).join(",") === [...new Set(b)].sort((x,y)=>x-y).join(",")
-type EditUserPatch = { email?: string; remark?: string; status?: string; group_ids?: number[]; password?: string; reset_traffic?: true; manual_enabled?: boolean; manual_traffic?: number; manual_expiry?: number }
+type EditUserPatch = Partial<Contacts> & { nickname?: string; email?: string; remark?: string; status?: string; group_ids?: number[]; password?: string; reset_traffic?: true; manual_enabled?: boolean; manual_traffic?: number; manual_expiry?: number }
 
 const STAT_FILTERS = [
   '全部',
@@ -282,6 +306,14 @@ export function AdminUsers() {
   const [grouped, setGrouped] = useState<boolean>(() => {
     try { return localStorage.getItem(USER_GROUP_VIEW_PREF) !== 'flat' } catch { return true }
   })
+  const [collapsedGroupKeys, setCollapsedGroupKeys] = useState<Set<string>>(() => new Set())
+  const groupDisclosureId = useId()
+  const toggleGroup = (key: string) => setCollapsedGroupKeys(old => {
+    const next = new Set(old)
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
+    return next
+  })
   const selectGrouping = (value: boolean) => {
     setGrouped(value)
     try { localStorage.setItem(USER_GROUP_VIEW_PREF, value ? 'grouped' : 'flat') } catch {}
@@ -313,6 +345,29 @@ export function AdminUsers() {
   const [editBusy, setEditBusy] = useState(false)
   const editLock = useRef(false)
   const editUserId = drawerMode === 'edit' ? activeUser?.id : undefined
+  const profileUserId = drawerMode === 'detail' || drawerMode === 'edit' ? activeUser?.id : undefined
+  const [profileReload, setProfileReload] = useState(0)
+  const [profileRead, setProfileRead] = useState<{ owner: number; saved?: PrivateProfile; error?: string } | null>(null)
+  const [contactDraft, setContactDraft] = useState<Contacts | null>(null)
+  const activeProfile = profileRead?.owner === profileUserId ? profileRead : null
+  useEffect(() => {
+    if (profileUserId === undefined) return
+    const request = new AbortController()
+    setProfileRead({ owner: profileUserId })
+    setContactDraft(null)
+    void apiGet<unknown>(`/api/admin/users/${profileUserId}/profile`, { signal: request.signal })
+      .then(data => {
+        if (request.signal.aborted) return
+        if (!isPrivateProfile(data)) throw new Error('未收到有效的账号资料')
+        setProfileRead({ owner: profileUserId, saved: data })
+        setContactDraft({ contact_qq: data.contact_qq, contact_wechat: data.contact_wechat, contact_telegram: data.contact_telegram })
+      })
+      .catch(err => {
+        if (!request.signal.aborted) setProfileRead({ owner: profileUserId, error: err?.message || '读取联系方式失败' })
+      })
+    return () => request.abort()
+  }, [profileUserId, profileReload])
+
 
   useEffect(() => {
     if (editUserId == null) return
@@ -333,7 +388,7 @@ export function AdminUsers() {
   const openEditUser = (u: AdminUser) => {
     setActiveUser(u)
     setEditDraft({
-      email: u.email || '', remark: u.remark || '', status: u.status, groupIds: [...(u.group_ids || [])],
+      nickname: u.nickname || '', email: u.email || '', remark: u.remark || '', status: u.status, groupIds: [...(u.group_ids || [])],
       password: '', resetTraffic: false, manualEnabled: false, manualTraffic: '', manualExpiry: '',
     })
     setEditManual(null)
@@ -352,7 +407,9 @@ export function AdminUsers() {
     const patch: EditUserPatch = {}
     const effects: string[] = []
     setEditError('')
-    const email = d.email.trim(), remark = d.remark.trim()
+    const email = d.email.trim(), remark = d.remark.trim(), nickname = d.nickname.trim()
+    if (nickname !== (u.nickname || '')) patch.nickname = nickname
+    if (activeProfile?.saved && contactDraft) Object.assign(patch, diffProfile(contactDraft, activeProfile.saved))
     if (email !== (u.email || '')) {
       patch.email = email
       effects.push(email ? '直接更改用户的已验证邮箱，不发送验证信' : '解除用户的邮箱绑定')
@@ -493,7 +550,9 @@ export function AdminUsers() {
   const createLock = useRef(false)
 
   const [deleteTarget, setDeleteTarget] = useState<AdminUser | null>(null)
-  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
+  const [batchDeleteTargets, setBatchDeleteTargets] = useState<number[]>([])
+  const [batchDeleting, setBatchDeleting] = useState(false)
+  const batchDeleteLock = useRef(false)
 
   const [groupName, setGroupName] = useState('')
   const [groupDesc, setGroupDesc] = useState('')
@@ -729,7 +788,7 @@ export function AdminUsers() {
     const list = groupScopedUsers.filter((u) => {
       if (!matchesStatFilter(u, statFilter)) return false
       if (q) {
-        const hay = `${u.username} ${u.email || ''} ${getPlanNames(u)} ${u.remark || ''}`.toLowerCase()
+        const hay = `${u.username} ${u.nickname || ''} ${u.email || ''} ${getPlanNames(u)} ${u.remark || ''}`.toLowerCase()
         if (!hay.includes(q)) return false
       }
       return true
@@ -779,6 +838,20 @@ export function AdminUsers() {
       return (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity) || a - b
     }).map(([id, users]) => ({ key: String(id), label: id === 0 ? '未分组' : groupMap.get(id) || `分组 #${id}`, users }))
   }, [grouped, paged, groups, groupMap, groupFilter])
+
+  const groupBodyId = (key: string) => `${groupDisclosureId}-users-${key}`
+  const groupControl = (section: typeof groupSections[number]) => {
+    const expanded = !collapsedGroupKeys.has(section.key)
+    return (
+      <button type="button" id={`${groupBodyId(section.key)}-heading`} aria-expanded={expanded} aria-controls={groupBodyId(section.key)}
+        onClick={() => toggleGroup(section.key)}
+        className="flex min-h-8 w-full flex-wrap items-center gap-2 rounded px-1.5 text-left text-sm font-semibold hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-ring">
+        <ChevronDown size={15} className={cn('shrink-0 transition-transform', !expanded && '-rotate-90')} aria-hidden="true" />
+        <span className="break-words">{section.label}</span>
+        <span className="text-xs font-normal text-muted-foreground">{section.users.length} 人（本页）</span>
+      </button>
+    )
+  }
 
   const openUserOrders = (u: AdminUser, fromDetail = false) => {
     setActiveUser(u)
@@ -990,16 +1063,25 @@ export function AdminUsers() {
   }
 
   const handleBatchDelete = async () => {
-    let okCount = 0
-    for (const id of selectedIds.filter(id => users.some(u => u.id === id && u.role !== 'admin'))) {
+    if (batchDeleteLock.current || !batchDeleteTargets.length) return
+    batchDeleteLock.current = true
+    const targets = batchDeleteTargets
+    setBatchDeleting(true)
+    const failed: number[] = []
+    for (const id of targets) {
       try {
         await apiDelete(`/api/admin/users/${id}`)
-        okCount++
-      } catch {}
+      } catch {
+        failed.push(id)
+      }
     }
-    toast.success(`已删除 ${okCount}/${selectedIds.length} 个用户`)
-    setSelectedIds([])
-    setBatchDeleteOpen(false)
+    const deleted = targets.length - failed.length
+    if (deleted > 0) toast.success(`已删除 ${deleted} 个用户`)
+    if (failed.length) toast.error(`${failed.length} 个用户未删除，已保留勾选`)
+    setSelectedIds(prev => prev.filter(id => !targets.includes(id) || failed.includes(id)))
+    setBatchDeleteTargets([])
+    batchDeleteLock.current = false
+    setBatchDeleting(false)
     load()
   }
 
@@ -1068,7 +1150,7 @@ export function AdminUsers() {
               <Input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="姓名、邮箱或套餐"
+                placeholder="账号、昵称、邮箱或套餐"
                 className="w-48"
               />
             </label>
@@ -1156,7 +1238,7 @@ export function AdminUsers() {
                 <Button size="sm" variant="ghost" onClick={() => setSelectedIds([])}>
                   清除选择
                 </Button>
-                <Button size="sm" variant="destructive" onClick={() => setBatchDeleteOpen(true)}>
+                <Button size="sm" variant="destructive" onClick={() => setBatchDeleteTargets([...new Set(selectedIds.filter(id => users.some(u => u.id === id && u.role !== 'admin')))])}>
                   批量删除
                 </Button>
               </>
@@ -1182,9 +1264,10 @@ export function AdminUsers() {
                     <th>操作</th>
                   </tr>
                 </thead>
-                {groupSections.map(section => <tbody key={section.key}>
-                  {section.label && <tr><th scope="rowgroup" colSpan={10}><span className="font-semibold">{section.label}</span><span className="ml-2 text-xs text-muted-foreground">{section.users.length} 人（本页）</span></th></tr>}
-                  {section.users.map((u) => {
+                {groupSections.map(section => <Fragment key={section.key}>
+                  {section.label && <tbody><tr><th role="rowheader" colSpan={10}>{groupControl(section)}</th></tr></tbody>}
+                  <tbody id={groupBodyId(section.key)} aria-labelledby={section.label ? `${groupBodyId(section.key)}-heading` : undefined}>
+                  {!collapsedGroupKeys.has(section.key) && section.users.map((u) => {
                     const exp = getFinalExpiry(u)
                     const active = hasActivePlan(u)
                     const soon = isExpiringSoon(u)
@@ -1200,7 +1283,8 @@ export function AdminUsers() {
                           />
                         </td>
                         <td>
-                          <strong>{u.username}</strong>
+                          <UserIdentity user={u} />
+                          {u.email && <div className="break-all text-xs text-muted-foreground">{u.email}</div>}
                           <div className="mobile83">
                             {u.online ? '在线' : '离线'} · {getUserGroupLabel(u)}
                           </div>
@@ -1265,15 +1349,16 @@ export function AdminUsers() {
                       </tr>
                     )
                   })}
-                </tbody>)}
+                  </tbody>
+                </Fragment>)}
               </table>
             </div>
           ) : (
             <div className="space-y-4">
               {groupSections.map(section => <section key={section.key} aria-label={section.label || '全部用户'} className="space-y-2">
-              {section.label && <h3 className="flex items-center gap-2 text-sm font-semibold"><Users size={14} />{section.label}<span className="text-xs font-normal text-muted-foreground">{section.users.length} 人（本页）</span></h3>}
-              <div className="user-tiles82">
-              {section.users.map((u) => {
+              {section.label && <h3>{groupControl(section)}</h3>}
+              <div id={groupBodyId(section.key)} className={!collapsedGroupKeys.has(section.key) ? 'user-tiles82' : undefined}>
+              {!collapsedGroupKeys.has(section.key) && section.users.map((u) => {
                 const exp = getFinalExpiry(u)
                 const active = hasActivePlan(u)
                 const soon = isExpiringSoon(u)
@@ -1288,10 +1373,10 @@ export function AdminUsers() {
                         onChange={() => toggleSelect(u.id)}
                       />
                       <span className="qz88-user-avatar inline-flex items-center justify-center rounded-full text-xs font-semibold">
-                        {(u.username || '?').slice(0, 1).toUpperCase()}
+                        {(Array.from(u.nickname || u.username)[0] || '?').toUpperCase()}
                       </span>
                       <div className="qz88-user-name">
-                        <strong>{u.username}</strong>
+                        <UserIdentity user={u} />
                         <small>
                           <i className={cn(u.online && 'is-online')} />
                           {u.online ? '在线' : '离线'}
@@ -1311,6 +1396,7 @@ export function AdminUsers() {
                       {soon && <span className="qz88-user-expiry">7 天内到期</span>}
                     </button>
 
+                    {u.email && <p className="break-all text-xs text-muted-foreground">{u.email}</p>}
                     <dl className="qz881-user-facts">
                       <div>
                         <dt>分组</dt>
@@ -1562,7 +1648,24 @@ export function AdminUsers() {
                   </section>
                 ) : (
                   <fieldset className="space-y-4" disabled={editBusy}>
+                    <div className="space-y-1"><Label htmlFor="edit-user-nickname">昵称</Label><Input id="edit-user-nickname" autoComplete="off" value={editDraft.nickname} onChange={e => updateEdit({ nickname: e.target.value })} /><p className="text-xs text-muted-foreground">仅作显示，留空使用用户名。不影响登录。</p></div>
                     <div className="space-y-1"><Label htmlFor="edit-user-email">邮箱</Label><Input id="edit-user-email" type="email" value={editDraft.email} onChange={e => updateEdit({ email: e.target.value })} /><p className="text-xs text-muted-foreground">留空解除绑定，修改前会提示确认。</p></div>
+                    <fieldset className="min-w-0 space-y-2 rounded-md border border-border p-3" aria-label="联系方式">
+                      <legend className="px-1 font-medium">联系方式</legend>
+                      <p className="text-xs text-muted-foreground">仅本人和管理员可见，留空可清除；填写 Telegram 不会绑定通知账户。</p>
+                      {activeProfile?.saved && contactDraft ? <div className="grid gap-2 sm:grid-cols-3">
+                        {contacts.map(({key, label, placeholder}) => <div className="min-w-0 space-y-1" key={key}>
+                          <Label htmlFor={`edit-user-${key}`}>{label}</Label>
+                          <Input id={`edit-user-${key}`} autoComplete="off" placeholder={placeholder} value={contactDraft[key]}
+                            onChange={e => setContactDraft({ ...contactDraft, [key]: e.target.value })} />
+                        </div>)}
+                      </div> : activeProfile?.error ? <div className="flex flex-wrap items-center gap-2"><p role="status">{activeProfile.error}</p><Button variant="outline" size="sm" onClick={() => setProfileReload(n => n + 1)}>重试读取联系方式</Button></div>
+                        : <p role="status" className="text-xs text-muted-foreground">正在读取联系方式…</p>}
+                      {activeProfile?.saved && <dl className="grid gap-x-2 gap-y-1 text-xs sm:grid-cols-[auto_1fr]">
+                        <dt className="text-muted-foreground">QQ Bot</dt><dd>当前版本不支持</dd>
+                        <dt className="text-muted-foreground">Telegram Bot</dt><dd>{botBindingLabel(activeProfile.saved.telegram_bot_bound)}</dd>
+                      </dl>}
+                    </fieldset>
                     <div className="space-y-1"><Label htmlFor="edit-user-remark">备注</Label><Textarea id="edit-user-remark" maxLength={200} rows={3} value={editDraft.remark} onChange={e => updateEdit({ remark: e.target.value })} /></div>
                     <div className="space-y-1"><Label htmlFor="edit-user-status">账号状态</Label><Select id="edit-user-status" value={editDraft.status} onChange={e => updateEdit({ status: e.target.value })}><option value="active">正常</option><option value="banned">已封禁</option></Select></div>
                     <fieldset className="space-y-2 rounded-md border border-border p-3" disabled={!!groupReadError} aria-label="所属用户组">
@@ -1602,12 +1705,19 @@ export function AdminUsers() {
               </SheetHeader>
               <SheetBody className="space-y-4 text-xs">
                 <dl className="detail83">
+                  <dt>昵称</dt>
+                  <dd className="break-all">{activeUser.nickname || '未设置（显示用户名）'}</dd>
                   <dt>角色</dt>
                   <dd>{activeUser.role}</dd>
                   <dt>状态</dt>
                   <dd>{activeUser.status === 'active' ? '正常' : '已封禁'}</dd>
                   <dt>在线状态</dt>
                   <dd>{activeUser.online ? '在线' : '离线'}</dd>
+                  {activeProfile?.saved && contacts.map(({key,label}) => <div key={key} className="contents"><dt>{label}</dt><dd className="break-all">{activeProfile.saved?.[key] || '未填写'}</dd></div>)}
+                  {activeProfile?.saved && <>
+                    <dt>QQ Bot</dt><dd>当前版本不支持</dd>
+                    <dt>Telegram Bot</dt><dd>{botBindingLabel(activeProfile.saved.telegram_bot_bound)}</dd>
+                  </>}
                   <dt>最后在线</dt>
                   <dd>{activeUser.last_online_at ? fmtDateTime(activeUser.last_online_at) : '—'}</dd>
                   <dt>最近拉取</dt>
@@ -1742,7 +1852,10 @@ export function AdminUsers() {
                       {section.rows.map((pl) => (
                     <div key={pl.id} className="space-y-2 rounded-md border border-border p-3 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <strong>{pl.name}</strong>
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <strong className="break-words">{pl.name}</strong>
+                          {pl.kind === 'plan' && <OrderSourceTag source={pl.order_source} operatorId={pl.source_operator_id} />}
+                        </div>
                         <Badge variant={pl.status === 'active' ? 'ok' : 'default'}>{planStatusLabel[pl.status] || pl.status}</Badge>
                       </div>
                       <PlanUsageMeter plan={pl} />
@@ -1903,12 +2016,13 @@ export function AdminUsers() {
       />
 
       <ConfirmDialog
-        open={batchDeleteOpen}
-        onOpenChange={setBatchDeleteOpen}
-        title={`确认批量删除 ${selectedIds.length} 个用户？`}
+        open={batchDeleteTargets.length > 0}
+        onOpenChange={open => { if (!open && !batchDeleteLock.current) setBatchDeleteTargets([]) }}
+        title={`确认批量删除 ${batchDeleteTargets.length} 个用户？`}
         description="此操作将永久删除所选用户及其关联订阅。"
         confirmText="确认批量删除"
         destructive
+        loading={batchDeleting}
         onConfirm={handleBatchDelete}
       />
     </div>

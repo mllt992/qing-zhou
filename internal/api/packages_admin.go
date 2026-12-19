@@ -395,7 +395,53 @@ func (a *API) handleAdminUserOrders(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "读取订单失败")
 		return
 	}
-	ok(w, orders)
+	entitlements, err := a.st.ListOrderEntitlements(id, orders)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "读取订单关联套餐失败")
+		return
+	}
+	orderIDs := make([]int64, 0, len(orders))
+	for _, order := range orders {
+		orderIDs = append(orderIDs, order.ID)
+	}
+	sources, err := a.st.ListOrderSources(id, orderIDs)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "读取订单来源失败")
+		return
+	}
+	type orderView struct {
+		*store.Order
+		OrderSource          string `json:"order_source"`
+		SourceOperatorID     int64  `json:"source_operator_id,omitempty"`
+		EntitlementStatus    string `json:"entitlement_status"`
+		EntitlementExpiresAt int64  `json:"entitlement_expires_at,omitempty"`
+	}
+	out := make([]orderView, 0, len(orders))
+	for _, order := range orders {
+		source := sources[order.ID]
+		if source.Type == "" {
+			source.Type = "unknown"
+		}
+		v := orderView{Order: order, OrderSource: source.Type, SourceOperatorID: source.OperatorID}
+		switch {
+		case order.Type == "traffic":
+			v.EntitlementStatus = "shared_pool"
+		case order.Type != "plan":
+			v.EntitlementStatus = "unknown"
+		case order.Status == "refunded":
+			v.EntitlementStatus = "refunded"
+		case order.Status == "success":
+			if p, ok := entitlements[order.ID]; ok {
+				v.EntitlementStatus, v.EntitlementExpiresAt = p.Status, p.ExpiresAt
+			} else {
+				v.EntitlementStatus = "unknown"
+			}
+		default:
+			v.EntitlementStatus = "unknown"
+		}
+		out = append(out, v)
+	}
+	ok(w, out)
 }
 
 // GET /api/admin/users/{id}/plans — one user's independently-metered buckets.
@@ -415,10 +461,37 @@ func (a *API) handleAdminUserPlans(w http.ResponseWriter, r *http.Request) {
 			manual[bucket.ID] = true
 		}
 	}
-	for i := range views {
-		views[i].ManualEditable = manual[views[i].ID]
+	orderIDs := make([]int64, 0, len(views))
+	for _, p := range views {
+		if p.OrderID > 0 {
+			orderIDs = append(orderIDs, p.OrderID)
+		}
 	}
-	ok(w, views)
+	sources, err := a.st.ListOrderSources(id, orderIDs)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "读取套餐来源失败")
+		return
+	}
+	type adminPlanView struct {
+		planView
+		OrderSource      string `json:"order_source,omitempty"`
+		SourceOperatorID int64  `json:"source_operator_id,omitempty"`
+	}
+	out := make([]adminPlanView, 0, len(views))
+	for _, p := range views {
+		p.ManualEditable = manual[p.ID]
+		v := adminPlanView{planView: p}
+		// Free allowance and the shared pool have no single purchase source.
+		if p.Kind == "plan" {
+			source := sources[p.OrderID]
+			v.OrderSource, v.SourceOperatorID = source.Type, source.OperatorID
+			if v.OrderSource == "" {
+				v.OrderSource = "unknown"
+			}
+		}
+		out = append(out, v)
+	}
+	ok(w, out)
 }
 
 // DELETE /api/admin/users/{id}/plans/{planID} — revoke one of a user's份.

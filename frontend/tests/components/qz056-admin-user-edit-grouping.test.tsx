@@ -17,6 +17,7 @@ function mount(view: 'card' | 'table', plansFail = false, groupConflict = false,
     if (url === '/api/admin/user-groups') return reply(groups)
     if (url === '/api/admin/users') return reply(users)
     if (url.startsWith('/api/admin/users?q=')) return reply(groupConflict ? [{ ...user, group_ids: [2] }] : users)
+    if (url === '/api/admin/users/42/profile') return reply({ nickname: '', contact_qq: '12345', contact_wechat: '', contact_telegram: '', telegram_bot_bound: true })
     if (url === '/api/admin/users/42/plans') return plansFail ? reply(null, 503) : reply([{ id: 115, kind: 'plan', package_id: 0, traffic_limit: 2147483648, expiry_at: 1924991993 }])
     if (url === '/api/admin/users/42' && method === 'PUT') {
       const body = JSON.parse(String(init?.body))
@@ -73,6 +74,25 @@ describe('用户编辑与真实分组视图', () => {
     fireEvent.click(within(modal).getByRole('button', { name: '保存用户' }))
     await waitFor(() => expect(writes).toEqual([{ endpoint: '/api/admin/users/42', body: { remark: '新备注' } }]))
     expect(await screen.findByRole('region', { name: '运营组' })).toBeVisible()
+  })
+
+  it('用户编辑使用私人资料接口，显示真实 Bot 状态，提交只传改动', async () => {
+    const writes = mount('table')
+    expect((await screen.findAllByText('alex@example.test'))[0]).toBeVisible()
+    fireEvent.click((await screen.findAllByRole('button', { name: '编辑用户 alex' }))[0])
+    const modal = within(await screen.findByRole('dialog'))
+    const qq = await modal.findByLabelText('QQ')
+    expect(qq).toHaveValue('12345')
+    expect(modal.getByText('当前版本不支持')).toBeVisible()
+    expect(modal.getByText('已绑定')).toBeVisible()
+    fireEvent.change(qq, { target: { value: '' } })
+    fireEvent.change(modal.getByLabelText('微信'), { target: { value: ' wx-name ' } })
+    fireEvent.change(modal.getByLabelText('昵称'), { target: { value: '小艾' } })
+    fireEvent.click(modal.getByRole('button', { name: '保存用户' }))
+    await waitFor(() => expect(writes).toEqual([{ endpoint: '/api/admin/users/42', body: { nickname: '小艾', contact_qq: '', contact_wechat: 'wx-name' } }]))
+    expect((await screen.findAllByText('小艾'))[0]).toBeVisible()
+    expect(screen.getAllByText('账号：alex')[0]).toBeVisible()
+    expect(screen.getAllByText('alex@example.test')[0]).toBeVisible()
   })
 
   it('用户组被别的操作修改后，不覆盖服务器成员关系', async () => {

@@ -4,6 +4,7 @@ import { apiGet, apiPost, getStoredToken, setStoredToken, setUnauthorizedHandler
 export interface User {
   id: number
   username: string
+  nickname?: string
   email: string
   email_verified: boolean
   email_change_via_oidc?: boolean

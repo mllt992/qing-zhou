@@ -101,6 +101,29 @@ describe('v0.5.6 管理端系统与内容契约', () => {
     }))
   })
 
+  it('只编辑有效 MCP 令牌的权限，保留 REST 权限', async () => {
+    const active = {id: 81, name: 'active fixture', scopes: ['mcp:read', 'stats:read'], created_at: 1765222222}
+    const calls = fixture(path => path === '/api/admin/tokens' ? response([
+      active, {...active, id: 82, name: 'revoked fixture', revoked_at: 1},
+      {...active, id: 83, name: 'expired fixture', expires_at: 1},
+      {...active, id: 84, name: 'REST fixture', scopes: ['stats:read']},
+    ]) : path.endsWith('/mcp-scopes') ? response({id: 81, scopes: ['mcp:routing:read', 'stats:read']}) : undefined)
+    wrap(<AdminSettings />, '/admin/api-tokens')
+    const edit = await screen.findByRole('button', {name: '编辑 MCP 权限'})
+    expect(screen.getAllByRole('button', {name: '编辑 MCP 权限'})).toHaveLength(1)
+    expect(screen.getByRole('button', {name: '复制配置模板（不含令牌）'})).toBeVisible()
+    fireEvent.click(edit)
+    const editor = within(screen.getByRole('region', {name: '编辑 MCP 权限'}))
+    fireEvent.click(editor.getByRole('checkbox', {name: 'mcp:read'}))
+    expect(editor.getByRole('button', {name: '保存权限'})).toBeDisabled()
+    fireEvent.click(editor.getByRole('checkbox', {name: 'mcp:routing:read'}))
+    fireEvent.click(editor.getByRole('button', {name: '保存权限'}))
+    await screen.findByText(/mcp:routing:read、stats:read/)
+    expect(calls.find(x => x.path === '/api/admin/tokens/81/mcp-scopes')).toEqual({
+      path: '/api/admin/tokens/81/mcp-scopes', method: 'PUT', body: { scopes: ['mcp:routing:read'], expected_mcp_scopes: ['mcp:read'] },
+    })
+  })
+
   it('版本资料读取失败时显示失败；取消确认不启动更新/回滚', async () => {
     const calls = fixture(path => ['/api/admin/update/snapshots', '/api/admin/update/rollback', '/api/admin/update/releases'].includes(path) ? response(null, 503) : undefined)
     wrap(<AdminUpdate />)
