@@ -82,6 +82,12 @@ const ACTION_LABELS: Record<string, string> = {
   ai: 'AI 专用',
 }
 
+const ENTRY_LABELS: Record<string, string> = {
+  domain: '完整域名', domain_suffix: '域名后缀', domain_keyword: '域名关键词',
+  domain_regex: '域名正则', ip: '单个 IP', ip_cidr: 'IP 网段',
+  geoip: '目的 IP 地区', geosite: '域名集合', port: '端口', port_range: '端口范围', network: '网络类型',
+}
+
 export function UserRouting() {
   const toast = useToast()
   const [version, setVersion] = useState(0)
@@ -309,13 +315,17 @@ export function UserRouting() {
     } finally { setSaving(false) }
   }
 
-  const showEntries = async (rule:{name:string;rule_set_id?:number}) => {
+  const showEntries = async (rule:{name:string;action:string;rule_set_id?:number}) => {
     if (!rule.rule_set_id) return
     const seq=++sampleSeq.current
     setRuleSample({name:rule.name,body:'正在加载匹配项…'})
     try {
-      const res = await apiGet<{items?:unknown[];total:number;opaque?:boolean}>(`/api/user/routing/rule-sets/${rule.rule_set_id}/entries?offset=0&limit=20`)
-      if(seq===sampleSeq.current)setRuleSample({name:rule.name,body:res?.opaque?'此规则集为客户端原生格式，不提供条目预览。':`共 ${res?.total??0} 项，展示前 20 项\n`+JSON.stringify(res?.items??[],null,2)})
+      const res = await apiGet<{items?:{type:string;value:string;action?:string}[];total:number;opaque?:boolean}>(`/api/user/routing/rule-sets/${rule.rule_set_id}/entries?offset=0&limit=20`)
+      const entries = (res?.items ?? []).map((entry, index) => {
+        const action = entry.action && entry.action !== 'inherit' ? entry.action : rule.action
+        return `${index + 1}. ${ENTRY_LABELS[entry.type] || entry.type} · ${entry.value} → ${ACTION_LABELS[action] || action}`
+      }).join('\n')
+      if(seq===sampleSeq.current)setRuleSample({name:rule.name,body:res?.opaque?'此规则集为客户端原生格式，不提供条目预览。':`共 ${res?.total??0} 项，展示前 20 项\n`+entries})
     } catch(e:any){if(seq===sampleSeq.current)setRuleSample({name:rule.name,body:e?.message||'无法读取规则条目'})}
   }
 
@@ -422,7 +432,7 @@ export function UserRouting() {
                 <div className="net87-row-main">
                   <div className="flex items-center gap-2">
                     <b>{p.name}</b>
-                    <Badge variant="outline">{ACTION_LABELS[p.action] || p.action}</Badge>
+                    <Badge variant="outline">默认：{ACTION_LABELS[p.action] || p.action}</Badge>
                   </div>
                   {p.description && <small>{p.description}</small>}
                 </div>
@@ -456,7 +466,7 @@ export function UserRouting() {
                 <div className="net87-row-main">
                   <div className="flex items-center gap-2">
                     <b>{p.name}</b>
-                    <Badge variant="default">{ACTION_LABELS[p.action] || p.action}</Badge>
+                    <Badge variant="default">默认：{ACTION_LABELS[p.action] || p.action}</Badge>
                   </div>
                   {p.description && <small>{p.description}</small>}
                 </div>

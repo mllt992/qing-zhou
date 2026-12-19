@@ -35,8 +35,9 @@ type Warning struct {
 
 // Sample is one accepted matcher for the preview.
 type Sample struct {
-	Type  string `json:"type"`
-	Value string `json:"value"`
+	Type   string `json:"type"`
+	Value  string `json:"value"`
+	Action string `json:"action,omitempty"`
 }
 
 // Stats counts a parse.

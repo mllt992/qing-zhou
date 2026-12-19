@@ -10,8 +10,9 @@ import "strings"
 
 // Document is the canonical IR stored in routing_rule_sets.content_json.
 type Document struct {
-	Version int    `json:"version"`
-	Rules   []Rule `json:"rules"`
+	Version      int          `json:"version"`
+	Rules        []Rule       `json:"rules"`
+	AdminEntries []AdminEntry `json:"admin_entries,omitempty"`
 }
 
 // Rule is one alternative. A logical rule (type=logical) contains children.
