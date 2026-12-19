@@ -378,7 +378,7 @@ export function UserRouting() {
           </header>
           <div className="net87-rows">
             {optionalAdmin.map((p) => (
-              <div key={p.policy_id ?? p.id} className="net87-row">
+              <div key={p.policy_id ?? p.id} className="net87-row !grid grid-cols-[minmax(0,1fr)_auto] !items-center">
                 <div className="net87-row-main">
                   <div className="flex items-center gap-2">
                     <b>{p.name}</b>
@@ -386,12 +386,14 @@ export function UserRouting() {
                   </div>
                   {p.description && <small>{p.description}</small>}
                 </div>
-                {p.rule_set_id && <Button variant="ghost" size="sm" onClick={()=>showEntries(p)}>查看条目</Button>}
-                <Switch
-                  checked={p.enabled === true}
-                  aria-label={`启用系统规则 ${p.name}`} disabled={saving}
-                  onCheckedChange={(v) => toggleAdminRule(p, v)}
-                />
+                <div className="net87-actions !flex-nowrap justify-end">
+                  {p.rule_set_id && <Button variant="ghost" size="sm" onClick={()=>showEntries(p)}>查看条目</Button>}
+                  <Switch
+                    checked={p.enabled === true}
+                    aria-label={`启用系统规则 ${p.name}`} disabled={saving}
+                    onCheckedChange={(v) => toggleAdminRule(p, v)}
+                  />
+                </div>
               </div>
             ))}
           </div>
@@ -410,7 +412,7 @@ export function UserRouting() {
           </header>
           <div className="net87-rows">
             {lockedAdmin.map((p) => (
-              <div key={p.policy_id ?? p.id} className="net87-row">
+              <div key={p.policy_id ?? p.id} className="net87-row !grid grid-cols-[minmax(0,1fr)_auto] !items-center">
                 <div className="net87-row-main">
                   <div className="flex items-center gap-2">
                     <b>{p.name}</b>
@@ -418,8 +420,10 @@ export function UserRouting() {
                   </div>
                   {p.description && <small>{p.description}</small>}
                 </div>
-                {p.rule_set_id && <Button variant="ghost" size="sm" onClick={()=>showEntries(p)}>查看条目</Button>}
-                <Badge variant="outline">{p.enabled ? '启用（系统锁定）' : '停用（系统锁定）'}</Badge>
+                <div className="net87-actions !flex-nowrap justify-end">
+                  {p.rule_set_id && <Button variant="ghost" size="sm" onClick={()=>showEntries(p)}>查看条目</Button>}
+                  <Badge variant="outline">{p.enabled ? '启用（系统锁定）' : '停用（系统锁定）'}</Badge>
+                </div>
               </div>
             ))}
           </div>
