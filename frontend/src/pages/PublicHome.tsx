@@ -1,5 +1,4 @@
-import { DisclosureSummary } from '@/components/shared/DisclosureSummary'
-import { useEffect, useRef, useState, type MouseEvent } from 'react'
+import { useEffect, useId, useRef, useState, type MouseEvent } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Activity,
@@ -106,6 +105,8 @@ function MachineCPUTrend({ samples }: { samples?: Array<number | null> }) {
 }
 
 function PublicMachineCard({ server: s }: { server: PublicServer }) {
+  const detailsId = useId()
+  const [detailsOpen, setDetailsOpen] = useState(false)
   const online = s.status === 'online' || s.online === true
   const m = s.metrics
   const t = s.traffic
@@ -151,12 +152,16 @@ function PublicMachineCard({ server: s }: { server: PublicServer }) {
         ? <small>数据自 {fmtDateTime(t.coverage_start)} 起</small> : null}
     </div>}
     <footer className="mt-auto grid gap-1.5 border-t border-border pt-2">
-      {details.length > 0 && <details>
-        <DisclosureSummary className="w-fit cursor-pointer font-medium">监控详情</DisclosureSummary>
-        <dl className="mt-2 grid grid-cols-2 gap-2">
-          {details.map(([label, value]) => <div className="min-w-0" key={label}><dt className="text-muted-foreground">{label}</dt><dd className="break-words tabular-nums">{value}</dd></div>)}
-        </dl>
-      </details>}
+      {details.length > 0 && <>
+        <Button type="button" variant="outline" size="sm" className="w-fit" aria-expanded={detailsOpen} aria-controls={detailsId} onClick={() => setDetailsOpen(open => !open)}>
+          <Activity size={14} aria-hidden="true" /> {detailsOpen ? '收起监控详情' : '监控详情'}
+        </Button>
+        <div id={detailsId}>
+          {detailsOpen && <dl className="mt-1 grid grid-cols-2 gap-2">
+            {details.map(([label, value]) => <div className="min-w-0" key={label}><dt className="text-muted-foreground">{label}</dt><dd className="break-words tabular-nums">{value}</dd></div>)}
+          </dl>}
+        </div>
+      </>}
       <small>{s.last_seen && s.last_seen > 0 ? `最后采样 ${fmtDateTime(s.last_seen)}` : '暂无采样时间'}</small>
     </footer>
   </article>
