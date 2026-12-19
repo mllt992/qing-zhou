@@ -105,3 +105,89 @@ describe('V8.8.1 网络页：只使用模拟 API',()=>{
     await waitFor(()=>expect(api.apiPut).toHaveBeenCalledWith('/api/admin/node-groups/2',{name:'甲组',description:'改后描述',is_ai:false,sort_order:0}))
   })
 })
+
+it('renders counts, custom listener and old structured masquerade without posting unchanged options',async()=>{
+  const row={...inbound,listen:'192.0.2.6',account_count:3,credential_count:8,repair_note:'需核对落地',options:{masquerade:{type:'proxy',url:'https://example.invalid',rewrite_host:true},up_mbps:67}}
+  api.apiList.mockImplementation(async (url:string)=>url.endsWith('/inbounds')?[row]:url.endsWith('/servers')?[{id:2,name:'甲服务器'}]:[])
+  render(<MemoryRouter><AdminSingbox/></MemoryRouter>)
+  expect(await screen.findByText('需核对落地')).toBeVisible()
+  expect(screen.getByText('3')).toBeVisible()
+  expect(screen.getByText('8')).toBeVisible()
+  fireEvent.click(screen.getByRole('button',{name:'编辑'}))
+  const pane=within(await screen.findByRole('dialog'))
+  expect(pane.getByLabelText('监听地址')).toHaveValue('192.0.2.6')
+  expect(pane.getByLabelText('伪装 URL')).toHaveValue('https://example.invalid')
+  expect(pane.getByLabelText('上行 Mbps')).toHaveValue(67)
+  fireEvent.click(pane.getByRole('button',{name:'保存入站'}))
+  await waitFor(()=>expect(api.apiPut).toHaveBeenCalled())
+  expect(api.apiPut.mock.calls[0][1]).not.toHaveProperty('options')
+})
+
+it('部分接口失败不阻断其他页签，并可重试后恢复缺失数据', async () => {
+  let tlsUnavailable = true
+  api.apiList.mockImplementation(async (path: string) => {
+    if (path === '/api/admin/sb/inbounds') return [inbound]
+    if (path === '/api/admin/sb/tls') {
+      if (tlsUnavailable) throw new Error('server unavailable')
+      return [{ id: 4, name: '恢复的 TLS', mode: 'tls', server_id: 2 }]
+    }
+    if (path === '/api/admin/servers') return [{ id: 2, name: '甲服务器' }]
+    return []
+  })
+  render(<MemoryRouter><AdminSingbox/></MemoryRouter>)
+  expect(await screen.findByRole('alert')).toHaveTextContent('未能更新：TLS 配置')
+  expect(await screen.findByText(inbound.tag)).toBeVisible()
+  fireEvent.mouseDown(screen.getByRole('tab',{name:/TLS 配置/}),{button:0,ctrlKey:false})
+  tlsUnavailable = false
+  fireEvent.click(within(screen.getByRole('alert')).getByRole('button',{name:'重试'}))
+  expect(await screen.findByText('恢复的 TLS')).toBeVisible()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+})
+
+it('显示完整分组链路与出口实际默认值，地址默认遮盖', async () => {
+  api.apiList.mockImplementation(async (path: string) => ({
+    '/api/admin/sb/inbounds': [{...inbound,upstream_inbound_id:3},{...inbound,id:3,server_id:5,tag:'落地入站',egress_id:4}],
+    '/api/admin/servers':[{id:2,name:'入口机器'},{id:5,name:'落地机器'}],
+    '/api/admin/sb/egresses':[{id:4,name:'测试出口',type:'socks',host:'out.example.invalid',port:1080,udp_mode_effective:'passthrough',connect_timeout_effective_ms:10000,inbound_count:1,password:'***'}],
+  } as Record<string,unknown[]>)[path]||[])
+  render(<MemoryRouter><AdminSingbox/></MemoryRouter>)
+  fireEvent.mouseDown(await screen.findByRole('tab',{name:/出口链路拓扑/}),{button:0,ctrlKey:false})
+  const chain=await screen.findByRole('list',{name:'测试入站 链路方向'})
+  expect(chain).toHaveTextContent(/客户端.*入口机器.*落地机器.*测试出口.*互联网/)
+  expect(chain).not.toHaveTextContent('out.example.invalid')
+  expect(screen.getByText(/UDP：透传.*10000 ms/)).toBeVisible()
+  expect(screen.getByText(/1 个直接绑定入站/)).toBeVisible()
+  fireEvent.click(screen.getByRole('button',{name:'显示连接信息'}))
+  expect(chain).toHaveTextContent('out.example.invalid')
+  fireEvent.click(screen.getByRole('button',{name:'编辑',exact:true}))
+  expect(within(await screen.findByRole('dialog')).getByLabelText('密码')).toHaveValue('')
+})
+
+it('keeps machine cards expanded and scopes group create, preview, and reorder',async()=>{
+  const rows=[{...inbound,id:1,tag:'甲一'},{...inbound,id:2,tag:'乙一',server_id:4},{...inbound,id:3,tag:'甲二'}]
+  api.apiList.mockImplementation(async (url:string)=>url.endsWith('/inbounds')?rows:url.endsWith('/servers')?[{id:2,name:'甲服务器'},{id:4,name:'乙服务器'}]:[])
+  api.apiPost.mockResolvedValue({count:3})
+  api.apiGetRaw.mockResolvedValue({inbounds:[]})
+  render(<MemoryRouter><AdminSingbox/></MemoryRouter>)
+  const group=within(await screen.findByRole('region',{name:'甲服务器'}))
+  expect(group.getByText('2 / 2 已启用')).toBeVisible()
+  fireEvent.click(group.getByRole('button',{name:'下移 甲一'}))
+  await waitFor(()=>expect(api.apiPost).toHaveBeenCalledWith('/api/admin/sb/inbounds/reorder',{ids:[3,2,1]}))
+  await waitFor(()=>expect(group.getByRole('button',{name:'下移 甲一'})).toBeEnabled())
+  fireEvent.click(group.getByRole('button',{name:'在 甲服务器 新建入站'}))
+  const pane=within(await screen.findByRole('dialog'))
+  expect(pane.getByLabelText('所属服务器')).toHaveValue('2')
+  fireEvent.click(pane.getByRole('button',{name:'取消'}))
+  fireEvent.click(group.getByRole('button',{name:'预览 甲服务器 配置'}))
+  await waitFor(()=>expect(api.apiGetRaw).toHaveBeenCalledWith('/api/admin/sb/preview?server_id=2'))
+})
+
+it('只在二次确认后重新下发指定机器，不触发全量重建', async () => {
+  render(<MemoryRouter><AdminSingbox/></MemoryRouter>)
+  fireEvent.mouseDown(await screen.findByRole('tab',{name:/出口链路拓扑/}),{button:0,ctrlKey:false})
+  fireEvent.click(await screen.findByRole('button',{name:'重新下发 甲服务器'}))
+  expect(api.apiPost).not.toHaveBeenCalled()
+  api.apiPost.mockResolvedValue({queued:2})
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button',{name:'确认重新下发'}))
+  await waitFor(()=>expect(api.apiPost).toHaveBeenCalledExactlyOnceWith('/api/admin/sb/resync',{server_id:2}))
+})
