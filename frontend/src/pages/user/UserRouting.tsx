@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react'
-import { ArrowDown, ArrowUp, Eye, Lock, Plus, RefreshCw, Trash2, Upload } from 'lucide-react'
+import { ArrowDown, ArrowUp, Eye, Lock, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { apiDelete, apiGet, apiPost, apiPut } from '@/api'
 import { useToast } from '@/contexts/ToastContext'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
@@ -21,24 +20,43 @@ import {
 } from '@/components/ui/sheet'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
 
-interface RoutingRule {
-  id: number
+/** 对齐 internal/store/routing_user.go UserRoutingView */
+interface UserAdminRule {
+  policy_id?: number
+  id?: number
   name: string
+  description?: string
   action: string
-  entries?: string[]
-  raw_text?: string
-  enabled: boolean
-  priority?: number
+  tier?: string
+  user_control?: string
+  enabled?: boolean
+  effective?: boolean
 }
 
-interface SystemPolicy {
+interface UserOwnRule {
   id: number
   name: string
-  action: string
   description?: string
-  user_overridable?: boolean
-  enabled?: boolean
-  locked?: boolean
+  action: string
+  text?: string
+  entry_count?: number
+  enabled: boolean
+}
+
+interface UserRoutingView {
+  version: number
+  enabled: boolean
+  admin_rules?: UserAdminRule[]
+  my_rules?: UserOwnRule[]
+  permissions?: {
+    custom_rules?: boolean
+    import?: boolean
+    url_import?: boolean
+  }
+  limits?: {
+    max_rule_sets?: number
+    max_entries?: number
+  }
 }
 
 const MATCH_TYPES = [
@@ -53,17 +71,19 @@ const ACTION_LABELS: Record<string, string> = {
   proxy: '走代理',
   direct: '直连',
   reject: '屏蔽',
+  block: '屏蔽',
 }
 
 export function UserRouting() {
   const toast = useToast()
-  const [rules, setRules] = useState<RoutingRule[]>([])
-  const [policies, setPolicies] = useState<SystemPolicy[]>([])
+  const [version, setVersion] = useState(0)
+  const [myRules, setMyRules] = useState<UserOwnRule[]>([])
+  const [adminRules, setAdminRules] = useState<UserAdminRule[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
   const [drawerOpen, setDrawerOpen] = useState(false)
-  const [editing, setEditing] = useState<RoutingRule | null>(null)
+  const [editing, setEditing] = useState<UserOwnRule | null>(null)
   const [name, setName] = useState('')
   const [action, setAction] = useState('proxy')
   const [matchType, setMatchType] = useState('DOMAIN-SUFFIX')
@@ -78,14 +98,10 @@ export function UserRouting() {
     setLoading(true)
     setError('')
     try {
-      const data = await apiGet<{
-        rules?: RoutingRule[]
-        custom_rules?: RoutingRule[]
-        policies?: SystemPolicy[]
-        system_policies?: SystemPolicy[]
-      }>('/api/user/routing')
-      setRules(data?.rules || data?.custom_rules || [])
-      setPolicies(data?.policies || data?.system_policies || [])
+      const data = await apiGet<UserRoutingView>('/api/user/routing')
+      setVersion(data?.version || 0)
+      setMyRules(Array.isArray(data?.my_rules) ? data.my_rules : [])
+      setAdminRules(Array.isArray(data?.admin_rules) ? data.admin_rules : [])
     } catch (e: any) {
       setError(e?.message || '加载分流规则失败')
     } finally {
@@ -107,12 +123,16 @@ export function UserRouting() {
     setDrawerOpen(true)
   }
 
-  const openEdit = (r: RoutingRule) => {
+  const openEdit = async (r: UserOwnRule) => {
     setEditing(r)
     setName(r.name)
     setAction(r.action || 'proxy')
-    setRawText(r.raw_text || (r.entries || []).join('\n'))
+    setRawText(r.text || '')
     setDrawerOpen(true)
+    try {
+      const detail = await apiGet<any>(`/api/user/routing/rules/${r.id}`)
+      if (detail?.text) setRawText(detail.text)
+    } catch {}
   }
 
   const appendTypedEntry = () => {
@@ -131,13 +151,11 @@ export function UserRouting() {
     setSaving(true)
     try {
       const payload = {
+        version,
         name: name.trim(),
         action,
-        raw_text: rawText,
-        entries: rawText
-          .split('\n')
-          .map((s) => s.trim())
-          .filter(Boolean),
+        text: rawText,
+        format: 'clash',
         enabled: editing ? editing.enabled : true,
       }
       if (editing) {
@@ -156,35 +174,28 @@ export function UserRouting() {
     }
   }
 
-  const handleDelete = async (r: RoutingRule) => {
-    try {
-      await apiDelete(`/api/user/routing/rules/${r.id}`)
-      toast.success('已删除规则')
-      load()
-    } catch (e: any) {
-      toast.error(e?.message || '删除失败')
-    }
-  }
-
   const moveRule = async (idx: number, dir: -1 | 1) => {
     const target = idx + dir
-    if (target < 0 || target >= rules.length) return
-    const next = [...rules]
+    if (target < 0 || target >= myRules.length) return
+    const next = [...myRules]
     ;[next[idx], next[target]] = [next[target], next[idx]]
-    setRules(next)
+    setMyRules(next)
     try {
-      await apiPost('/api/user/routing/rules/reorder', { ids: next.map((r) => r.id) })
+      await apiPost('/api/user/routing/rules/reorder', { ids: next.map((r) => r.id), version })
+      load()
     } catch (e: any) {
       toast.error(e?.message || '排序失败')
       load()
     }
   }
 
-  const togglePolicy = async (pol: SystemPolicy, enabled: boolean) => {
+  const toggleAdminRule = async (pol: UserAdminRule, enabled: boolean) => {
+    const pid = pol.policy_id ?? pol.id
+    if (!pid) return
     try {
-      await apiPut(`/api/user/routing/policies/${pol.id}/pref`, { enabled })
-      setPolicies((prev) => prev.map((p) => (p.id === pol.id ? { ...p, enabled } : p)))
+      await apiPut(`/api/user/routing/policies/${pid}/pref`, { enabled, version })
       toast.success(enabled ? '已启用系统规则' : '已关闭系统规则')
+      load()
     } catch (e: any) {
       toast.error(e?.message || '更新偏好失败')
     }
@@ -201,24 +212,22 @@ export function UserRouting() {
     }
   }
 
-  if (loading && rules.length === 0 && policies.length === 0) {
+  if (loading && myRules.length === 0 && adminRules.length === 0) {
     return <LoadingState text="加载分流规则…" />
   }
   if (error) return <ErrorState message={error} onRetry={load} />
 
-  const toggleablePolicies = policies.filter((p) => p.user_overridable !== false && !p.locked)
-  const lockedPolicies = policies.filter((p) => p.user_overridable === false || p.locked)
+  const optionalAdmin = adminRules.filter((p) => p.user_control !== 'locked')
+  const lockedAdmin = adminRules.filter((p) => p.user_control === 'locked')
 
   return (
-    <div className="space-y-5">
+    <div className="net87">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">分流规则</h1>
-          <p className="text-xs text-muted-foreground">
-            管理自定义规则、可关闭系统规则与强制系统规则，修改后订阅实时生效
-          </p>
+          <p className="text-xs text-muted-foreground">合并管理自定义规则、可关闭系统规则与强制系统规则</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="net87-actions">
           <Button variant="outline" size="sm" onClick={loadEffective}>
             <Eye className="h-3.5 w-3.5" /> 生效预览
           </Button>
@@ -231,180 +240,144 @@ export function UserRouting() {
         </div>
       </div>
 
-      {/* 自定义规则 */}
-      <Card>
-        <CardHeader>
-          <CardTitle>自定义分流规则 ({rules.length})</CardTitle>
-          <CardDescription>按从上到下顺序优先匹配</CardDescription>
-        </CardHeader>
-        <CardContent>
-          {rules.length === 0 ? (
-            <EmptyState
-              title="暂无自定义规则"
-              description="添加域名或 IP 规则以自定义直连、代理或屏蔽策略。"
-              action={
-                <Button size="sm" onClick={openCreate}>
-                  <Plus className="h-3.5 w-3.5" /> 新建规则
-                </Button>
-              }
-            />
-          ) : (
-            <div className="divide-y divide-border">
-              {rules.map((r, idx) => (
-                <div
-                  key={r.id}
-                  className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-sm"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-medium">{r.name}</span>
-                      <Badge variant="outline">{ACTION_LABELS[r.action] || r.action}</Badge>
-                      <span className="text-xs text-muted-foreground">
-                        {(r.entries?.length ?? 0)} 条匹配项
-                      </span>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      disabled={idx === 0}
-                      onClick={() => moveRule(idx, -1)}
-                      aria-label="上移"
-                    >
-                      <ArrowUp className="h-3.5 w-3.5" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      disabled={idx === rules.length - 1}
-                      onClick={() => moveRule(idx, 1)}
-                      aria-label="下移"
-                    >
-                      <ArrowDown className="h-3.5 w-3.5" />
-                    </Button>
-                    <Button variant="outline" size="sm" onClick={() => openEdit(r)}>
-                      编辑
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      onClick={() => handleDelete(r)}
-                      aria-label={`删除 ${r.name}`}
-                    >
-                      <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
-                    </Button>
+      <section className="net87-pane">
+        <header>
+          <div>
+            <h2>自定义分流规则 ({myRules.length})</h2>
+            <p>按从上到下顺序优先匹配</p>
+          </div>
+        </header>
+        {myRules.length === 0 ? (
+          <EmptyState title="暂无自定义规则" description="添加域名或 IP 规则以自定义直连、代理或屏蔽策略。" />
+        ) : (
+          <div className="net87-rows">
+            {myRules.map((r, idx) => (
+              <div key={r.id} className="net87-row">
+                <div className="net87-row-main">
+                  <b>{r.name}</b>
+                  <div className="flex items-center gap-2">
+                    <Badge variant="outline">{ACTION_LABELS[r.action] || r.action}</Badge>
+                    <small>{r.entry_count ?? 0} 条匹配项</small>
                   </div>
                 </div>
-              ))}
-            </div>
-          )}
-        </CardContent>
-      </Card>
+                <div className="net87-actions">
+                  <Button variant="ghost" size="icon" disabled={idx === 0} onClick={() => moveRule(idx, -1)} aria-label="上移">
+                    <ArrowUp className="h-3.5 w-3.5" />
+                  </Button>
+                  <Button variant="ghost" size="icon" disabled={idx === myRules.length - 1} onClick={() => moveRule(idx, 1)} aria-label="下移">
+                    <ArrowDown className="h-3.5 w-3.5" />
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => openEdit(r)}>编辑</Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`删除 ${r.name}`}
+                    onClick={async () => {
+                      await apiDelete(`/api/user/routing/rules/${r.id}`)
+                      toast.success('已删除规则')
+                      load()
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
-      {/* 可关闭系统规则 */}
-      {toggleablePolicies.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle>可关闭系统规则</CardTitle>
-            <CardDescription>由站点维护，可按个人需要开启或关闭</CardDescription>
-          </CardHeader>
-          <CardContent className="divide-y divide-border">
-            {toggleablePolicies.map((p) => (
-              <div key={p.id} className="flex items-center justify-between gap-3 py-2.5 text-sm">
-                <div className="min-w-0">
+      {optionalAdmin.length > 0 && (
+        <section className="net87-pane">
+          <header>
+            <div>
+              <h2>可关闭系统规则</h2>
+              <p>由站点维护，可按个人需要开启或关闭</p>
+            </div>
+          </header>
+          <div className="net87-rows">
+            {optionalAdmin.map((p) => (
+              <div key={p.policy_id ?? p.id} className="net87-row">
+                <div className="net87-row-main">
                   <div className="flex items-center gap-2">
-                    <span className="font-medium">{p.name}</span>
+                    <b>{p.name}</b>
                     <Badge variant="outline">{ACTION_LABELS[p.action] || p.action}</Badge>
                   </div>
-                  {p.description && (
-                    <p className="mt-0.5 text-xs text-muted-foreground">{p.description}</p>
-                  )}
+                  {p.description && <small>{p.description}</small>}
                 </div>
                 <Switch
-                  checked={p.enabled !== false}
-                  onCheckedChange={(v) => togglePolicy(p, v)}
-                  aria-label={`切换系统规则 ${p.name}`}
+                  checked={p.enabled !== false && p.effective !== false}
+                  onCheckedChange={(v) => toggleAdminRule(p, v)}
                 />
               </div>
             ))}
-          </CardContent>
-        </Card>
+          </div>
+        </section>
       )}
 
-      {/* 不可关闭系统规则 */}
-      {lockedPolicies.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-1.5">
-              <Lock className="h-4 w-4 text-muted-foreground" /> 强制系统规则
-            </CardTitle>
-            <CardDescription>由管理员统一配置，始终生效</CardDescription>
-          </CardHeader>
-          <CardContent className="divide-y divide-border">
-            {lockedPolicies.map((p) => (
-              <div key={p.id} className="flex items-center justify-between gap-3 py-2.5 text-sm">
-                <div className="min-w-0">
+      {lockedAdmin.length > 0 && (
+        <section className="net87-pane">
+          <header>
+            <div>
+              <h2 className="flex items-center gap-1.5">
+                <Lock size={14} /> 不可关闭系统规则
+              </h2>
+              <p>由管理员统一配置，始终生效</p>
+            </div>
+          </header>
+          <div className="net87-rows">
+            {lockedAdmin.map((p) => (
+              <div key={p.policy_id ?? p.id} className="net87-row">
+                <div className="net87-row-main">
                   <div className="flex items-center gap-2">
-                    <span className="font-medium">{p.name}</span>
+                    <b>{p.name}</b>
                     <Badge variant="default">{ACTION_LABELS[p.action] || p.action}</Badge>
                   </div>
-                  {p.description && (
-                    <p className="mt-0.5 text-xs text-muted-foreground">{p.description}</p>
-                  )}
+                  {p.description && <small>{p.description}</small>}
                 </div>
                 <Badge variant="outline">系统锁定</Badge>
               </div>
             ))}
-          </CardContent>
-        </Card>
+          </div>
+        </section>
       )}
 
-      {/* 单一编辑抽屉 */}
       <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
         <SheetContent size="md">
           <SheetHeader>
             <SheetTitle>{editing ? `编辑规则：${editing.name}` : '新建自定义分流规则'}</SheetTitle>
-            <SheetDescription>选择匹配类型添加条目，或直接每行输入一条规则</SheetDescription>
+            <SheetDescription>选择匹配类型添加条目，或每行输入一条规则</SheetDescription>
           </SheetHeader>
           <SheetBody className="space-y-4">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="ur-name">规则名称</Label>
-                <Input
-                  id="ur-name"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="例如：常用开发站点"
-                />
+            <div className="net87-fields">
+              <div className="net87-field">
+                <Label>规则名称</Label>
+                <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：常用开发站点" />
               </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="ur-action">执行动作</Label>
-                <Select id="ur-action" value={action} onChange={(e) => setAction(e.target.value)}>
+              <div className="net87-field">
+                <Label>执行动作</Label>
+                <Select value={action} onChange={(e) => setAction(e.target.value)}>
                   <option value="proxy">走代理</option>
                   <option value="direct">直连</option>
                   <option value="reject">屏蔽</option>
                 </Select>
               </div>
             </div>
-
             <div className="space-y-1.5">
               <Label>快速添加匹配条目</Label>
               <div className="flex flex-wrap gap-2">
                 <div className="w-48">
                   <Select value={matchType} onChange={(e) => setMatchType(e.target.value)}>
                     {MATCH_TYPES.map((t) => (
-                      <option key={t.value} value={t.value}>
-                        {t.label}
-                      </option>
+                      <option key={t.value} value={t.value}>{t.label}</option>
                     ))}
                   </Select>
                 </div>
                 <Input
-                  className="min-w-[160px] flex-1"
+                  className="min-w-[140px] flex-1"
                   value={entryValue}
                   onChange={(e) => setEntryValue(e.target.value)}
-                  placeholder="例如：example.com 或 1.1.1.0/24"
+                  placeholder="example.com"
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault()
@@ -412,31 +385,17 @@ export function UserRouting() {
                     }
                   }}
                 />
-                <Button variant="outline" onClick={appendTypedEntry}>
-                  添加
-                </Button>
+                <Button variant="outline" onClick={appendTypedEntry}>添加</Button>
               </div>
             </div>
-
             <div className="space-y-1.5">
-              <Label htmlFor="ur-raw">规则条目（每行一条）</Label>
-              <Textarea
-                id="ur-raw"
-                rows={8}
-                className="font-mono text-xs"
-                value={rawText}
-                onChange={(e) => setRawText(e.target.value)}
-                placeholder={'DOMAIN-SUFFIX,github.com\nIP-CIDR,10.0.0.0/8'}
-              />
+              <Label>规则条目（每行一条）</Label>
+              <Textarea rows={8} className="font-mono text-xs" value={rawText} onChange={(e) => setRawText(e.target.value)} />
             </div>
           </SheetBody>
           <SheetFooter>
-            <Button variant="outline" onClick={() => setDrawerOpen(false)}>
-              取消
-            </Button>
-            <Button onClick={handleSave} disabled={saving}>
-              {saving ? '保存中…' : '保存规则'}
-            </Button>
+            <Button variant="outline" onClick={() => setDrawerOpen(false)}>取消</Button>
+            <Button onClick={handleSave} disabled={saving}>{saving ? '保存中…' : '保存规则'}</Button>
           </SheetFooter>
         </SheetContent>
       </Sheet>
@@ -445,12 +404,10 @@ export function UserRouting() {
         <SheetContent size="lg">
           <SheetHeader>
             <SheetTitle>生效分流规则预览</SheetTitle>
-            <SheetDescription>合并自定义规则与系统规则后的最终生效顺序</SheetDescription>
+            <SheetDescription>合并后的最终生效顺序</SheetDescription>
           </SheetHeader>
           <SheetBody>
-            <pre className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs leading-relaxed">
-              {effectiveText}
-            </pre>
+            <pre className="net87-pre">{effectiveText}</pre>
           </SheetBody>
         </SheetContent>
       </Sheet>

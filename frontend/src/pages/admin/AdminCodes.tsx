@@ -3,9 +3,8 @@ import { useLocation } from 'react-router-dom'
 import { Ban, Copy, Eye, EyeOff, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { apiDelete, apiList, apiPost, apiPut } from '@/api'
 import { copyText } from '@/utils/clipboard'
-import { formatDateTime } from '@/utils/format'
+import { fmtDateTime } from '@/utils/format'
 import { useToast } from '@/contexts/ToastContext'
-import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
@@ -17,14 +16,12 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyS
 
 interface PointCode {
   id: number
-  code?: string
   hint?: string
   points: number
   note?: string
   status: string
   redeemed_username?: string
   redeemed_at?: number
-  created_at?: number
   expires_at?: number
 }
 
@@ -32,9 +29,9 @@ interface RegCode {
   id: number
   code?: string
   max_uses?: number
-  used_count?: number
+  used?: number
   enabled?: boolean
-  status?: string
+  note?: string
   created_at: number
 }
 
@@ -47,23 +44,25 @@ export function AdminCodes() {
   const location = useLocation()
   const toast = useToast()
 
-  const initialTab = location.pathname.includes('reg-codes') ? 'reg' : 'point'
-  const [tab, setTab] = useState<'point' | 'reg'>(initialTab)
-
+  const [tab, setTab] = useState<'point' | 'reg'>(
+    location.pathname.includes('reg-codes') ? 'reg' : 'point',
+  )
   const [pointCodes, setPointCodes] = useState<PointCode[]>([])
   const [regCodes, setRegCodes] = useState<RegCode[]>([])
+  const [issuedPlain, setIssuedPlain] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
   const [revealed, setRevealed] = useState<Record<string, boolean>>({})
   const [selectedPointIds, setSelectedPointIds] = useState<number[]>([])
   const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(10)
+  const [pageSize, setPageSize] = useState(20)
 
-  // 批量签发表单
   const [genCount, setGenCount] = useState('5')
   const [genPoints, setGenPoints] = useState('100')
+  const [genDays, setGenDays] = useState('30')
   const [genMaxUses, setGenMaxUses] = useState('1')
+  const [genNote, setGenNote] = useState('')
   const [generating, setGenerating] = useState(false)
 
   const load = async () => {
@@ -77,7 +76,7 @@ export function AdminCodes() {
       if (pRes.status === 'fulfilled') setPointCodes(pRes.value)
       if (rRes.status === 'fulfilled') setRegCodes(rRes.value)
     } catch (e: any) {
-      setError(e?.message || '加载码列表失败')
+      setError(e?.message || '加载码管理失败')
     } finally {
       setLoading(false)
     }
@@ -90,11 +89,14 @@ export function AdminCodes() {
   const handleGeneratePoints = async () => {
     setGenerating(true)
     try {
-      await apiPost('/api/admin/point-codes/generate', {
+      const res = await apiPost<{ codes?: string[] }>('/api/admin/point-codes/generate', {
         count: Math.max(1, Number(genCount) || 1),
         points: Math.max(1, Number(genPoints) || 100),
+        days: Math.max(1, Number(genDays) || 30),
+        note: genNote.trim(),
       })
-      toast.success('积分兑换码已签发')
+      setIssuedPlain(res?.codes || [])
+      toast.success(`已签发 ${res?.codes?.length || 0} 条积分兑换码（明文仅本次显示）`)
       load()
     } catch (e: any) {
       toast.error(e?.message || '签发失败')
@@ -104,7 +106,7 @@ export function AdminCodes() {
   }
 
   const handleDisablePoints = async (ids: number[]) => {
-    if (ids.length === 0) return
+    if (!ids.length) return
     try {
       await apiPost('/api/admin/point-codes/disable', { ids })
       toast.success(`已停用 ${ids.length} 条积分码`)
@@ -120,7 +122,8 @@ export function AdminCodes() {
     try {
       await apiPost('/api/admin/reg-codes/generate', {
         count: Math.max(1, Number(genCount) || 1),
-        max_uses: Math.max(1, Number(genMaxUses) || 1),
+        max_uses: Math.max(0, Number(genMaxUses) || 1),
+        note: genNote.trim(),
       })
       toast.success('注册码已签发')
       load()
@@ -128,27 +131,6 @@ export function AdminCodes() {
       toast.error(e?.message || '签发失败')
     } finally {
       setGenerating(false)
-    }
-  }
-
-  const toggleRegCode = async (rc: RegCode) => {
-    const nextEnabled = rc.enabled === false
-    try {
-      await apiPut(`/api/admin/reg-codes/${rc.id}`, { enabled: nextEnabled })
-      toast.success(nextEnabled ? '已启用注册码' : '已停用注册码')
-      load()
-    } catch (e: any) {
-      toast.error(e?.message || '操作失败')
-    }
-  }
-
-  const deleteRegCode = async (id: number) => {
-    try {
-      await apiDelete(`/api/admin/reg-codes/${id}`)
-      toast.success('已删除注册码')
-      load()
-    } catch (e: any) {
-      toast.error(e?.message || '删除失败')
     }
   }
 
@@ -161,13 +143,11 @@ export function AdminCodes() {
   const pagedRegs = regCodes.slice((page - 1) * pageSize, page * pageSize)
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="g87 g87-stack">
+      <div className="g87-title">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">码管理</h1>
-          <p className="text-xs text-muted-foreground">
-            默认掩码展示，点击复制不必先显码；历史摘要记录明确提示不可恢复明文
-          </p>
+          <h1>码管理</h1>
+          <p>码默认遮蔽；每条独立提供显隐与复制。历史摘要仅保留不可逆哈希，明确标注原码不可恢复。</p>
         </div>
         <Button variant="outline" size="sm" onClick={load}>
           <RefreshCw className="h-3.5 w-3.5" /> 刷新
@@ -186,143 +166,111 @@ export function AdminCodes() {
           <TabsTrigger value="reg">注册码 ({regCodes.length})</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="point" className="space-y-3">
-          <Card className="p-4">
-            <div className="flex flex-wrap items-end justify-between gap-3">
-              <div className="flex flex-wrap items-end gap-2">
-                <div className="grid w-24 gap-1 text-xs">
-                  <Label htmlFor="pc-cnt">签发数量</Label>
-                  <Input
-                    id="pc-cnt"
-                    type="number"
-                    value={genCount}
-                    onChange={(e) => setGenCount(e.target.value)}
-                  />
-                </div>
-                <div className="grid w-28 gap-1 text-xs">
-                  <Label htmlFor="pc-pts">单码积分</Label>
-                  <Input
-                    id="pc-pts"
-                    type="number"
-                    value={genPoints}
-                    onChange={(e) => setGenPoints(e.target.value)}
-                  />
-                </div>
-                <Button size="default" disabled={generating} onClick={handleGeneratePoints}>
-                  <Plus className="h-4 w-4" /> 批量签发
-                </Button>
+        <TabsContent value="point" className="g87-stack">
+          <div className="g87-panel">
+            <div className="g87-toolbar">
+              <div className="g87-field w-24">
+                <Label htmlFor="pc-cnt">数量</Label>
+                <Input id="pc-cnt" type="number" value={genCount} onChange={(e) => setGenCount(e.target.value)} />
               </div>
-
+              <div className="g87-field w-28">
+                <Label htmlFor="pc-pts">面额积分</Label>
+                <Input id="pc-pts" type="number" value={genPoints} onChange={(e) => setGenPoints(e.target.value)} />
+              </div>
+              <div className="g87-field w-28">
+                <Label htmlFor="pc-days">有效天数</Label>
+                <Input id="pc-days" type="number" value={genDays} onChange={(e) => setGenDays(e.target.value)} />
+              </div>
+              <div className="g87-field min-w-[160px] flex-1">
+                <Label htmlFor="pc-note">备注（可选）</Label>
+                <Input id="pc-note" value={genNote} onChange={(e) => setGenNote(e.target.value)} />
+              </div>
+              <Button disabled={generating} onClick={handleGeneratePoints}>
+                <Plus className="h-4 w-4" /> 批量签发
+              </Button>
               {selectedPointIds.length > 0 && (
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  onClick={() => handleDisablePoints(selectedPointIds)}
-                >
-                  <Ban className="h-3.5 w-3.5" /> 批量停用 ({selectedPointIds.length})
+                <Button variant="destructive" onClick={() => handleDisablePoints(selectedPointIds)}>
+                  <Ban className="h-3.5 w-3.5" /> 停用所选 ({selectedPointIds.length})
                 </Button>
               )}
             </div>
-          </Card>
+
+            {issuedPlain.length > 0 && (
+              <div className="g87-inset mt-3">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <strong>本次签发明文（仅本次可见，不写入本地存储）</strong>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={async () => {
+                      await copyText(issuedPlain.join('\n'))
+                      toast.success('已复制全部新码')
+                    }}
+                  >
+                    复制全部
+                  </Button>
+                </div>
+                <textarea readOnly rows={Math.min(5, issuedPlain.length)} value={issuedPlain.join('\n')} className="w-full rounded border border-border bg-muted p-2 text-xs" />
+              </div>
+            )}
+          </div>
 
           {pointCodes.length === 0 ? (
             <EmptyState title="暂无积分兑换码" />
           ) : (
             <>
-              <Card className="overflow-x-auto">
-                <table className="w-full min-w-[680px] border-collapse text-left text-xs">
+              <div className="g87-panel g87-table">
+                <table className="g88-record-table">
                   <thead>
-                    <tr className="border-b border-border bg-muted/60 text-muted-foreground">
-                      <th className="w-10 px-3 py-2.5 text-center">选择</th>
-                      <th className="px-3 py-2.5 font-medium">兑换码</th>
-                      <th className="px-3 py-2.5 font-medium text-right">积分</th>
-                      <th className="px-3 py-2.5 font-medium text-center">状态</th>
-                      <th className="px-3 py-2.5 font-medium">核销用户</th>
-                      <th className="px-3 py-2.5 font-medium text-right">创建时间</th>
-                      <th className="px-3 py-2.5 font-medium text-right">操作</th>
+                    <tr>
+                      <th className="g88-check-cell">选</th>
+                      <th>兑换码</th>
+                      <th>积分</th>
+                      <th>备注</th>
+                      <th className="g88-status-cell">状态</th>
+                      <th>核销用户</th>
+                      <th>到期时间</th>
+                      <th className="g88-actions-cell">操作</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-border">
-                    {pagedPoints.map((c) => {
-                      const key = `p-${c.id}`
-                      const hasPlain = Boolean(c.code)
-                      const isShown = Boolean(revealed[key])
-                      return (
-                        <tr key={c.id} className="hover:bg-muted/30">
-                          <td className="px-3 py-2.5 text-center">
-                            <Checkbox
-                              aria-label={`选择积分码 #${c.id}`}
-                              checked={selectedPointIds.includes(c.id)}
-                              onCheckedChange={() =>
-                                setSelectedPointIds((prev) =>
-                                  prev.includes(c.id)
-                                    ? prev.filter((x) => x !== c.id)
-                                    : [...prev, c.id],
-                                )
-                              }
-                            />
-                          </td>
-                          <td className="px-3 py-2.5">
-                            {hasPlain ? (
-                              <div className="inline-flex items-center gap-1.5">
-                                <code className="font-mono">
-                                  {isShown ? c.code : maskCode(c.code!)}
-                                </code>
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  className="h-7 w-7"
-                                  aria-label={isShown ? '隐藏兑换码' : '显示兑换码'}
-                                  onClick={() =>
-                                    setRevealed((r) => ({ ...r, [key]: !r[key] }))
-                                  }
-                                >
-                                  {isShown ? (
-                                    <EyeOff className="h-3.5 w-3.5" />
-                                  ) : (
-                                    <Eye className="h-3.5 w-3.5" />
-                                  )}
-                                </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  className="h-7 w-7"
-                                  aria-label="复制兑换码"
-                                  onClick={async () => {
-                                    await copyText(c.code!)
-                                    toast.success('已复制兑换码')
-                                  }}
-                                >
-                                  <Copy className="h-3.5 w-3.5" />
-                                </Button>
-                              </div>
-                            ) : (
-                              <span className="text-muted-foreground">
-                                {c.hint || '••••'} · 原码不可恢复
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-semibold tabular-nums">
-                            {c.points}
-                          </td>
-                          <td className="px-3 py-2.5 text-center">
-                            <Badge
-                              variant={
-                                c.status === 'unused' || c.status === 'active'
-                                  ? 'ok'
-                                  : c.status === 'used'
-                                    ? 'default'
-                                    : 'danger'
-                              }
-                            >
-                              {c.status}
-                            </Badge>
-                          </td>
-                          <td className="px-3 py-2.5">{c.redeemed_username || '—'}</td>
-                          <td className="px-3 py-2.5 text-right text-muted-foreground tabular-nums">
-                            {formatDateTime(c.created_at || c.redeemed_at || 0)}
-                          </td>
-                          <td className="px-3 py-2.5 text-right">
+                  <tbody>
+                    {pagedPoints.map((c) => (
+                      <tr key={c.id}>
+                        <td className="g88-check-cell">
+                          <Checkbox
+                            aria-label={`选择积分码 #${c.id}`}
+                            checked={selectedPointIds.includes(c.id)}
+                            onCheckedChange={() =>
+                              setSelectedPointIds((prev) =>
+                                prev.includes(c.id) ? prev.filter((x) => x !== c.id) : [...prev, c.id],
+                              )
+                            }
+                          />
+                        </td>
+                        <td>
+                          <span className="g88-hash-note">
+                            {c.hint || '••••'} · 原码不可恢复
+                          </span>
+                        </td>
+                        <td className="font-semibold tabular-nums">{c.points}</td>
+                        <td>{c.note || '—'}</td>
+                        <td className="g88-status-cell">
+                          <Badge
+                            variant={
+                              c.status === 'unused' || c.status === 'active'
+                                ? 'ok'
+                                : c.status === 'used'
+                                  ? 'default'
+                                  : 'danger'
+                            }
+                          >
+                            {c.status}
+                          </Badge>
+                        </td>
+                        <td>{c.redeemed_username || '—'}</td>
+                        <td className="tabular-nums">{c.expires_at ? fmtDateTime(c.expires_at) : '—'}</td>
+                        <td className="g88-actions-cell">
+                          <div className="g88-row-actions">
                             <Button
                               variant="outline"
                               size="sm"
@@ -331,127 +279,108 @@ export function AdminCodes() {
                             >
                               停用
                             </Button>
-                          </td>
-                        </tr>
-                      )
-                    })}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
-              </Card>
-              <Pagination
-                page={page}
-                pageSize={pageSize}
-                total={pointCodes.length}
-                onPageChange={setPage}
-                onPageSizeChange={setPageSize}
-              />
+              </div>
+              <Pagination page={page} pageSize={pageSize} total={pointCodes.length} onPageChange={setPage} onPageSizeChange={setPageSize} />
             </>
           )}
         </TabsContent>
 
-        <TabsContent value="reg" className="space-y-3">
-          <Card className="p-4">
-            <div className="flex flex-wrap items-end gap-2">
-              <div className="grid w-24 gap-1 text-xs">
-                <Label htmlFor="rc-cnt">签发数量</Label>
-                <Input
-                  id="rc-cnt"
-                  type="number"
-                  value={genCount}
-                  onChange={(e) => setGenCount(e.target.value)}
-                />
+        <TabsContent value="reg" className="g87-stack">
+          <div className="g87-panel">
+            <div className="g87-toolbar">
+              <div className="g87-field w-24">
+                <Label htmlFor="rc-cnt">数量</Label>
+                <Input id="rc-cnt" type="number" value={genCount} onChange={(e) => setGenCount(e.target.value)} />
               </div>
-              <div className="grid w-28 gap-1 text-xs">
-                <Label htmlFor="rc-uses">可用次数</Label>
-                <Input
-                  id="rc-uses"
-                  type="number"
-                  value={genMaxUses}
-                  onChange={(e) => setGenMaxUses(e.target.value)}
-                />
+              <div className="g87-field w-28">
+                <Label htmlFor="rc-uses">可用次数 (0=不限)</Label>
+                <Input id="rc-uses" type="number" value={genMaxUses} onChange={(e) => setGenMaxUses(e.target.value)} />
               </div>
-              <Button size="default" disabled={generating} onClick={handleGenerateReg}>
-                <Plus className="h-4 w-4" /> 批量签发注册码
+              <div className="g87-field min-w-[160px] flex-1">
+                <Label htmlFor="rc-note">备注</Label>
+                <Input id="rc-note" value={genNote} onChange={(e) => setGenNote(e.target.value)} />
+              </div>
+              <Button disabled={generating} onClick={handleGenerateReg}>
+                <Plus className="h-4 w-4" /> 批量签发
               </Button>
             </div>
-          </Card>
+          </div>
 
           {regCodes.length === 0 ? (
             <EmptyState title="暂无注册码" />
           ) : (
             <>
-              <Card className="overflow-x-auto">
-                <table className="w-full min-w-[620px] border-collapse text-left text-xs">
+              <div className="g87-panel g87-table">
+                <table className="g88-record-table">
                   <thead>
-                    <tr className="border-b border-border bg-muted/60 text-muted-foreground">
-                      <th className="px-3 py-2.5 font-medium">注册码</th>
-                      <th className="px-3 py-2.5 font-medium text-right">使用次数</th>
-                      <th className="px-3 py-2.5 font-medium text-center">状态</th>
-                      <th className="px-3 py-2.5 font-medium text-right">创建时间</th>
-                      <th className="px-3 py-2.5 font-medium text-right">操作</th>
+                    <tr>
+                      <th>注册码</th>
+                      <th>使用次数</th>
+                      <th>备注</th>
+                      <th className="g88-status-cell">状态</th>
+                      <th>创建时间</th>
+                      <th className="g88-actions-cell">操作</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-border">
+                  <tbody>
                     {pagedRegs.map((rc) => {
                       const key = `r-${rc.id}`
-                      const isShown = Boolean(revealed[key])
+                      const shown = Boolean(revealed[key])
                       return (
-                        <tr key={rc.id} className="hover:bg-muted/30">
-                          <td className="px-3 py-2.5">
-                            {rc.code ? (
-                              <div className="inline-flex items-center gap-1.5">
-                                <code className="font-mono">
-                                  {isShown ? rc.code : maskCode(rc.code)}
-                                </code>
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  className="h-7 w-7"
-                                  aria-label={isShown ? '隐藏注册码' : '显示注册码'}
-                                  onClick={() =>
-                                    setRevealed((r) => ({ ...r, [key]: !r[key] }))
-                                  }
-                                >
-                                  {isShown ? (
-                                    <EyeOff className="h-3.5 w-3.5" />
-                                  ) : (
-                                    <Eye className="h-3.5 w-3.5" />
-                                  )}
-                                </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  className="h-7 w-7"
-                                  aria-label="复制注册码"
-                                  onClick={async () => {
-                                    await copyText(rc.code!)
-                                    toast.success('已复制注册码')
-                                  }}
-                                >
-                                  <Copy className="h-3.5 w-3.5" />
-                                </Button>
-                              </div>
-                            ) : (
-                              <span className="text-muted-foreground">原码不可恢复</span>
-                            )}
+                        <tr key={rc.id}>
+                          <td>
+                            <div className="g88-code">
+                              <code className="font-mono">{rc.code ? (shown ? rc.code : maskCode(rc.code)) : '—'}</code>
+                              {rc.code && (
+                                <div className="g88-code-tools">
+                                  <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    aria-label={shown ? '隐藏注册码' : '显示注册码'}
+                                    onClick={() => setRevealed((r) => ({ ...r, [key]: !r[key] }))}
+                                  >
+                                    {shown ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    aria-label="复制注册码"
+                                    onClick={async () => {
+                                      await copyText(rc.code!)
+                                      toast.success('已复制注册码')
+                                    }}
+                                  >
+                                    <Copy className="h-3.5 w-3.5" />
+                                  </Button>
+                                </div>
+                              )}
+                            </div>
                           </td>
-                          <td className="px-3 py-2.5 text-right tabular-nums">
-                            {rc.used_count ?? 0} / {rc.max_uses ?? 1}
+                          <td className="tabular-nums">
+                            {rc.used ?? 0} / {rc.max_uses ? rc.max_uses : '不限'}
                           </td>
-                          <td className="px-3 py-2.5 text-center">
+                          <td>{rc.note || '—'}</td>
+                          <td className="g88-status-cell">
                             <Badge variant={rc.enabled !== false ? 'ok' : 'default'}>
                               {rc.enabled !== false ? '启用' : '停用'}
                             </Badge>
                           </td>
-                          <td className="px-3 py-2.5 text-right text-muted-foreground tabular-nums">
-                            {formatDateTime(rc.created_at)}
-                          </td>
-                          <td className="px-3 py-2.5 text-right">
-                            <div className="inline-flex items-center gap-1.5">
+                          <td className="tabular-nums">{fmtDateTime(rc.created_at)}</td>
+                          <td className="g88-actions-cell">
+                            <div className="g88-row-actions">
                               <Button
                                 variant="outline"
                                 size="sm"
-                                onClick={() => toggleRegCode(rc)}
+                                onClick={async () => {
+                                  await apiPut(`/api/admin/reg-codes/${rc.id}`, { enabled: rc.enabled === false })
+                                  load()
+                                }}
                               >
                                 {rc.enabled !== false ? '停用' : '启用'}
                               </Button>
@@ -459,7 +388,11 @@ export function AdminCodes() {
                                 variant="ghost"
                                 size="icon"
                                 aria-label="删除注册码"
-                                onClick={() => deleteRegCode(rc.id)}
+                                onClick={async () => {
+                                  await apiDelete(`/api/admin/reg-codes/${rc.id}`)
+                                  toast.success('已删除注册码')
+                                  load()
+                                }}
                               >
                                 <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
                               </Button>
@@ -470,14 +403,8 @@ export function AdminCodes() {
                     })}
                   </tbody>
                 </table>
-              </Card>
-              <Pagination
-                page={page}
-                pageSize={pageSize}
-                total={regCodes.length}
-                onPageChange={setPage}
-                onPageSizeChange={setPageSize}
-              />
+              </div>
+              <Pagination page={page} pageSize={pageSize} total={regCodes.length} onPageChange={setPage} onPageSizeChange={setPageSize} />
             </>
           )}
         </TabsContent>

@@ -22,9 +22,11 @@ test('no legacy .vue files remain in src/', () => {
 
 test('V8.8.1 theme system defines neutral default and clear-light palette', () => {
   const css = fs.readFileSync(path.join(srcDir, 'styles/index.css'), 'utf8')
-  assert.match(css, /:root\[data-site-theme="neutral"\]/)
-  assert.match(css, /:root\[data-theme="clear-light"\]/)
-  assert.match(css, /prefers-reduced-motion:\s*reduce/)
+  const protoCss = fs.readFileSync(path.join(srcDir, 'styles/prototype.css'), 'utf8')
+  assert.match(css, /@import\s+"\.\/prototype\.css"/)
+  assert.match(protoCss, /:root\[data-theme=neutral\]/)
+  assert.match(protoCss, /data-theme=clear-light/)
+  assert.match(protoCss, /prefers-reduced-motion:\s*reduce/)
 })
 
 test('WorkspaceShell keeps exact V8.8.1 admin menu order and logout confirmation', () => {

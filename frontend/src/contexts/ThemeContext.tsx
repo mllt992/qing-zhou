@@ -152,10 +152,12 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     root.setAttribute('data-site-theme', effectiveSiteTheme.base)
     root.setAttribute('data-density', effectiveSiteTheme.layout.density)
     root.setAttribute('data-width', effectiveSiteTheme.layout.width)
+    // 原型默认主题为 data-theme="neutral"；个人配色非 follow 时同时设置 data-colorway
+    root.setAttribute('data-theme', effectivePalette === 'follow' ? effectiveSiteTheme.base : effectivePalette)
     if (effectivePalette && effectivePalette !== 'follow') {
-      root.setAttribute('data-theme', effectivePalette)
+      root.setAttribute('data-colorway', effectivePalette)
     } else {
-      root.removeAttribute('data-theme')
+      root.removeAttribute('data-colorway')
     }
   }, [effectivePalette, effectiveSiteTheme])
 

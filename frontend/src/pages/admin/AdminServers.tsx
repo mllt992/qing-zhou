@@ -14,9 +14,8 @@ import {
   Trash2,
 } from 'lucide-react'
 import { apiDelete, apiGet, apiList, apiPost, apiPut } from '@/api'
-import { formatBytes, formatDateTime } from '@/utils/format'
+import { fmtBytes, fmtDateTime } from '@/utils/format'
 import { useToast } from '@/contexts/ToastContext'
-import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input, SecretInput } from '@/components/ui/input'
@@ -43,7 +42,6 @@ interface ServerItem {
   domain?: string
   ssh_user?: string
   location?: string
-  region?: string
   enabled?: boolean
   status?: string
   local?: boolean
@@ -74,7 +72,6 @@ interface AlertItem {
   ts?: number
   first_ts?: number
   hits?: number
-  read?: boolean
 }
 
 export function AdminServers() {
@@ -97,17 +94,15 @@ export function AdminServers() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
-  // 资产新增/编辑单一抽屉
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [editing, setEditing] = useState<ServerItem | null>(null)
   const [formName, setFormName] = useState('')
   const [formHost, setFormHost] = useState('')
-  const [formSshPort, setFormSshPort] = useState('22')
-  const [formSshUser, setFormSshUser] = useState('root')
-  const [formSshPass, setFormSshPass] = useState('')
-  const [formRegion, setFormRegion] = useState('')
+  const [formPort, setFormPort] = useState('22')
+  const [formUser, setFormUser] = useState('root')
+  const [formPass, setFormPass] = useState('')
+  const [formLoc, setFormLoc] = useState('')
   const [saving, setSaving] = useState(false)
-
   const [deleteTarget, setDeleteTarget] = useState<ServerItem | null>(null)
 
   const load = async () => {
@@ -128,7 +123,7 @@ export function AdminServers() {
         setHeatmap(Array.isArray(hRes.value) ? hRes.value : hRes.value.servers || [])
       }
     } catch (e: any) {
-      setError(e?.message || '加载服务器列表失败')
+      setError(e?.message || '加载服务器失败')
     } finally {
       setLoading(false)
     }
@@ -142,10 +137,10 @@ export function AdminServers() {
     setEditing(null)
     setFormName('')
     setFormHost('')
-    setFormSshPort('22')
-    setFormSshUser('root')
-    setFormSshPass('')
-    setFormRegion('')
+    setFormPort('22')
+    setFormUser('root')
+    setFormPass('')
+    setFormLoc('')
     setDrawerOpen(true)
   }
 
@@ -153,16 +148,16 @@ export function AdminServers() {
     setEditing(s)
     setFormName(s.name)
     setFormHost(s.host)
-    setFormSshPort(String(s.port || 22))
-    setFormSshUser(s.ssh_user || 'root')
-    setFormSshPass('')
-    setFormRegion(s.location || s.region || '')
+    setFormPort(String(s.port || 22))
+    setFormUser(s.ssh_user || 'root')
+    setFormPass('')
+    setFormLoc(s.location || '')
     setDrawerOpen(true)
   }
 
   const handleSave = async () => {
     if (!formName.trim() || !formHost.trim()) {
-      toast.error('请填写服务器名称与主机地址')
+      toast.error('请填写名称和主机地址')
       return
     }
     setSaving(true)
@@ -170,11 +165,11 @@ export function AdminServers() {
       const payload: Record<string, any> = {
         name: formName.trim(),
         host: formHost.trim(),
-        port: Number(formSshPort) || 22,
-        ssh_user: formSshUser.trim() || 'root',
-        location: formRegion.trim(),
+        port: Number(formPort) || 22,
+        ssh_user: formUser.trim() || 'root',
+        location: formLoc.trim(),
       }
-      if (formSshPass) payload.ssh_password = formSshPass
+      if (formPass) payload.ssh_password = formPass
       if (editing) {
         await apiPut(`/api/admin/servers/${editing.id}`, payload)
         toast.success('服务器资料已更新')
@@ -191,84 +186,23 @@ export function AdminServers() {
     }
   }
 
-  const testServer = async (s: ServerItem) => {
-    try {
-      await apiPost(`/api/admin/servers/${s.id}/test`)
-      toast.success(`「${s.name}」连通性探测成功`)
-      load()
-    } catch (e: any) {
-      toast.error(`「${s.name}」探测失败：${e?.message || '连接超时'}`)
-    }
-  }
-
-  const rebuildServer = async (s: ServerItem) => {
-    try {
-      await apiPost(`/api/admin/servers/${s.id}/rebuild`)
-      toast.success(`已向「${s.name}」触发配置下发`)
-    } catch (e: any) {
-      toast.error(e?.message || '下发失败')
-    }
-  }
-
-  const upgradeSingbox = async (s: ServerItem) => {
-    try {
-      await apiPost(`/api/admin/nodes/${s.id}/singbox/upgrade`)
-      toast.success(`已向「${s.name}」发起 sing-box 安装/重装任务`)
-    } catch (e: any) {
-      toast.error(e?.message || '操作失败')
-    }
-  }
-
-  const togglePublic = async (s: ServerItem, next: boolean) => {
-    try {
-      await apiPut(`/api/admin/servers/${s.id}/monitor`, { public_visible: next })
-      setMonitorServers((prev) =>
-        prev.map((m) => (m.id === s.id ? { ...m, public_visible: next } : m)),
-      )
-      toast.success(next ? `「${s.name}」已允许首页公开` : `「${s.name}」已从首页隐藏`)
-    } catch (e: any) {
-      toast.error(e?.message || '更新可见性失败')
-    }
-  }
-
-  const markAlertRead = async (id: number) => {
-    try {
-      await apiPost(`/api/admin/monitor/alerts/${id}/read`)
-      setAlerts((prev) => prev.map((a) => (a.id === id ? { ...a, read: true } : a)))
-    } catch {}
-  }
-
-  const markAllRead = async () => {
-    try {
-      await apiPost('/api/admin/monitor/alerts/read-all')
-      setAlerts((prev) => prev.map((a) => ({ ...a, read: true })))
-      toast.success('已忽略全部未读告警')
-    } catch (e: any) {
-      toast.error(e?.message || '操作失败')
-    }
-  }
-
   if (loading && servers.length === 0) return <LoadingState text="加载服务器与监控…" />
   if (error && servers.length === 0) return <ErrorState message={error} onRetry={load} />
 
-  const unreadAlerts = alerts.filter((a) => !a.read)
-  const cards = monitorServers.length > 0 ? monitorServers : servers
+  const monList = monitorServers.length > 0 ? monitorServers : servers
+  const onlineCount = monList.filter((m) => m.status === 'online').length
+  const offlineCount = monList.length - onlineCount
+  const probeEnabledCount = servers.filter((s) => s.probe_enabled).length
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="sv88-board">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">服务器与监控</h1>
-          <p className="text-xs text-muted-foreground">
-            管理节点资产、SSH/内核/探针状态、网络监控时间轴与未读告警
-          </p>
+          <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">服务器</h1>
+          <p className="text-xs text-muted-foreground">服务器资料、探针与告警集中处理</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => navigate('/admin/setup?from=servers')}
-          >
+          <Button variant="outline" size="sm" onClick={() => navigate('/admin/setup?from=servers')}>
             <Compass className="h-3.5 w-3.5" /> 配置向导
           </Button>
           <Button variant="outline" size="sm" onClick={load}>
@@ -280,6 +214,30 @@ export function AdminServers() {
         </div>
       </div>
 
+      {/* 原型 .sv88-kpis 5 列左侧色条概览 */}
+      <section aria-label="服务器概览" className="sv88-kpis">
+        <div data-tone="good">
+          <strong>{servers.length}</strong>
+          <span>服务器总数</span>
+        </div>
+        <div data-tone="good">
+          <strong>{onlineCount}</strong>
+          <span>在线节点</span>
+        </div>
+        <div data-tone={offlineCount > 0 ? 'warn' : 'good'}>
+          <strong>{offlineCount}</strong>
+          <span>离线 / 未报</span>
+        </div>
+        <div data-tone="good">
+          <strong>{probeEnabledCount}</strong>
+          <span>已启用探针</span>
+        </div>
+        <div data-tone={alerts.length > 0 ? 'warn' : 'good'}>
+          <strong>{alerts.length}</strong>
+          <span>未读告警</span>
+        </div>
+      </section>
+
       <Tabs
         value={tab}
         onValueChange={(v) => {
@@ -290,16 +248,14 @@ export function AdminServers() {
         <TabsList>
           <TabsTrigger value="servers">服务器 ({servers.length})</TabsTrigger>
           <TabsTrigger value="monitor">
-            监控与告警 {unreadAlerts.length > 0 && `(${unreadAlerts.length})`}
+            监控与告警 {alerts.length > 0 && `(${alerts.length})`}
           </TabsTrigger>
         </TabsList>
 
-        {/* 1. 服务器列表：保留左侧资料及常用操作、右侧 TCP/内核/探针状态；窄屏上下排 */}
-        <TabsContent value="servers" className="space-y-3">
+        <TabsContent value="servers">
           {servers.length === 0 ? (
             <EmptyState
               title="暂无远程服务器"
-              description="添加远程服务器后，可统一管理 sing-box 入站、证书与探针监控。"
               action={
                 <Button size="sm" onClick={openCreate}>
                   <Plus className="h-3.5 w-3.5" /> 新增服务器
@@ -307,51 +263,75 @@ export function AdminServers() {
               }
             />
           ) : (
-            <div className="space-y-3">
-              {servers.map((s) => (
-                <Card
+            <div className="sv88-list">
+              {servers.map((s, idx) => (
+                <article
                   key={s.id}
-                  className="grid grid-cols-1 overflow-hidden lg:grid-cols-12"
+                  className="sv88-server"
+                  data-tone={s.enabled !== false ? 'good' : 'warn'}
                 >
-                  {/* 左侧：资料与常用操作 */}
-                  <div className="flex flex-col justify-between gap-3 p-4 lg:col-span-6">
-                    <div className="space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <Server className="h-4 w-4 text-muted-foreground" />
-                          <h2 className="text-sm font-semibold">{s.name}</h2>
-                          {(s.location || s.region) && (
-                            <Badge variant="outline">{s.location || s.region}</Badge>
-                          )}
-                        </div>
-                        <Badge variant={s.enabled !== false ? 'ok' : 'default'}>
-                          {s.enabled !== false ? '已启用' : '已停用'}
-                        </Badge>
+                  <div className="sv88-asset">
+                    <div className="sv88-assethead">
+                      <div>
+                        <span className="sv88-rank">{idx + 1}</span>
+                        <h3>{s.name}</h3>
+                        {s.location && <Badge variant="outline">{s.location}</Badge>}
                       </div>
-                      <dl className="grid grid-cols-[64px_1fr] gap-y-1 text-xs">
-                        <dt className="text-muted-foreground">主机地址</dt>
-                        <dd className="font-mono break-all">
-                          {s.host}:{s.port || 22}
-                        </dd>
-                        <dt className="text-muted-foreground">SSH 账户</dt>
-                        <dd className="font-mono">{s.ssh_user || 'root'}</dd>
-                        {s.domain && (
-                          <>
-                            <dt className="text-muted-foreground">域名</dt>
-                            <dd className="font-mono break-all">{s.domain}</dd>
-                          </>
-                        )}
-                      </dl>
+                      <Badge variant={s.enabled !== false ? 'ok' : 'default'}>
+                        {s.enabled !== false ? '已启用' : '已停用'}
+                      </Badge>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 border-t border-dashed border-border pt-3">
-                      <Button variant="outline" size="sm" onClick={() => testServer(s)}>
+                    <dl className="sv88-address">
+                      <dt>主机地址</dt>
+                      <dd className="font-mono">
+                        {s.host}:{s.port || 22}
+                      </dd>
+                      <dt>SSH 用户</dt>
+                      <dd className="font-mono">{s.ssh_user || 'root'}</dd>
+                      {s.domain && (
+                        <>
+                          <dt>绑定域名</dt>
+                          <dd className="font-mono">{s.domain}</dd>
+                        </>
+                      )}
+                    </dl>
+
+                    <div className="sv88-cardactions">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          apiPost(`/api/admin/servers/${s.id}/test`)
+                            .then(() => {
+                              toast.success(`「${s.name}」连通性探测成功`)
+                              load()
+                            })
+                            .catch((e) => toast.error(e?.message || '探测失败'))
+                        }
+                      >
                         探测连通
                       </Button>
-                      <Button variant="outline" size="sm" onClick={() => rebuildServer(s)}>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          apiPost(`/api/admin/servers/${s.id}/rebuild`)
+                            .then(() => toast.success(`已向「${s.name}」触发配置下发`))
+                            .catch((e) => toast.error(e?.message || '下发失败'))
+                        }
+                      >
                         下发配置
                       </Button>
-                      <Button variant="outline" size="sm" onClick={() => upgradeSingbox(s)}>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          apiPost(`/api/admin/nodes/${s.id}/singbox/upgrade`)
+                            .then(() => toast.success(`已发起「${s.name}」sing-box 安装/重装`))
+                            .catch((e) => toast.error(e?.message || '操作失败'))
+                        }
+                      >
                         <Terminal className="h-3.5 w-3.5" /> 安装/重装内核
                       </Button>
                       <Button variant="ghost" size="sm" onClick={() => openEdit(s)}>
@@ -368,226 +348,227 @@ export function AdminServers() {
                     </div>
                   </div>
 
-                  {/* 右侧：运行状态（TCP、内核、探针分项，状态不是按钮） */}
-                  <div className="border-t border-border bg-muted/30 p-4 text-xs lg:col-span-6 lg:border-t-0 lg:border-l">
-                    <div className="mb-2 font-semibold text-foreground">运行状态信号</div>
-                    <dl className="divide-y divide-border">
-                      <div className="grid grid-cols-[72px_1fr] items-center py-2">
-                        <dt className="text-muted-foreground">节点状态</dt>
-                        <dd className="flex items-center gap-2">
-                          <Badge variant={s.enabled !== false ? 'ok' : 'default'}>
-                            {s.enabled !== false ? '已启用' : '已停用'}
-                          </Badge>
-                        </dd>
+                  <div className="sv88-runtime">
+                    <header>
+                      <h4>
+                        <Server className="h-3.5 w-3.5" /> 运行信号
+                      </h4>
+                      <span className="sv88-dottext" data-tone={s.enabled !== false ? 'good' : 'warn'}>
+                        {s.enabled !== false ? '正常纳管' : '已停用'}
+                      </span>
+                    </header>
+                    <dl>
+                      <div>
+                        <dt>TCP 连通</dt>
+                        <dd>{s.enabled !== false ? '已配置' : '已停用'}</dd>
                       </div>
-                      <div className="grid grid-cols-[72px_1fr] items-center py-2">
-                        <dt className="text-muted-foreground">sing-box</dt>
-                        <dd className="font-mono">
-                          {s.singbox_version || '可在左侧点击安装/重装'}
-                        </dd>
+                      <div>
+                        <dt>内核</dt>
+                        <dd className="font-mono">{s.singbox_version || '可一键安装/重装'}</dd>
                       </div>
-                      <div className="grid grid-cols-[72px_1fr] items-center py-2">
-                        <dt className="text-muted-foreground">监控探针</dt>
-                        <dd className="flex items-center gap-2">
-                          <Badge variant={s.probe_enabled ? 'ok' : 'default'}>
-                            {s.probe_enabled ? `已启用${s.probe_version ? ` (${s.probe_version})` : ''}` : '未启用'}
-                          </Badge>
+                      <div>
+                        <dt>监控探针</dt>
+                        <dd>
+                          {s.probe_enabled
+                            ? `已启用${s.probe_version ? ` (${s.probe_version})` : ''}`
+                            : '未启用'}
                         </dd>
                       </div>
                     </dl>
                   </div>
-                </Card>
+                </article>
               ))}
             </div>
           )}
         </TabsContent>
 
-        {/* 2. 监控与告警：网络监控在前，机器可用性在后，未读告警 + 资源卡 */}
         <TabsContent value="monitor" className="space-y-4">
-          {/* 2.1 网络监控（对齐时间轴，明确区分低流量、缺采样、探针中断） */}
-          <Card className="p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          <section className="qzmon-panel">
+            <div className="qzmon-head">
               <div>
-                <h2 className="flex items-center gap-1.5 text-sm font-semibold">
-                  <Activity className="h-4 w-4" /> 网络监控时间轴
-                </h2>
-                <p className="text-xs text-muted-foreground">
-                  按统一时间轴展示各机器采样流量深浅；探针中断不补零
-                </p>
+                <h3>
+                  <Activity size={16} /> 网络监控
+                </h3>
+                <p>按统一时间轴展示各机器采样流量深浅；探针中断不补零</p>
               </div>
-              <div className="flex items-center gap-1 rounded-md border border-border bg-muted/60 p-0.5 text-xs">
+              <div className="qzmon-range">
                 {(['6h', '24h', '7d', '30d'] as const).map((r) => (
-                  <button
+                  <Button
                     key={r}
-                    type="button"
+                    size="sm"
+                    variant={range === r ? 'default' : 'outline'}
                     onClick={() => setRange(r)}
-                    className={`rounded px-2 py-1 font-medium ${
-                      range === r ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground'
-                    }`}
                   >
                     近 {r}
-                  </button>
+                  </Button>
                 ))}
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-4 text-[11px] text-muted-foreground">
-              <span className="inline-flex items-center gap-1.5">
-                <i className="inline-block h-2.5 w-3 rounded-xs bg-emerald-600/80" /> 探针在报（流量深浅）
+            <div className="qzmon-legend">
+              <span>
+                <i data-kind="flow" /> 探针在报
               </span>
-              <span className="inline-flex items-center gap-1.5">
-                <i className="inline-block h-2.5 w-3 rounded-xs bg-muted border border-border" /> 时段缺采样
+              <span>
+                <i data-kind="none" /> 缺采样
               </span>
-              <span className="inline-flex items-center gap-1.5">
-                <i className="inline-block h-2.5 w-3 rounded-xs bg-rose-400/70" /> 探针中断
+              <span>
+                <i data-kind="gap" /> 探针中断
               </span>
             </div>
 
             {heatmap.length === 0 ? (
-              <EmptyState title="暂无网络监控采样" description="部署监控探针后将自动上报各时段流量与在线状态。" />
+              <p className="qzmon-empty">暂无网络监控采样</p>
             ) : (
-              <div className="space-y-2">
-                {heatmap.map((row: any, idx: number) => (
-                  <div
-                    key={row.id ?? idx}
-                    className="grid grid-cols-[100px_1fr] items-center gap-3 text-xs sm:grid-cols-[140px_1fr]"
-                  >
-                    <span className="truncate font-medium">{row.name}</span>
-                    <div className="grid grid-cols-24 gap-0.5">
-                      {(row.slots || Array.from({ length: 24 })).slice(-24).map((slot: any, sIdx: number) => {
-                        const kind = slot?.kind || (slot?.level > 0 ? 'flow' : 'none')
-                        const cls =
-                          kind === 'gap'
-                            ? 'bg-rose-400/70'
-                            : kind === 'flow'
-                              ? 'bg-emerald-600/75'
-                              : 'bg-muted'
-                        return <span key={sIdx} className={`h-4 rounded-[2px] ${cls}`} />
-                      })}
-                    </div>
+              heatmap.map((row: any, idx: number) => (
+                <div key={row.id ?? idx} className="qzmon-timeline-row">
+                  <b>{row.name}</b>
+                  <div className="qzmon-cells">
+                    {(row.slots || Array.from({ length: 24 })).slice(-24).map((slot: any, sIdx: number) => (
+                      <span
+                        key={sIdx}
+                        className="qzmon-cell"
+                        data-kind={slot?.kind || (slot?.level > 0 ? 'flow' : 'none')}
+                      />
+                    ))}
                   </div>
-                ))}
-              </div>
+                </div>
+              ))
             )}
-          </Card>
+          </section>
 
-          {/* 2.2 机器可用性与资源卡 */}
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {cards.map((m) => {
-              const isOnline = m.status === 'online'
-              const cpuPct = Math.round(m.metrics?.cpu_percent ?? 0)
-              const memPct =
-                m.metrics && m.metrics.mem_total
-                  ? Math.round(((m.metrics.mem_used || 0) / m.metrics.mem_total) * 100)
-                  : 0
-              const diskPct =
-                m.metrics && m.metrics.disk_total
-                  ? Math.round(((m.metrics.disk_used || 0) / m.metrics.disk_total) * 100)
-                  : 0
+          <div className="qzmon-cards">
+            {monList.map((m) => {
+              const online = m.status === 'online'
+              const cpu = Math.round(m.metrics?.cpu_percent ?? 0)
+              const mem = m.metrics?.mem_total
+                ? Math.round(((m.metrics.mem_used || 0) / m.metrics.mem_total) * 100)
+                : 0
+              const disk = m.metrics?.disk_total
+                ? Math.round(((m.metrics.disk_used || 0) / m.metrics.disk_total) * 100)
+                : 0
               return (
-                <Card key={m.id} className="space-y-3 p-4 text-xs">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="text-sm font-semibold">{m.name}</div>
-                      <div className="text-muted-foreground">{m.location || m.host || (m.local ? '面板本机' : '')}</div>
+                <article key={m.id} className="qzmon-card">
+                  <header className="flex items-start justify-between gap-2">
+                    <div className="qzmon-card-head">
+                      <h3>{m.name}</h3>
+                      <p>{m.location || m.host || (m.local ? '面板本机' : '')}</p>
                     </div>
-                    <Badge variant={isOnline ? 'ok' : 'danger'}>
-                      {isOnline ? '在线' : '离线'}
-                    </Badge>
-                  </div>
+                    <Badge variant={online ? 'ok' : 'danger'}>{online ? '在线' : '离线'}</Badge>
+                  </header>
 
-                  {isOnline && m.metrics ? (
-                    <div className="space-y-2">
+                  {online && m.metrics ? (
+                    <div className="qzmon-bars">
                       {[
-                        { label: 'CPU', val: cpuPct },
-                        { label: '内存', val: memPct },
-                        { label: '磁盘', val: diskPct },
-                      ].map((bar) => (
-                        <div key={bar.label} className="space-y-0.5">
-                          <div className="flex justify-between tabular-nums">
-                            <span className="text-muted-foreground">{bar.label}</span>
-                            <span>{bar.val}%</span>
+                        ['CPU', cpu],
+                        ['内存', mem],
+                        ['磁盘', disk],
+                      ].map(([label, val]) => (
+                        <div
+                          key={label as string}
+                          className="qzmon-meter"
+                          data-tone={
+                            (val as number) >= 85 ? 'danger' : (val as number) >= 65 ? 'warn' : 'ok'
+                          }
+                        >
+                          <div>
+                            <span>{label}</span>
+                            <strong className="tabular-nums">{val}%</strong>
                           </div>
-                          <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                            <div
-                              className={`h-full rounded-full ${
-                                bar.val >= 85
-                                  ? 'bg-[var(--status-danger)]'
-                                  : bar.val >= 65
-                                    ? 'bg-[var(--status-warn)]'
-                                    : 'bg-[var(--status-ok)]'
-                              }`}
-                              style={{ width: `${Math.min(100, bar.val)}%` }}
-                            />
+                          <div className="qzmon-meter-track">
+                            <span style={{ width: `${Math.min(100, val as number)}%` }} />
                           </div>
                         </div>
                       ))}
-                      <div className="rounded bg-muted/60 px-2.5 py-1.5 tabular-nums text-muted-foreground">
-                        本周期流量：{formatBytes(m.month_traffic ?? 0)}
-                        {m.traffic_limit_bytes ? ` / ${formatBytes(m.traffic_limit_bytes)}` : ''}
+                      <div className="qzmon-traffic">
+                        <p className="tabular-nums">
+                          本周期流量：{fmtBytes(m.month_traffic ?? 0)}
+                          {m.traffic_limit_bytes ? ` / ${fmtBytes(m.traffic_limit_bytes)}` : ''}
+                        </p>
                       </div>
                     </div>
                   ) : (
-                    <p className="rounded bg-muted/60 px-2.5 py-2 text-muted-foreground">
-                      探针离线，不显示伪造实时数值
-                    </p>
+                    <p className="qzmon-empty">探针离线，不显示伪造实时数值</p>
                   )}
 
-                  <div className="flex items-center justify-between border-t border-border pt-2.5">
-                    <span className="text-muted-foreground">首页公开可见</span>
+                  <div className="qzmon-actions justify-between border-t border-border pt-2">
+                    <span className="text-xs text-muted-foreground">首页公开可见</span>
                     <Switch
                       checked={Boolean(m.public_visible)}
-                      onCheckedChange={(v) => togglePublic(m, v)}
-                      aria-label={`${m.name} 首页公开可见`}
+                      onCheckedChange={async (v) => {
+                        try {
+                          await apiPut(`/api/admin/servers/${m.id}/monitor`, { public_visible: v })
+                          setMonitorServers((prev) =>
+                            prev.map((x) => (x.id === m.id ? { ...x, public_visible: v } : x)),
+                          )
+                          toast.success(v ? '已允许首页公开' : '已从首页隐藏')
+                        } catch (e: any) {
+                          toast.error(e?.message || '更新失败')
+                        }
+                      }}
                     />
                   </div>
-                </Card>
+                </article>
               )
             })}
           </div>
 
-          {/* 2.3 未读告警 */}
-          <Card className="p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="flex items-center gap-1.5 text-sm font-semibold">
-                <AlertTriangle className="h-4 w-4 text-[var(--status-warn)]" /> 未读告警 (
-                {unreadAlerts.length})
-              </h2>
-              {unreadAlerts.length > 0 && (
-                <Button variant="outline" size="sm" onClick={markAllRead}>
+          <section className="qzmon-panel">
+            <div className="qzmon-head">
+              <h3>
+                <AlertTriangle size={16} /> 未读告警 ({alerts.length})
+              </h3>
+              {alerts.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={async () => {
+                    try {
+                      await apiPost('/api/admin/monitor/alerts/read-all')
+                      setAlerts([])
+                      toast.success('已忽略全部未读告警')
+                    } catch (e: any) {
+                      toast.error(e?.message || '操作失败')
+                    }
+                  }}
+                >
                   <BellOff className="h-3.5 w-3.5" /> 全部忽略
                 </Button>
               )}
             </div>
-            {unreadAlerts.length === 0 ? (
+            {alerts.length === 0 ? (
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <CheckCircle2 className="h-4 w-4 text-[var(--status-ok)]" /> 当前无未读机器告警
               </div>
             ) : (
-              <div className="divide-y divide-border text-xs">
-                {unreadAlerts.map((a) => (
-                  <div key={a.id} className="flex items-center justify-between gap-3 py-2">
+              <div>
+                {alerts.map((a) => (
+                  <div key={a.id} className="qzmon-alert border-b border-border last:border-0">
                     <div>
-                      <div className="font-medium">
+                      <strong>
                         {a.server_name ? `[${a.server_name}] ` : ''}
                         {a.message}
-                      </div>
-                      <div className="text-muted-foreground tabular-nums">
-                        {formatDateTime(a.ts || a.first_ts || 0)}
-                      </div>
+                      </strong>
+                      <small>{fmtDateTime(a.ts || a.first_ts || 0)}</small>
                     </div>
-                    <Button variant="outline" size="sm" onClick={() => markAlertRead(a.id)}>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={async () => {
+                        await apiPost(`/api/admin/monitor/alerts/${a.id}/read`)
+                        setAlerts((prev) => prev.filter((x) => x.id !== a.id))
+                      }}
+                    >
                       忽略
                     </Button>
                   </div>
                 ))}
               </div>
             )}
-          </Card>
+          </section>
         </TabsContent>
       </Tabs>
 
-      {/* 单一独立抽屉：新增/编辑服务器资产 */}
       <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
         <SheetContent size="md">
           <SheetHeader>
@@ -597,17 +578,12 @@ export function AdminServers() {
           <SheetBody className="space-y-3">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <Label htmlFor="sv-name">服务器名称</Label>
+                <Label htmlFor="sv-name">名称</Label>
                 <Input id="sv-name" value={formName} onChange={(e) => setFormName(e.target.value)} />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="sv-region">地区标签</Label>
-                <Input
-                  id="sv-region"
-                  value={formRegion}
-                  onChange={(e) => setFormRegion(e.target.value)}
-                  placeholder="例如：日本东京"
-                />
+                <Label htmlFor="sv-loc">地区标签</Label>
+                <Input id="sv-loc" value={formLoc} onChange={(e) => setFormLoc(e.target.value)} />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="sv-host">主机 IP / 域名</Label>
@@ -615,28 +591,15 @@ export function AdminServers() {
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="sv-port">SSH 端口</Label>
-                <Input
-                  id="sv-port"
-                  type="number"
-                  value={formSshPort}
-                  onChange={(e) => setFormSshPort(e.target.value)}
-                />
+                <Input id="sv-port" type="number" value={formPort} onChange={(e) => setFormPort(e.target.value)} />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="sv-user">SSH 用户名</Label>
-                <Input
-                  id="sv-user"
-                  value={formSshUser}
-                  onChange={(e) => setFormSshUser(e.target.value)}
-                />
+                <Label htmlFor="sv-user">SSH 用户</Label>
+                <Input id="sv-user" value={formUser} onChange={(e) => setFormUser(e.target.value)} />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="sv-pass">SSH 密码（留空则不修改）</Label>
-                <SecretInput
-                  id="sv-pass"
-                  value={formSshPass}
-                  onChange={(e) => setFormSshPass(e.target.value)}
-                />
+                <Label htmlFor="sv-pass">SSH 密码（留空不修改）</Label>
+                <SecretInput id="sv-pass" value={formPass} onChange={(e) => setFormPass(e.target.value)} />
               </div>
             </div>
           </SheetBody>
@@ -645,7 +608,7 @@ export function AdminServers() {
               取消
             </Button>
             <Button onClick={handleSave} disabled={saving}>
-              {saving ? '保存中…' : '保存服务器'}
+              {saving ? '保存中…' : '保存'}
             </Button>
           </SheetFooter>
         </SheetContent>
@@ -655,7 +618,6 @@ export function AdminServers() {
         open={!!deleteTarget}
         onOpenChange={(o) => !o && setDeleteTarget(null)}
         title={`确认删除服务器「${deleteTarget?.name}」？`}
-        description="删除后该服务器的入站配置与监控历史将无法继续同步。"
         confirmText="确认删除"
         destructive
         onConfirm={async () => {

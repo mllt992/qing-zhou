@@ -90,15 +90,13 @@ export function UserHelp() {
       {filtered.length === 0 ? (
         <EmptyState title="未找到匹配的帮助文档" />
       ) : (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div className="wiki wiki-clean">
           {/* 所有章节分组默认展开，不允许折叠 */}
-          <aside className="space-y-4 rounded-[var(--work-card-radius)] border border-border bg-card p-3 lg:col-span-4 xl:col-span-3">
+          <aside className="panel qz881-doc-menu bg-card">
             {grouped.map(([cat, list]) => (
               <div key={cat} className="space-y-1">
-                <div className="rounded bg-muted/70 px-2.5 py-1 text-xs font-semibold text-foreground">
-                  {cat}
-                </div>
-                <ul className="space-y-0.5 pl-1">
+                <h3>{cat}</h3>
+                <ul className="space-y-0.5">
                   {list.map((d) => {
                     const selected = current?.id === d.id
                     return (
@@ -125,15 +123,15 @@ export function UserHelp() {
             ))}
           </aside>
 
-          <Card className="p-5 lg:col-span-8 xl:col-span-9">
+          <Card className="panel reading-doc bg-card p-5">
             {current && (
-              <article className="mx-auto max-w-3xl space-y-4">
+              <article className="mx-auto w-full max-w-3xl space-y-4">
                 <header className="border-b border-border pb-3">
                   <div className="text-xs text-muted-foreground">{current.category || '使用指南'}</div>
                   <h2 className="mt-1 text-lg font-semibold">{current.title}</h2>
                 </header>
                 <div
-                  className="space-y-3 text-sm leading-relaxed text-foreground"
+                  className="md-body text-sm"
                   dangerouslySetInnerHTML={{ __html: renderMarkdown(current.content || '') }}
                 />
               </article>

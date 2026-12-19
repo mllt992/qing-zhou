@@ -2,14 +2,14 @@ import { useEffect, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { BookOpen, Edit3, Pin, Plus, RefreshCw, Send, Trash2 } from 'lucide-react'
 import { apiDelete, apiList, apiPost, apiPut } from '@/api'
-import { formatDateTime } from '@/utils/format'
-import { renderMarkdown } from '@/utils/markdown'
+import { fmtDateTime } from '@/utils/format'
+import { mdToHtml } from '@/utils/markdown'
 import { useToast } from '@/contexts/ToastContext'
-import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
@@ -28,25 +28,24 @@ export function AdminContent() {
   const location = useLocation()
   const toast = useToast()
 
-  const initialTab = location.pathname.includes('help')
-    ? 'help'
-    : location.pathname.includes('manual-notifications')
-      ? 'notify'
-      : 'announcements'
-  const [tab, setTab] = useState<'announcements' | 'notify' | 'help'>(initialTab)
-
+  const [tab, setTab] = useState<'announcements' | 'notify' | 'help'>(
+    location.pathname.includes('help')
+      ? 'help'
+      : location.pathname.includes('manual-notifications')
+        ? 'notify'
+        : 'announcements',
+  )
   const [announcements, setAnnouncements] = useState<any[]>([])
   const [notifications, setNotifications] = useState<any[]>([])
   const [helpDocs, setHelpDocs] = useState<any[]>([])
   const [selectedDocId, setSelectedDocId] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
 
-  // 单一右侧抽屉：公告 / 通知 / 帮助文档（列表不插入操作卡）
   const [drawerMode, setDrawerMode] = useState<null | 'announcement' | 'notify' | 'help'>(null)
   const [editId, setEditId] = useState<number | null>(null)
   const [title, setTitle] = useState('')
-  const [category, setCategory] = useState('使用指南')
   const [content, setContent] = useState('')
+  const [published, setPublished] = useState(true)
   const [previewInDrawer, setPreviewInDrawer] = useState(false)
   const [saving, setSaving] = useState(false)
 
@@ -70,15 +69,16 @@ export function AdminContent() {
     load()
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const openAnnouncementDrawer = (item?: any) => {
+  const openAnn = (item?: any) => {
     setEditId(item?.id ?? null)
     setTitle(item?.title || '')
     setContent(item?.content || '')
+    setPublished(item ? item.enabled !== false : true)
     setPreviewInDrawer(false)
     setDrawerMode('announcement')
   }
 
-  const openNotifyDrawer = () => {
+  const openNotify = () => {
     setEditId(null)
     setTitle('')
     setContent('')
@@ -86,11 +86,11 @@ export function AdminContent() {
     setDrawerMode('notify')
   }
 
-  const openHelpDrawer = (doc?: any) => {
+  const openHelp = (doc?: any) => {
     setEditId(doc?.id ?? null)
     setTitle(doc?.title || '')
-    setCategory(doc?.category || '使用指南')
     setContent(doc?.content || '')
+    setPublished(doc ? doc.published !== false : true)
     setPreviewInDrawer(false)
     setDrawerMode('help')
   }
@@ -103,36 +103,23 @@ export function AdminContent() {
     setSaving(true)
     try {
       if (drawerMode === 'announcement') {
-        if (editId) {
-          await apiPut(`/api/admin/announcements/${editId}`, { title: title.trim(), content })
-          toast.success('公告已更新')
-        } else {
-          await apiPost('/api/admin/announcements', { title: title.trim(), content })
-          toast.success('公告已发布')
-        }
+        const body = { title: title.trim(), content, enabled: published }
+        if (editId) await apiPut(`/api/admin/announcements/${editId}`, body)
+        else await apiPost('/api/admin/announcements', body)
+        toast.success(editId ? '公告已更新' : '公告已发布')
       } else if (drawerMode === 'notify') {
         await apiPost('/api/admin/manual-notifications', {
-          subject: title.trim(),
-          body: content,
-          audience: 'all',
+          title: title.trim(),
+          content,
+          target_type: 'all',
+          channel: 'telegram',
         })
         toast.success('通知任务已提交')
       } else if (drawerMode === 'help') {
-        if (editId) {
-          await apiPut(`/api/admin/help/${editId}`, {
-            title: title.trim(),
-            category: category.trim() || '使用指南',
-            content,
-          })
-          toast.success('帮助文档已保存')
-        } else {
-          await apiPost('/api/admin/help', {
-            title: title.trim(),
-            category: category.trim() || '使用指南',
-            content,
-          })
-          toast.success('帮助文档已创建')
-        }
+        const body = { title: title.trim(), content, published, sort_order: 0 }
+        if (editId) await apiPut(`/api/admin/help/${editId}`, body)
+        else await apiPost('/api/admin/help', body)
+        toast.success(editId ? '帮助文档已保存' : '帮助文档已创建')
       }
       setDrawerMode(null)
       load()
@@ -143,30 +130,17 @@ export function AdminContent() {
     }
   }
 
-  const togglePin = async (item: any) => {
-    try {
-      await apiPut(`/api/admin/announcements/${item.id}`, { ...item, pinned: !item.pinned })
-      toast.success(item.pinned ? '已取消置顶' : '已置顶公告')
-      load()
-    } catch (e: any) {
-      toast.error(e?.message || '操作失败')
-    }
-  }
-
   if (loading && announcements.length === 0 && helpDocs.length === 0) {
-    return <LoadingState text="加载内容与通知…" />
+    return <LoadingState text="加载内容通知…" />
   }
-
   const currentDoc = helpDocs.find((d) => d.id === selectedDocId) || helpDocs[0] || null
 
   return (
-    <div className="space-y-4">
+    <div className="stack">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">内容通知</h1>
-          <p className="text-xs text-muted-foreground">
-            统一管理站点公告、站内/邮件通知与帮助文档；编辑与预览在同一抽屉切换
-          </p>
+          <p className="text-xs text-muted-foreground">公告、通知与帮助文档；编辑与预览在右侧抽屉切换</p>
         </div>
         <Button variant="outline" size="sm" onClick={load}>
           <RefreshCw className="h-3.5 w-3.5" /> 刷新
@@ -176,51 +150,46 @@ export function AdminContent() {
       <Tabs value={tab} onValueChange={(v) => setTab(v as any)}>
         <TabsList>
           <TabsTrigger value="announcements">公告 ({announcements.length})</TabsTrigger>
-          <TabsTrigger value="notify">站内与邮件通知 ({notifications.length})</TabsTrigger>
+          <TabsTrigger value="notify">站内通知 ({notifications.length})</TabsTrigger>
           <TabsTrigger value="help">帮助文档 ({helpDocs.length})</TabsTrigger>
         </TabsList>
 
-        {/* 1. 公告：固定位置图钉按钮，编辑/删除占固定位置，状态跟标题不推挤（设计规范 §4） */}
-        <TabsContent value="announcements" className="space-y-3">
+        <TabsContent value="announcements" className="stack">
           <div className="flex justify-end">
-            <Button size="sm" onClick={() => openAnnouncementDrawer()}>
+            <Button size="sm" onClick={() => openAnn()}>
               <Plus className="h-3.5 w-3.5" /> 新建公告
             </Button>
           </div>
           {announcements.length === 0 ? (
             <EmptyState title="暂无公告" />
           ) : (
-            <Card className="divide-y divide-border">
+            <div className="panel divide-y divide-border bg-card">
               {announcements.map((a) => (
-                <div
-                  key={a.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
-                >
+                <div key={a.id} className="qz881-content-row">
                   <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold">{a.title}</span>
+                    <div className="qz881-content-head">
+                      <strong className="text-sm">{a.title}</strong>
                       {a.pinned && <Badge variant="info">已置顶</Badge>}
+                      {a.enabled === false && <Badge variant="default">已停用</Badge>}
                     </div>
-                    <div className="mt-0.5 truncate text-muted-foreground">
-                      {a.content} · {formatDateTime(a.created_at)}
-                    </div>
+                    <p className="truncate text-xs text-muted-foreground">
+                      {a.content} · {fmtDateTime(a.created_at)}
+                    </p>
                   </div>
-                  {/* 固定位置的图钉、编辑、删除按钮 */}
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  <div className="qz881-content-actions">
                     <Button
                       variant={a.pinned ? 'secondary' : 'ghost'}
                       size="icon"
+                      aria-pressed={Boolean(a.pinned)}
                       aria-label={a.pinned ? '取消置顶' : '置顶公告'}
-                      title={a.pinned ? '取消置顶' : '置顶'}
-                      onClick={() => togglePin(a)}
+                      onClick={async () => {
+                        await apiPut(`/api/admin/announcements/${a.id}`, { ...a, pinned: !a.pinned })
+                        load()
+                      }}
                     >
                       <Pin className={cn('h-3.5 w-3.5', a.pinned && 'fill-current')} />
                     </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => openAnnouncementDrawer(a)}
-                    >
+                    <Button variant="outline" size="sm" onClick={() => openAnn(a)}>
                       <Edit3 className="h-3.5 w-3.5" /> 编辑
                     </Button>
                     <Button
@@ -228,13 +197,9 @@ export function AdminContent() {
                       size="icon"
                       aria-label={`删除公告 ${a.title}`}
                       onClick={async () => {
-                        try {
-                          await apiDelete(`/api/admin/announcements/${a.id}`)
-                          toast.success('已删除公告')
-                          load()
-                        } catch (e: any) {
-                          toast.error(e?.message || '删除失败')
-                        }
+                        await apiDelete(`/api/admin/announcements/${a.id}`)
+                        toast.success('已删除公告')
+                        load()
                       }}
                     >
                       <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
@@ -242,194 +207,147 @@ export function AdminContent() {
                   </div>
                 </div>
               ))}
-            </Card>
+            </div>
           )}
         </TabsContent>
 
-        {/* 2. 站内与邮件通知 */}
-        <TabsContent value="notify" className="space-y-3">
+        <TabsContent value="notify" className="stack">
           <div className="flex justify-end">
-            <Button size="sm" onClick={openNotifyDrawer}>
-              <Send className="h-3.5 w-3.5" /> 新建群发通知
+            <Button size="sm" onClick={openNotify}>
+              <Send className="h-3.5 w-3.5" /> 新建通知
             </Button>
           </div>
           {notifications.length === 0 ? (
-            <EmptyState title="暂无发送记录" description="SMTP 配置在「系统管理」中维护。" />
+            <EmptyState title="暂无发送记录" />
           ) : (
-            <Card className="divide-y divide-border">
+            <div className="panel divide-y divide-border bg-card text-xs">
               {notifications.map((n) => (
-                <div key={n.id} className="flex items-center justify-between gap-3 px-4 py-3 text-xs">
-                  <div className="min-w-0">
-                    <div className="text-sm font-medium">{n.subject || n.title}</div>
-                    <div className="text-muted-foreground tabular-nums">
-                      {formatDateTime(n.created_at)}
+                <div key={n.id} className="qz881-content-row">
+                  <div>
+                    <div className="qz881-content-head">
+                      <strong className="text-sm">{n.title}</strong>
+                      <Badge variant="outline">{n.channel || 'all'}</Badge>
                     </div>
+                    <p className="text-muted-foreground tabular-nums">
+                      共 {n.total ?? 0} · 成功 {n.sent ?? 0} · 失败 {n.failed ?? 0} · {fmtDateTime(n.created_at)}
+                    </p>
                   </div>
-                  <Badge variant="outline">{n.status || '已提交'}</Badge>
                 </div>
               ))}
-            </Card>
+            </div>
           )}
         </TabsContent>
 
-        {/* 3. 帮助文档：只读阅读区 + 点击编辑打开右侧抽屉 */}
-        <TabsContent value="help" className="space-y-3">
+        <TabsContent value="help" className="stack">
           <div className="flex justify-end">
-            <Button size="sm" onClick={() => openHelpDrawer()}>
+            <Button size="sm" onClick={() => openHelp()}>
               <Plus className="h-3.5 w-3.5" /> 新建文档
             </Button>
           </div>
           {helpDocs.length === 0 ? (
             <EmptyState title="暂无帮助文档" />
           ) : (
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-              <Card className="space-y-1 p-3 lg:col-span-4">
+            <div className="wiki">
+              <aside className="panel qz881-doc-menu bg-card">
+                <h3>目录</h3>
                 {helpDocs.map((d) => (
                   <button
                     key={d.id}
                     type="button"
                     onClick={() => setSelectedDocId(d.id)}
                     className={cn(
-                      'flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs',
-                      currentDoc?.id === d.id
-                        ? 'bg-accent font-semibold text-foreground'
-                        : 'text-muted-foreground hover:bg-muted',
+                      'flex items-center gap-2 rounded-md px-2 py-1.5 text-xs',
+                      currentDoc?.id === d.id ? 'bg-accent font-semibold text-foreground' : 'text-muted-foreground hover:bg-muted',
                     )}
                   >
-                    <BookOpen className="h-3.5 w-3.5 shrink-0" />
+                    <BookOpen size={13} className="shrink-0" />
                     <span className="truncate">{d.title}</span>
                   </button>
                 ))}
-              </Card>
-              <Card className="p-5 lg:col-span-8">
+              </aside>
+              <article className="panel reading-doc bg-card">
                 {currentDoc && (
                   <div className="space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
-                      <div>
-                        <div className="text-xs text-muted-foreground">
-                          {currentDoc.category || '使用指南'}
-                        </div>
-                        <h2 className="text-base font-semibold">{currentDoc.title}</h2>
-                      </div>
                       <div className="flex items-center gap-2">
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => openHelpDrawer(currentDoc)}
-                        >
+                        <h2 className="text-base font-semibold">{currentDoc.title}</h2>
+                        <Badge variant={currentDoc.published !== false ? 'ok' : 'default'}>
+                          {currentDoc.published !== false ? '已发布' : '草稿'}
+                        </Badge>
+                      </div>
+                      <div className="flex gap-2">
+                        <Button variant="outline" size="sm" onClick={() => openHelp(currentDoc)}>
                           <Edit3 className="h-3.5 w-3.5" /> 编辑
                         </Button>
                         <Button
                           variant="ghost"
                           size="icon"
-                          aria-label={`删除文档 ${currentDoc.title}`}
                           onClick={async () => {
-                            try {
-                              await apiDelete(`/api/admin/help/${currentDoc.id}`)
-                              toast.success('已删除文档')
-                              setSelectedDocId(null)
-                              load()
-                            } catch (e: any) {
-                              toast.error(e?.message || '删除失败')
-                            }
+                            await apiDelete(`/api/admin/help/${currentDoc.id}`)
+                            setSelectedDocId(null)
+                            toast.success('已删除文档')
+                            load()
                           }}
                         >
                           <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
                         </Button>
                       </div>
                     </div>
-                    <div
-                      className="space-y-3 text-sm leading-relaxed"
-                      dangerouslySetInnerHTML={{ __html: renderMarkdown(currentDoc.content || '') }}
-                    />
+                    <div className="md-body text-sm" dangerouslySetInnerHTML={{ __html: mdToHtml(currentDoc.content || '') }} />
                   </div>
                 )}
-              </Card>
+              </article>
             </div>
           )}
         </TabsContent>
       </Tabs>
 
-      {/* 单一右侧抽屉：编辑与预览同表面切换 */}
       <Sheet open={drawerMode !== null} onOpenChange={(o) => !o && setDrawerMode(null)}>
         <SheetContent size="lg">
           <SheetHeader>
             <SheetTitle>
               {drawerMode === 'announcement'
-                ? editId
-                  ? '编辑公告'
-                  : '新建公告'
+                ? editId ? '编辑公告' : '新建公告'
                 : drawerMode === 'notify'
-                  ? '新建站内 / 邮件通知'
-                  : editId
-                    ? '编辑帮助文档'
-                    : '新建帮助文档'}
+                  ? '新建群发通知'
+                  : editId ? '编辑帮助文档' : '新建帮助文档'}
             </SheetTitle>
-            <SheetDescription>关闭不保存草稿；可在编辑与预览之间即时切换</SheetDescription>
+            <SheetDescription>关闭不保存草稿；可在编辑与预览间切换</SheetDescription>
           </SheetHeader>
           <SheetBody className="space-y-4">
             <div className="flex justify-end">
-              <div className="inline-flex rounded-md border border-border bg-muted/60 p-0.5 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setPreviewInDrawer(false)}
-                  className={`rounded px-2.5 py-1 ${!previewInDrawer ? 'bg-card font-medium' : 'text-muted-foreground'}`}
-                >
-                  编辑
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPreviewInDrawer(true)}
-                  className={`rounded px-2.5 py-1 ${previewInDrawer ? 'bg-card font-medium' : 'text-muted-foreground'}`}
-                >
-                  预览
-                </button>
+              <div className="inline-flex rounded bg-muted p-0.5 text-xs">
+                <button type="button" onClick={() => setPreviewInDrawer(false)} className={`rounded px-2.5 py-1 ${!previewInDrawer ? 'bg-card font-medium' : ''}`}>编辑</button>
+                <button type="button" onClick={() => setPreviewInDrawer(true)} className={`rounded px-2.5 py-1 ${previewInDrawer ? 'bg-card font-medium' : ''}`}>预览</button>
               </div>
             </div>
-
             {previewInDrawer ? (
-              <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-4">
-                <h3 className="text-base font-semibold">{title || '（未填写标题）'}</h3>
-                <div
-                  className="space-y-2 text-sm leading-relaxed"
-                  dangerouslySetInnerHTML={{ __html: renderMarkdown(content || '') }}
-                />
+              <div className="rounded-md border border-border bg-muted/20 p-4">
+                <h3 className="mb-2 text-base font-semibold">{title || '（无标题）'}</h3>
+                <div className="md-body text-sm" dangerouslySetInnerHTML={{ __html: mdToHtml(content || '') }} />
               </div>
             ) : (
               <div className="space-y-3">
                 <div className="space-y-1.5">
-                  <Label htmlFor="ct-title">标题</Label>
-                  <Input id="ct-title" value={title} onChange={(e) => setTitle(e.target.value)} />
+                  <Label>标题</Label>
+                  <Input value={title} onChange={(e) => setTitle(e.target.value)} />
                 </div>
-                {drawerMode === 'help' && (
-                  <div className="space-y-1.5">
-                    <Label htmlFor="ct-cat">所属章节</Label>
-                    <Input
-                      id="ct-cat"
-                      value={category}
-                      onChange={(e) => setCategory(e.target.value)}
-                    />
+                {drawerMode !== 'notify' && (
+                  <div className="flex items-center justify-between text-xs">
+                    <span>{drawerMode === 'help' ? '立即发布到用户帮助中心' : '启用显示'}</span>
+                    <Switch checked={published} onCheckedChange={setPublished} />
                   </div>
                 )}
                 <div className="space-y-1.5">
-                  <Label htmlFor="ct-body">正文内容（支持 Markdown）</Label>
-                  <Textarea
-                    id="ct-body"
-                    rows={12}
-                    value={content}
-                    onChange={(e) => setContent(e.target.value)}
-                  />
+                  <Label>正文内容（支持 Markdown）</Label>
+                  <Textarea rows={12} value={content} onChange={(e) => setContent(e.target.value)} />
                 </div>
               </div>
             )}
           </SheetBody>
           <SheetFooter>
-            <Button variant="outline" onClick={() => setDrawerMode(null)}>
-              取消
-            </Button>
-            <Button onClick={handleSave} disabled={saving}>
-              {saving ? '提交中…' : drawerMode === 'notify' ? '确认发送' : '保存'}
-            </Button>
+            <Button variant="outline" onClick={() => setDrawerMode(null)}>取消</Button>
+            <Button onClick={handleSave} disabled={saving}>{saving ? '提交中…' : drawerMode === 'notify' ? '确认发送' : '保存'}</Button>
           </SheetFooter>
         </SheetContent>
       </Sheet>

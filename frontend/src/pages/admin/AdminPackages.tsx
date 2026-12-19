@@ -168,11 +168,11 @@ export function AdminPackages() {
   if (error && packages.length === 0) return <ErrorState message={error} onRetry={load} />
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="g87 g87-stack">
+      <div className="g87-title">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">商品管理</h1>
-          <p className="text-xs text-muted-foreground">维护订阅套餐与流量包的规格、积分价格、排序与上下架</p>
+          <h1>商品管理</h1>
+          <p>维护订阅套餐与流量包的规格、积分价格、排序与上下架</p>
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" onClick={load}>
@@ -200,14 +200,13 @@ export function AdminPackages() {
               }
             />
           ) : (
-            /* 同排商品卡等宽，顺序：名称 -> 描述和特点 -> 价格 -> 操作基线对齐 */
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            <div className="g87-cards">
               {packages.map((pkg, idx) => {
                 const isActive = pkg.enabled !== false
                 const isTraffic = pkg.type === 'traffic'
                 return (
-                  <Card key={pkg.id} className="flex flex-col p-4">
-                    <div className="flex items-start justify-between gap-2">
+                  <Card key={pkg.id} className="g87-card g87-panel">
+                    <header>
                       <h2 className="text-base font-semibold leading-snug">{pkg.name}</h2>
                       <div className="flex shrink-0 items-center gap-1">
                         <Badge variant={isTraffic ? 'info' : 'outline'}>
@@ -217,16 +216,14 @@ export function AdminPackages() {
                           {isActive ? '在售' : '已下架'}
                         </Badge>
                       </div>
-                    </div>
+                    </header>
 
-                    <div className="mt-2.5 flex-1 space-y-1.5 text-xs text-muted-foreground">
+                    <div className="g88-product-info text-xs text-muted-foreground">
                       {pkg.description && <p className="leading-relaxed">{pkg.description}</p>}
                       <ul className="space-y-1 text-foreground/90">
                         <li className="flex items-center gap-1.5">
                           <Check className="h-3.5 w-3.5 text-[var(--status-ok)]" />
-                          <span>
-                            额度：{pkg.traffic_bytes ? formatBytes(pkg.traffic_bytes) : '不限'}
-                          </span>
+                          <span>额度：{pkg.traffic_bytes ? formatBytes(pkg.traffic_bytes) : '不限'}</span>
                         </li>
                         <li className="flex items-center gap-1.5">
                           <Check className="h-3.5 w-3.5 text-[var(--status-ok)]" />
@@ -235,31 +232,23 @@ export function AdminPackages() {
                       </ul>
                     </div>
 
-                    <div className="mt-4 rounded-md border border-border bg-muted/50 px-3 py-2">
-                      <div className="text-[11px] text-muted-foreground">积分价格</div>
-                      <div className="text-base font-semibold tabular-nums">
-                        {pkg.price_points ?? 0} 积分
+                    <div className="g88-price-band">
+                      <div className="g87-prices g87-traffic-prices">
+                        <div>
+                          <small className="text-[11px] text-muted-foreground">积分价格</small>
+                          <strong className="text-base font-semibold tabular-nums">
+                            {pkg.price_points ?? 0} 积分
+                          </strong>
+                        </div>
                       </div>
                     </div>
 
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 border-t border-border pt-3">
+                    <footer className="justify-between">
                       <div className="flex items-center gap-1">
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          disabled={idx === 0}
-                          onClick={() => reorder(idx, -1)}
-                          aria-label="前移"
-                        >
+                        <Button variant="ghost" size="icon" disabled={idx === 0} onClick={() => reorder(idx, -1)} aria-label="前移">
                           <ArrowUp className="h-3.5 w-3.5" />
                         </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          disabled={idx === packages.length - 1}
-                          onClick={() => reorder(idx, 1)}
-                          aria-label="后移"
-                        >
+                        <Button variant="ghost" size="icon" disabled={idx === packages.length - 1} onClick={() => reorder(idx, 1)} aria-label="后移">
                           <ArrowDown className="h-3.5 w-3.5" />
                         </Button>
                       </div>
@@ -270,16 +259,11 @@ export function AdminPackages() {
                         <Button variant="outline" size="sm" onClick={() => toggleStatus(pkg)}>
                           <Power className="h-3.5 w-3.5" /> {isActive ? '下架' : '上架'}
                         </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          aria-label={`删除 ${pkg.name}`}
-                          onClick={() => setDeleteTarget(pkg)}
-                        >
+                        <Button variant="ghost" size="icon" aria-label={`删除 ${pkg.name}`} onClick={() => setDeleteTarget(pkg)}>
                           <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
                         </Button>
                       </div>
-                    </div>
+                    </footer>
                   </Card>
                 )
               })}

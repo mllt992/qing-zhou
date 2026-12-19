@@ -10,8 +10,6 @@ import {
   FileCheck2,
   GitBranch,
   Globe,
-  HelpCircle,
-  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -38,57 +36,46 @@ import { apiGet } from '@/api'
 import { BrandMark } from './BrandMark'
 import { ConfirmDialog } from './ConfirmDialog'
 import { PaletteDialog } from './PaletteDialog'
+import { ErrorBoundary } from './ErrorBoundary'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
 export interface NavItem {
   to: string
   label: string
-  icon: React.ComponentType<{ className?: string }>
+  icon?: React.ComponentType<{ className?: string; size?: number }>
   matchPaths?: string[]
   badge?: React.ReactNode
 }
 
 export interface NavGroup {
   title: string
+  icon: React.ComponentType<{ className?: string; size?: number }>
   items: NavItem[]
 }
 
-export const USER_NAV_GROUPS: NavGroup[] = [
-  {
-    title: '我的服务',
-    items: [
-      { to: '/dashboard', label: '账户概览', icon: LayoutDashboard },
-      { to: '/sub', label: '订阅与节点', icon: Globe },
-      { to: '/routing', label: '分流规则', icon: GitBranch },
-    ],
-  },
-  {
-    title: '商店与账务',
-    items: [
-      { to: '/shop', label: '积分商城', icon: ShoppingBag },
-      { to: '/orders', label: '我的订单', icon: Receipt },
-      { to: '/points', label: '积分记录', icon: CreditCard },
-    ],
-  },
-  {
-    title: '支持与账户',
-    items: [
-      { to: '/notices', label: '公告与工单', icon: Bell },
-      { to: '/help', label: '帮助文档', icon: BookOpen },
-      { to: '/account', label: '账户安全', icon: UserIcon },
-    ],
-  },
+export const USER_NAV_ITEMS: NavItem[] = [
+  { to: '/dashboard', label: '总览', icon: LayoutDashboard },
+  { to: '/sub', label: '订阅管理', icon: Globe },
+  { to: '/routing', label: '分流规则', icon: GitBranch },
+  { to: '/shop', label: '积分商城', icon: ShoppingBag },
+  { to: '/orders', label: '我的订单', icon: Receipt },
+  { to: '/points', label: '积分记录', icon: CreditCard },
+  { to: '/notices', label: '通知公告', icon: Bell },
+  { to: '/help', label: '帮助文档', icon: BookOpen },
+  { to: '/account', label: '个人中心', icon: UserIcon },
 ]
 
-export function getAdminNavGroups(hasUpdate: boolean): NavGroup[] {
+export function getAdminNavGroups(hasUpdate: boolean, latestVersion?: string): NavGroup[] {
   return [
     {
       title: '工作台',
+      icon: Activity,
       items: [{ to: '/admin', label: '运营工作台', icon: Activity, matchPaths: ['/admin'] }],
     },
     {
       title: '用户与运营',
+      icon: Users,
       items: [
         {
           to: '/admin/users',
@@ -109,6 +96,7 @@ export function getAdminNavGroups(hasUpdate: boolean): NavGroup[] {
     },
     {
       title: '网络与资源',
+      icon: Waypoints,
       items: [
         { to: '/admin/routing', label: '分流规则', icon: GitBranch },
         {
@@ -124,6 +112,7 @@ export function getAdminNavGroups(hasUpdate: boolean): NavGroup[] {
     },
     {
       title: '站点运营',
+      icon: Settings,
       items: [
         { to: '/admin/setup', label: '配置向导', icon: Compass },
         {
@@ -149,10 +138,11 @@ export function getAdminNavGroups(hasUpdate: boolean): NavGroup[] {
           icon: RefreshCw,
           badge: hasUpdate ? (
             <span
-              aria-label="有可安装新版本"
-              className="inline-flex items-center gap-0.5 rounded bg-primary px-1.5 py-0.5 text-[10px] font-semibold leading-none text-primary-foreground"
+              className="qz881-new-release"
+              title={latestVersion ? `有新版本 ${latestVersion}` : '有可安装新版本'}
+              aria-label={latestVersion ? `有新版本 ${latestVersion}` : '有可安装新版本'}
             >
-              <ArrowUp className="h-2.5 w-2.5" />
+              <ArrowUp size={11} />
               NEW
             </span>
           ) : undefined,
@@ -177,7 +167,9 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
   const [mobileOpen, setMobileOpen] = useState(false)
   const [logoutOpen, setLogoutOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
-  const [hasUpdate, setHasUpdate] = useState(false)
+  const [updateInfo, setUpdateInfo] = useState<{ has: boolean; latest?: string; current?: string }>({
+    has: false,
+  })
 
   useEffect(() => {
     setMobileOpen(false)
@@ -186,10 +178,16 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
   useEffect(() => {
     if (mode !== 'admin' || !isAdmin) return
     let active = true
-    apiGet<{ update_available?: boolean; has_update?: boolean }>('/api/admin/update/check')
+    apiGet<{ update_available?: boolean; has_update?: boolean; latest?: string; current?: string }>(
+      '/api/admin/update/check',
+    )
       .then((res) => {
         if (active && res) {
-          setHasUpdate(Boolean(res.update_available || res.has_update))
+          setUpdateInfo({
+            has: Boolean(res.update_available || res.has_update),
+            latest: res.latest,
+            current: res.current,
+          })
         }
       })
       .catch(() => {})
@@ -198,7 +196,7 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
     }
   }, [mode, isAdmin])
 
-  const groups = mode === 'admin' ? getAdminNavGroups(hasUpdate) : USER_NAV_GROUPS
+  const adminGroups = getAdminNavGroups(updateInfo.has, updateInfo.latest)
 
   const isActive = (item: NavItem) => {
     const p = location.pathname
@@ -209,235 +207,304 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
     return p === item.to || p.startsWith(item.to + '/')
   }
 
-  const avatarInitial = (user?.username || '用户').slice(0, 1).toUpperCase()
-  const isTopNav = effectiveSiteTheme.layout.nav === 'top'
+  const currentLabel =
+    mode === 'admin'
+      ? adminGroups.flatMap((g) => g.items).find((it) => isActive(it))?.label || '运营工作台'
+      : USER_NAV_ITEMS.find((it) => isActive(it))?.label || '总览'
 
-  const renderNavGroups = (onItemClick?: () => void) => (
-    <nav aria-label={mode === 'admin' ? '管理端主导航' : '用户端主导航'} className="space-y-4">
-      {groups.map((group) => (
-        <div key={group.title} className="space-y-1">
-          <div className="px-2.5 text-[11px] font-semibold tracking-wide text-muted-foreground">
-            {group.title}
-          </div>
-          <ul className="space-y-0.5">
-            {group.items.map((item) => {
-              const Icon = item.icon
-              const active = isActive(item)
-              return (
-                <li key={item.to}>
-                  <Link
-                    to={item.to}
-                    onClick={onItemClick}
-                    aria-current={active ? 'page' : undefined}
-                    className={cn(
-                      'flex min-h-9 items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-sm transition-colors',
-                      active
-                        ? 'bg-[var(--nav-active-bg)] font-medium text-[var(--nav-active-fg)]'
-                        : 'text-[var(--nav-ink)] hover:bg-muted/80',
-                    )}
-                  >
-                    <span className="flex min-w-0 items-center gap-2.5">
-                      <Icon className="h-4 w-4 shrink-0 opacity-80" />
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    {item.badge}
-                  </Link>
-                </li>
-              )
-            })}
-          </ul>
+  const avatarInitial = (user?.username || '用户').slice(0, 1).toUpperCase()
+  const customNav = effectiveSiteTheme.layout.nav === 'top' ? 'top' : undefined
+  const customDensity =
+    effectiveSiteTheme.layout.density === 'compact' ? 'compact' : undefined
+  const customWidth =
+    effectiveSiteTheme.layout.width === 'narrow' ? 'reading' : undefined
+  const customCards =
+    effectiveSiteTheme.layout.cards === '2'
+      ? 'double'
+      : effectiveSiteTheme.layout.cards === '3'
+        ? undefined
+        : undefined
+
+  const renderBrandCard = () => (
+    <Link to="/" className="brand-card82 block text-inherit no-underline">
+      <svg viewBox="0 0 170 90" aria-hidden="true">
+        {Array.from({ length: 6 }, (_, t) => (
+          <path
+            key={t}
+            d={`M-5 ${38 + t * 8}C40 ${88 + t * 7} 88 ${-15 + t * 8} 175 ${18 + t * 8}`}
+            fill="none"
+            stroke="currentColor"
+            strokeOpacity="0.22"
+          />
+        ))}
+      </svg>
+      <div className="relative flex items-center gap-2">
+        <div className="brand-mark grid size-8 shrink-0 place-items-center rounded-lg overflow-hidden">
+          {config.brand_icon_data_uri ? (
+            <img
+              src={config.brand_icon_data_uri}
+              alt={config.site_name}
+              className="h-full w-full object-contain"
+            />
+          ) : (
+            <BrandMark name={config.site_name} size={32} className="border-0 bg-transparent text-current" />
+          )}
         </div>
-      ))}
-    </nav>
+        <div className="min-w-0 font-semibold leading-tight">
+          <span className="block truncate text-sm">{config.site_name || '轻舟'}</span>
+          <small className="rail-meta block text-[10px] font-normal tracking-widest">
+            {mode === 'admin' ? '管理工作台' : '个人工作台'}
+          </small>
+        </div>
+      </div>
+    </Link>
   )
 
-  return (
-    <div className="min-h-dvh bg-background text-foreground">
-      {trialSiteTheme && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-primary px-4 py-1.5 text-xs text-primary-foreground">
-          <span>正在试用站点主题「{trialSiteTheme.name}」，退出试用即可恢复原站点主题。</span>
-          <Button
-            size="sm"
-            variant="secondary"
-            className="h-6 px-2 text-xs"
-            onClick={stopTrialSiteTheme}
-          >
-            退出试用
-          </Button>
-        </div>
-      )}
-
-      {/* 顶部栏 */}
-      <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-border bg-card/95 px-3 backdrop-blur-xs sm:px-5">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <Button
-            variant="ghost"
-            size="icon"
-            className="lg:hidden"
-            onClick={() => setMobileOpen(true)}
-            aria-label="打开导航菜单"
-          >
-            <Menu className="h-5 w-5" />
-          </Button>
-          <Link to="/" className="flex items-center gap-2 text-foreground">
-            <BrandMark iconUri={config.brand_icon_data_uri} name={config.site_name} size={28} />
-            <span className="truncate text-sm font-semibold tracking-tight">
-              {config.site_name || '轻舟'}
-            </span>
-          </Link>
-          <span className="hidden rounded bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground sm:inline-flex">
-            {mode === 'admin' ? '管理工作台' : '用户工作台'}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-1.5 sm:gap-2">
-          {mode === 'admin' ? (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => navigate('/dashboard')}
-              title="返回用户端"
-              aria-label="返回用户端"
-            >
-              <UserIcon className="h-4 w-4" />
-              <span className="hidden sm:inline">返回用户端</span>
-            </Button>
-          ) : (
-            isAdmin && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => navigate('/admin')}
-                title="进入管理端"
-                aria-label="进入管理端"
-              >
-                <Shield className="h-4 w-4" />
-                <span className="hidden sm:inline">管理端</span>
-              </Button>
-            )
-          )}
-
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => setPaletteOpen(true)}
-            aria-label="个人配色设置"
-            title="个人配色"
-          >
-            <Palette className="h-4 w-4" />
-          </Button>
-
-          <Link
-            to="/account"
-            className="flex items-center gap-2 rounded-md border border-border bg-card px-2 py-1 text-xs hover:bg-muted"
-            title={user?.username}
-          >
-            <span className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-border bg-muted text-xs font-semibold text-foreground">
-              {avatarInitial}
-            </span>
-            <span className="hidden max-w-[100px] truncate font-medium sm:inline">
-              {user?.username || '用户'}
-            </span>
-          </Link>
-
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => setLogoutOpen(true)}
-            aria-label="退出登录"
-            title="退出登录"
-          >
-            <LogOut className="h-4 w-4" />
-          </Button>
-        </div>
-      </header>
-
-      {/* 顶部导航模式（站点主题包可选） */}
-      {isTopNav && (
-        <div className="hidden border-b border-border bg-[var(--nav)] px-5 py-2 lg:block">
-          <div className="mx-auto flex max-w-[var(--work-max-width)] flex-wrap items-center gap-4">
-            {groups.map((g) => (
-              <div key={g.title} className="flex items-center gap-1">
-                <span className="mr-1 text-[11px] font-medium text-muted-foreground">{g.title}:</span>
-                {g.items.map((item) => {
+  const renderNav = (onItemClick?: () => void) =>
+    mode === 'admin' ? (
+      <nav className="qz881-admin-nav" aria-label="管理导航">
+        {adminGroups.map((group) => {
+          const GroupIcon = group.icon
+          return (
+            <section key={group.title} aria-label={group.title}>
+              <h2 className="qz881-nav-heading">
+                <GroupIcon size={16} />
+                {group.title}
+              </h2>
+              <div className="space-y-0.5">
+                {group.items.map((item) => {
                   const active = isActive(item)
                   return (
                     <Link
                       key={item.to}
                       to={item.to}
+                      onClick={onItemClick}
                       aria-current={active ? 'page' : undefined}
                       className={cn(
-                        'inline-flex items-center gap-1 rounded px-2 py-1 text-xs transition-colors',
-                        active
-                          ? 'bg-[var(--nav-active-bg)] font-medium text-[var(--nav-active-fg)]'
-                          : 'text-[var(--nav-ink)] hover:bg-muted',
+                        'flex min-h-8 w-full items-center gap-2 rounded-[5px] px-2.5 py-1.5 text-xs transition-colors',
                       )}
                     >
-                      {item.label}
+                      <span className="truncate">{item.label}</span>
                       {item.badge}
                     </Link>
                   )
                 })}
               </div>
-            ))}
-          </div>
-        </div>
-      )}
+            </section>
+          )
+        })}
+      </nav>
+    ) : (
+      <div className="grid gap-1" role="navigation" aria-label="用户导航">
+        {USER_NAV_ITEMS.map((item) => {
+          const Icon = item.icon!
+          const active = isActive(item)
+          return (
+            <Link
+              key={item.to}
+              to={item.to}
+              onClick={onItemClick}
+              aria-current={active ? 'page' : undefined}
+              className="flex min-h-9 w-full items-center gap-2.5 rounded-[5px] px-2.5 py-1.5 text-xs transition-colors"
+            >
+              <Icon size={15} className="shrink-0 opacity-85" />
+              <span className="truncate">{item.label}</span>
+            </Link>
+          )
+        })}
+      </div>
+    )
 
-      {/* 主体：桌面固定侧栏（所有分组默认展开且不可折叠）+ 工作区 */}
-      <div className="flex min-h-[calc(100dvh-3.5rem)]">
-        {!isTopNav && (
-          <aside className="hidden w-56 shrink-0 border-r border-border bg-[var(--nav)] px-3 py-4 lg:block">
-            <div className="sticky top-[4.5rem] max-h-[calc(100dvh-5.5rem)] overflow-y-auto pr-1">
-              {renderNavGroups()}
-            </div>
-          </aside>
+  const renderFooter = (onAction?: () => void) => (
+    <footer className="sidebar-role85">
+      {(mode === 'admin' || isAdmin) && (
+        <Button
+          size="sm"
+          variant="ghost"
+          className="role-switch86 w-full justify-start gap-2"
+          onClick={() => {
+            onAction?.()
+            navigate(mode === 'admin' ? '/dashboard' : '/admin')
+          }}
+        >
+          {mode === 'admin' ? <UserIcon size={15} /> : <Shield size={15} />}
+          {mode === 'admin' ? '返回用户端' : '进入管理端'}
+        </Button>
+      )}
+      <Button
+        className="mt-2 w-full justify-start gap-2"
+        size="sm"
+        variant="ghost"
+        aria-label="退出登录"
+        onClick={() => {
+          onAction?.()
+          setLogoutOpen(true)
+        }}
+      >
+        <LogOut size={15} />
+        退出登录
+      </Button>
+      <div className="rail-meta mt-2 text-xs tabular-nums">
+        {updateInfo.current || 'V8.8.1'}
+      </div>
+    </footer>
+  )
+
+  return (
+    <div
+      className="frame"
+      data-custom-nav={customNav}
+      data-custom-density={customDensity}
+      data-custom-width={customWidth}
+      data-custom-cards={customCards}
+    >
+      {/* 桌面端固定左侧栏：严格复用原型 .rail.desktoprail */}
+      <aside className="rail desktoprail">
+        {renderBrandCard()}
+        {renderNav()}
+        {renderFooter()}
+      </aside>
+
+      {/* 工作区 */}
+      <div className="workspace">
+        {trialSiteTheme && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-primary px-4 py-1.5 text-xs text-primary-foreground">
+            <span>正在试用站点主题「{trialSiteTheme.name}」，退出试用即可恢复原站点主题。</span>
+            <Button
+              size="sm"
+              variant="secondary"
+              className="h-6 px-2 text-xs"
+              onClick={stopTrialSiteTheme}
+            >
+              退出试用
+            </Button>
+          </div>
         )}
 
-        <main className="min-w-0 flex-1 px-3 py-4 sm:px-6 sm:py-5">
-          <div className="mx-auto w-full max-w-[var(--work-max-width)]">{children}</div>
+        <header className="topbar flex items-center justify-between gap-2">
+          <Button
+            className="mobhead"
+            size="icon"
+            variant="ghost"
+            aria-label="打开导航"
+            onClick={() => setMobileOpen(true)}
+          >
+            <Menu size={18} />
+          </Button>
+
+          <span className="bcrumb text-xs text-muted-foreground">
+            {config.site_name || '轻舟'} / {mode === 'admin' ? '管理工作台' : '个人工作台'} /{' '}
+            <strong className="font-medium text-foreground">{currentLabel}</strong>
+          </span>
+
+          <div className="ml-auto flex items-center gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="外观配色"
+              title="外观配色"
+            >
+              <Palette size={15} />
+              <span className="hidden text-xs sm:inline">配色</span>
+            </Button>
+
+            <Link
+              to="/account"
+              className="inline-flex items-center gap-2 rounded-md px-1.5 py-1 text-xs text-foreground no-underline hover:bg-muted"
+              title={user?.username}
+            >
+              <span className="qz88-account-avatar inline-flex size-7 items-center justify-center rounded-full text-xs font-semibold">
+                {avatarInitial}
+              </span>
+              <span className="hidden max-w-[8em] truncate sm:inline">
+                {user?.username || '用户'}
+              </span>
+            </Link>
+          </div>
+        </header>
+
+        <main className="content">
+          <div className="pagein" key={location.pathname}>
+            <ErrorBoundary>{children}</ErrorBoundary>
+          </div>
         </main>
       </div>
 
-      {/* 手机端导航抽屉：打开后所有分组全部展开且不可折叠 */}
+      {/* 手机端用户底部 5 项导航栏（严格复用原型 .mobilebar） */}
+      {mode === 'user' && (
+        <nav className="mobilebar" aria-label="底部导航">
+          {[
+            { to: '/dashboard', label: '总览', icon: LayoutDashboard },
+            { to: '/sub', label: '订阅', icon: Globe },
+            { to: '/routing', label: '分流', icon: GitBranch },
+            { to: '/account', label: '我的', icon: UserIcon },
+          ].map((it) => {
+            const Icon = it.icon
+            const active = location.pathname === it.to
+            return (
+              <Button
+                key={it.to}
+                variant={active ? 'secondary' : 'ghost'}
+                onClick={() => navigate(it.to)}
+              >
+                <Icon size={15} />
+                {it.label}
+              </Button>
+            )
+          })}
+          <Button variant="ghost" onClick={() => setMobileOpen(true)}>
+            <Menu size={15} />
+            菜单
+          </Button>
+        </nav>
+      )}
+
+      {/* 手机端抽屉导航（打开后所有分组全部展开且不可折叠） */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
+        <div className="fixed inset-0 z-50 flex">
           <div
             className="fixed inset-0 bg-black/40"
             onClick={() => setMobileOpen(false)}
             aria-hidden="true"
           />
-          <aside className="relative z-10 flex h-full w-72 max-w-[85vw] flex-col border-r border-border bg-[var(--nav)] shadow-xl">
-            <div className="flex h-14 items-center justify-between border-b border-border px-4">
-              <div className="flex items-center gap-2">
-                <BrandMark iconUri={config.brand_icon_data_uri} name={config.site_name} size={26} />
-                <span className="text-sm font-semibold">{config.site_name || '轻舟'}</span>
+          <aside
+            data-slot="sheet-content"
+            className="mobile-rail relative z-10 flex h-full w-[min(85vw,270px)] flex-col overflow-auto p-4 shadow-2xl"
+          >
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div data-slot="sheet-title" className="text-sm font-semibold">
+                  工作台导航
+                </div>
+                <div className="rail-meta text-xs">
+                  {mode === 'admin' ? '管理工作台' : '个人工作台'}
+                </div>
               </div>
               <Button
                 variant="ghost"
                 size="icon"
+                aria-label="关闭导航"
                 onClick={() => setMobileOpen(false)}
-                aria-label="关闭导航菜单"
               >
-                <X className="h-4 w-4" />
+                <X size={16} />
               </Button>
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto px-3 py-4">
-              {renderNavGroups(() => setMobileOpen(false))}
-            </div>
+            {renderBrandCard()}
+            {renderNav(() => setMobileOpen(false))}
+            {renderFooter(() => setMobileOpen(false))}
           </aside>
         </div>
       )}
 
-      {/* 个人配色弹窗 */}
       <PaletteDialog open={paletteOpen} onOpenChange={setPaletteOpen} />
 
-      {/* 退出登录确认 */}
       <ConfirmDialog
         open={logoutOpen}
         onOpenChange={setLogoutOpen}
         title="是否退出登录？"
-        description="退出后将清除当前会话，需要重新登录后才能访问工作台。"
+        description="退出后将返回首页。"
         confirmText="退出登录"
         cancelText="取消"
         destructive
