@@ -213,6 +213,57 @@ func (s *Store) ListUserGroupMembers(groupID int64) ([]*User, error) {
 	return out, rows.Err()
 }
 
+// ListUserGroupCandidates returns a stable per-page read of people not in this
+// group. Filtered packages match an exact live plan, not a historical order,
+// package display name, other entitlement, or queued renewal.
+func (s *Store) ListUserGroupCandidates(groupID, packageID int64, search string, limit, offset int) ([]*User, int, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	where := ` FROM users u WHERE NOT EXISTS (
+		SELECT 1 FROM user_group_members m WHERE m.group_id=? AND m.user_id=u.id)`
+	args := []any{groupID}
+	if search != "" {
+		pattern := "%" + search + "%"
+		where += ` AND (u.username LIKE ? OR u.email LIKE ? OR u.remark LIKE ?)`
+		args = append(args, pattern, pattern, pattern)
+	}
+	if packageID > 0 {
+		where += ` AND u.role='user' AND EXISTS (SELECT 1 FROM user_plans h
+			WHERE h.user_id=u.id AND h.package_id=? AND ` + usableHeadPredicate + `)`
+		args = append(args, packageID, time.Now().Unix())
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback()
+	var total int
+	if err := tx.QueryRow(`SELECT COUNT(*)`+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := tx.Query(`SELECT u.id,u.username,u.email`+where+` ORDER BY u.id DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var out []*User
+	for rows.Next() {
+		var u User
+		if err := rows.Scan(&u.ID, &u.Username, &u.Email); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, &u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return out, total, nil
+}
+
 // UserGroupIDsBulk maps user id → group ids for the given users, in one query
 // (the admin user list would otherwise issue one query per row).
 func (s *Store) UserGroupIDsBulk(userIDs []int64) (map[int64][]int64, error) {

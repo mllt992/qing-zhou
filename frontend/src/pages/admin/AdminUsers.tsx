@@ -17,6 +17,7 @@ import { useToast } from '@/contexts/ToastContext'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input, SecretInput } from '@/components/ui/input'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Textarea } from '@/components/ui/textarea'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
@@ -507,12 +508,19 @@ export function AdminUsers() {
   const [membersBefore, setMembersBefore] = useState<GroupMember[] | null>(null)
   const [membersDraft, setMembersDraft] = useState<GroupMember[]>([])
   const [memberConfirm, setMemberConfirm] = useState(false)
+  const [memberAdding, setMemberAdding] = useState(false)
+  const [memberSelection, setMemberSelection] = useState<GroupMember[]>([])
   const [memberSearch, setMemberSearch] = useState('')
-  const [memberSearchResult, setMemberSearchResult] = useState<{ search: string; items?: GroupMember[]; error?: string } | null>(null)
+  const [memberSearchResult, setMemberSearchResult] = useState<{ key: string; data?: { rows: GroupMember[]; total: number; page: number; page_size: number }; error?: string } | null>(null)
+  const [memberPackageId, setMemberPackageId] = useState('')
+  const [memberCandidatePage, setMemberCandidatePage] = useState(1)
+  const [memberCandidateRetry, setMemberCandidateRetry] = useState(0)
   const [memberRefresh, setMemberRefresh] = useState(0)
   const groupMemberId = groupSheet?.mode === 'members' ? groupSheet.group.id : undefined
   const confirmedMemberIds = new Set(membersDraft.map((m) => m.id))
-  const memberAddCount = membersBefore ? membersDraft.filter((d) => !membersBefore.some((b) => b.id === d.id)).length : 0
+  const savedMemberIds = new Set(membersBefore?.map((m) => m.id))
+  const pendingMemberAdds = membersDraft.filter((m) => !savedMemberIds.has(m.id))
+  const memberAddCount = membersBefore ? pendingMemberAdds.length : 0
   const memberRemoveCount = membersBefore ? membersBefore.filter((b) => !confirmedMemberIds.has(b.id)).length : 0
 
   useEffect(() => {
@@ -537,30 +545,68 @@ export function AdminUsers() {
   }, [groupMemberId, memberRefresh])
 
   const memberQuery = memberSearch.trim()
+  const memberCandidateKey = JSON.stringify([groupMemberId, memberQuery, memberPackageId, memberCandidatePage, memberCandidateRetry])
+  const memberCandidateResult = memberSearchResult?.key === memberCandidateKey ? memberSearchResult : null
+  const candidateMembers = (memberCandidateResult?.data?.rows ?? [])
+    .filter((m) => !savedMemberIds.has(m.id) && !confirmedMemberIds.has(m.id))
+  const selectedMemberIds = new Set(memberSelection.map((m) => m.id))
+  const allVisibleMembersSelected = candidateMembers.length > 0 && candidateMembers.every((m) => selectedMemberIds.has(m.id))
+  const adjustCandidateFilters = () => {
+    setMemberSelection([])
+    setMemberCandidatePage(1)
+  }
+  const stopAddingMembers = () => {
+    setMemberAdding(false)
+    setMemberSelection([])
+    setMemberSearch('')
+    setMemberPackageId('')
+    setMemberCandidatePage(1)
+    setMemberSearchResult(null)
+  }
+  const stageMembers = (members: GroupMember[]) => {
+    setMembersDraft((old) => {
+      const byId = new Map(old.map((m) => [m.id, m]))
+      for (const member of members) byId.set(member.id, member)
+      return [...byId.values()]
+    })
+    setMemberSelection((old) => old.filter((m) => !members.some((member) => member.id === m.id)))
+  }
   useEffect(() => {
-    if (groupMemberId == null || !memberQuery) return
+    if (groupMemberId == null || !memberAdding) return
     const request = new AbortController()
+    const q = new URLSearchParams({ page: String(memberCandidatePage) })
+    if (memberQuery) q.set('q', memberQuery)
+    if (memberPackageId) q.set('package_id', memberPackageId)
     const timer = window.setTimeout(() => {
-      void apiGet<GroupMember[] | null>(`/api/admin/users?q=${encodeURIComponent(memberQuery)}`, { signal: request.signal })
+      void apiGet<{ rows: GroupMember[]; total: number; page: number; page_size: number }>(`/api/admin/user-groups/${groupMemberId}/candidates?${q}`, { signal: request.signal })
         .then((data) => {
           if (request.signal.aborted) return
-          if (data !== null && !Array.isArray(data)) throw new Error('用户接口未返回有效列表')
-          setMemberSearchResult({ search: memberQuery, items: data ?? [] })
+          if (!Array.isArray(data?.rows) || !Number.isSafeInteger(data.total) || data.total < 0 ||
+              data.page !== memberCandidatePage || !Number.isSafeInteger(data.page_size) || data.page_size <= 0) {
+            throw new Error('候选接口未返回有效列表')
+          }
+          const lastPage = Math.max(1, Math.ceil(data.total / data.page_size))
+          if (memberCandidatePage > lastPage) {
+            setMemberSelection([])
+            setMemberCandidatePage(lastPage)
+            return
+          }
+          setMemberSearchResult({ key: memberCandidateKey, data })
         })
         .catch((e: unknown) => {
-          if (!request.signal.aborted) setMemberSearchResult({ search: memberQuery, error: e instanceof Error ? e.message : '搜索用户失败' })
+          if (!request.signal.aborted) setMemberSearchResult({ key: memberCandidateKey, error: e instanceof Error ? e.message : '搜索用户失败' })
         })
-    }, 180)
+    }, memberQuery ? 180 : 0)
     return () => { window.clearTimeout(timer); request.abort() }
-  }, [groupMemberId, memberQuery])
+  }, [groupMemberId, memberAdding, memberQuery, memberPackageId, memberCandidatePage, memberCandidateKey])
+
 
   const openGroup = (mode: 'edit' | 'members', group: UserGroup) => {
     setGroupError('')
     setMembersBefore(null)
     setMembersDraft([])
     setMemberConfirm(false)
-    setMemberSearch('')
-    setMemberSearchResult(null)
+    stopAddingMembers()
     setGroupForm({ name: group.name, description: group.description || '', sort_order: group.sort_order ?? 0 })
     setGroupSheet({ mode, group })
   }
@@ -1397,8 +1443,8 @@ export function AdminUsers() {
 
       <Sheet open={!!groupSheet} onOpenChange={(open) => { if (!open) closeGroup() }}>
         <SheetContent size="md">
-          <SheetHeader>
-            <SheetTitle>{groupSheet?.mode === 'edit' ? '编辑分组' : '组员管理'} · {groupSheet?.group.name}</SheetTitle>
+          <SheetHeader backLabel={memberAdding ? '返回组员管理' : undefined} onBack={memberAdding ? stopAddingMembers : undefined}>
+            <SheetTitle>{groupSheet?.mode === 'edit' ? '编辑分组' : memberAdding ? '添加组员' : '组员管理'} · {groupSheet?.group.name}</SheetTitle>
             <SheetDescription>{groupSheet?.mode === 'edit' ? '更新此组的名称和说明，不改变成员。' : '成员关系只影响这个组的专属商品购买资格。'}</SheetDescription>
           </SheetHeader>
           {groupSheet?.mode === 'edit' ? <>
@@ -1418,27 +1464,81 @@ export function AdminUsers() {
                   <p>将添加 {memberAddCount} 人、移除 {memberRemoveCount} 人。保存后共 {membersDraft.length} 位成员。</p>
                   {memberRemoveCount > 0 && <p className="text-sm text-muted-foreground">移除的用户可能失去购买此组专属商品的资格；不会删除用户账号。</p>}
                 </section>
-              ) : <>
-                <section aria-label="当前选中组员">
-                  <h3 className="text-sm font-semibold">组员 · {membersDraft.length} 人</h3>
-                  {membersDraft.length ? <ul className="mt-2 grid max-h-48 gap-1 overflow-y-auto">{membersDraft.map((m) => <li key={m.id} className="flex flex-wrap items-center justify-between gap-2 border-b border-border py-1 text-sm"><span>{m.username}{m.email && <small className="ml-2 text-muted-foreground">{m.email}</small>}</span><Button size="sm" variant="ghost" disabled={groupBusy} onClick={() => setMembersDraft((old) => old.filter((u) => u.id !== m.id))} aria-label={`移除组员 ${m.username}`}>移除</Button></li>)}</ul> : <p className="mt-2 text-sm text-muted-foreground">当前没有组员。</p>}
-                </section>
-                <section aria-label="查找并加入用户">
-                  <Label htmlFor="group-member-search">搜索要加入的用户</Label>
-                  <Input id="group-member-search" value={memberSearch} placeholder="输入用户名或邮箱" disabled={groupBusy} onChange={(e) => setMemberSearch(e.target.value)} />
-                  <div className="mt-2 grid max-h-52 gap-1 overflow-y-auto">
-                    {memberQuery && memberSearchResult?.search !== memberQuery ? <p role="status">正在搜索…</p> : memberQuery && memberSearchResult?.error ? <p role="alert">{memberSearchResult.error}</p> : (() => {
-                      const visible = (memberQuery ? (memberSearchResult?.items || []) : users.slice(0, 10)).filter((u) => !confirmedMemberIds.has(u.id))
-                      return visible.length ? visible.map((m) => <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border py-1 text-sm" key={m.id}><span>{m.username}{m.email && <small className="ml-2 text-muted-foreground">{m.email}</small>}</span><Button size="sm" variant="outline" disabled={groupBusy} onClick={() => setMembersDraft((old) => old.some((u) => u.id === m.id) ? old : [...old, m])} aria-label={`添加组员 ${m.username}`}>加入</Button></div>) : <p className="text-sm text-muted-foreground">没有可加入的匹配用户。</p>
-                    })()}
+              ) : memberAdding ? (
+                <section aria-label="候选用户" className="space-y-3">
+                  <div>
+                    <h3 className="text-sm font-semibold">尚未加入本组的用户</h3>
+                    <p className="text-xs text-muted-foreground">可搜索、逐个或批量选择。加入只暂存到本次改动，确认保存后才生效。</p>
                   </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="group-member-search">搜索要加入的用户</Label>
+                    <Input id="group-member-search" value={memberSearch} placeholder="输入用户名、邮箱或备注" disabled={groupBusy} onChange={(e) => { setMemberSearch(e.target.value); adjustCandidateFilters() }} />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="group-member-package">按生效套餐筛选</Label>
+                    <Select id="group-member-package" value={memberPackageId} disabled={groupBusy} onChange={(e) => { setMemberPackageId(e.target.value); adjustCandidateFilters() }}>
+                      <option value="">不限套餐</option>
+                      {packages.map((p) => <option key={p.id} value={String(p.id)}>{p.name}（#{p.id}）</option>)}
+                    </Select>
+                    <p className="text-xs text-muted-foreground">不含已到期、排队中或额度用尽的非周期套餐；周期套餐本期用完但仍在有效期内的用户仍会匹配。</p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p role="status" className="text-xs text-muted-foreground">当前页已勾选 {memberSelection.length} 人{memberAddCount > 0 && ` · 已暂存添加 ${memberAddCount} 人`}</p>
+                    {candidateMembers.length > 0 && <Button type="button" variant="ghost" size="sm" onClick={() => setMemberSelection(allVisibleMembersSelected ? [] : candidateMembers)}>{allVisibleMembersSelected ? '取消勾选当前页' : '全选当前页'}</Button>}
+                  </div>
+                  <ul className="grid gap-1">
+                    {!memberCandidateResult ? <li role="status">正在读取候选用户…</li> : memberCandidateResult.error ? <li><p role="alert">{memberCandidateResult.error}</p><Button size="sm" variant="outline" onClick={() => setMemberCandidateRetry((i) => i + 1)}>重试搜索</Button></li> : candidateMembers.length ? candidateMembers.map((m) => (
+                      <li className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 px-2 py-1.5 text-sm" key={m.id}>
+                        <label className="flex min-w-0 flex-1 items-center gap-2">
+                          <Checkbox aria-label={`选择候选 ${m.username}`} checked={selectedMemberIds.has(m.id)} disabled={groupBusy}
+                            onCheckedChange={(checked) => setMemberSelection((old) => checked ? [...old.filter((u) => u.id !== m.id), m] : old.filter((u) => u.id !== m.id))} />
+                          <span className="min-w-0 break-words">{m.username}{m.email && <small className="block text-muted-foreground">{m.email}</small>}</span>
+                        </label>
+                        <Button size="sm" variant="outline" disabled={groupBusy} onClick={() => stageMembers([m])} aria-label={`添加组员 ${m.username}`}>加入</Button>
+                      </li>
+                    )) : <li className="text-sm text-muted-foreground">没有可加入的匹配用户。</li>}
+                  </ul>
+                  {memberCandidateResult?.data && memberCandidateResult.data.total > memberCandidateResult.data.page_size && <Pagination
+                    page={memberCandidatePage} pageSize={memberCandidateResult.data.page_size} total={memberCandidateResult.data.total}
+                    onPageChange={(page) => { setMemberSelection([]); setMemberCandidatePage(page) }} />}
                 </section>
+              ) : <>
+                <section aria-label="当前组员" className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold">当前组员 · {membersBefore.length} 人</h3>
+                    <Button size="sm" variant="outline" disabled={groupBusy || Boolean(groupError)} onClick={() => setMemberAdding(true)}><Plus size={14} /> 添加组员</Button>
+                  </div>
+                  {membersBefore.length ? <ul className="grid gap-1">{membersBefore.map((m) => {
+                    const removing = !confirmedMemberIds.has(m.id)
+                    return <li key={m.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 px-2 py-1.5 text-sm">
+                      <span className="min-w-0 break-words">{m.username}{m.email && <small className="block text-muted-foreground">{m.email}</small>}</span>
+                      <div className="flex items-center gap-2">
+                        {removing && <Badge variant="warn">待移除</Badge>}
+                        <Button size="sm" variant="ghost" disabled={groupBusy}
+                          onClick={() => removing ? stageMembers([m]) : setMembersDraft((old) => old.filter((u) => u.id !== m.id))}
+                          aria-label={removing ? `撤销移除 ${m.username}` : `移除组员 ${m.username}`}>{removing ? '撤销' : '移除'}</Button>
+                      </div>
+                    </li>
+                  })}</ul> : <p className="rounded-md border border-dashed border-border p-3 text-sm text-muted-foreground">当前没有组员。点「添加组员」查找并选择用户。</p>}
+                </section>
+                {memberAddCount > 0 && <section aria-label="待添加组员" className="space-y-1">
+                  <h3 className="text-sm font-semibold">待添加 · {memberAddCount} 人（尚未保存）</h3>
+                  <ul className="grid gap-1">{pendingMemberAdds.map((m) => <li key={m.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 px-2 py-1.5 text-sm">
+                    <span className="min-w-0 break-words">{m.username}</span>
+                    <Button size="sm" variant="ghost" disabled={groupBusy} onClick={() => setMembersDraft((old) => old.filter((u) => u.id !== m.id))} aria-label={`取消添加 ${m.username}`}>取消添加</Button>
+                  </li>)}</ul>
+                </section>}
                 {groupError && <Button variant="ghost" size="sm" disabled={groupBusy} onClick={() => setMemberRefresh((i) => i + 1)}>重新读取组员并放弃修改</Button>}
               </>}
             </SheetBody>
             <SheetFooter>
+              {memberAdding ? <>
+                <Button size="sm" variant="outline" disabled={groupBusy} onClick={stopAddingMembers}>完成选择，返回组员管理</Button>
+                {memberSelection.length > 0 && <Button size="sm" disabled={groupBusy} onClick={() => stageMembers(memberSelection)}>加入所选（{memberSelection.length} 人）</Button>}
+              </> : <>
               <Button size="sm" variant="outline" disabled={groupBusy} onClick={() => memberConfirm ? setMemberConfirm(false) : closeGroup()}>{memberConfirm ? '返回成员编辑' : '返回分组列表'}</Button>
               {membersBefore && (memberAddCount > 0 || memberRemoveCount > 0) && <Button size="sm" disabled={groupBusy || Boolean(groupError && !memberConfirm)} onClick={() => memberConfirm ? submitGroupMembers() : setMemberConfirm(true)}>{memberConfirm ? '确认保存成员' : '核对成员改动'}</Button>}
+              </>}
             </SheetFooter>
           </>}
         </SheetContent>
