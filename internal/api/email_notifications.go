@@ -15,6 +15,32 @@ import (
 
 const businessEmailSetting = "business_email_enabled"
 
+type emailTemplateSpec struct {
+	Key     string `json:"key"`
+	Label   string `json:"label"`
+	Subject string `json:"subject"`
+	Body    string `json:"body"`
+}
+
+func defaultEmailTemplates() []emailTemplateSpec {
+	return []emailTemplateSpec{
+		{Key: "email_tpl_expiry_soon", Label: "套餐即将到期", Subject: "套餐即将到期", Body: "你的套餐「{{plan}}」将于 {{expiry}} 到期，请及时查看或续费。"},
+		{Key: "email_tpl_expired", Label: "套餐已到期", Subject: "套餐已到期", Body: "你的套餐「{{plan}}」已于 {{expiry}} 到期，请打开面板查看。"},
+		{Key: "email_tpl_traffic_low", Label: "流量不足提醒", Subject: "流量不足提醒", Body: "你的剩余流量为 {{remaining}}（{{remain_pct}}%），请打开面板查看。"},
+		{Key: "email_tpl_traffic_out", Label: "流量已用尽", Subject: "流量已用尽", Body: "你的可用流量已用尽，请打开面板查看或补充流量。"},
+	}
+}
+
+func (a *API) resolveEmailTemplate(key, fallbackTitle, fallbackBody string) (string, string) {
+	if s, err := a.st.GetSetting(key + "_subject"); err == nil && strings.TrimSpace(s) != "" {
+		fallbackTitle = strings.TrimSpace(s)
+	}
+	if b, err := a.st.GetSetting(key + "_body"); err == nil && strings.TrimSpace(b) != "" {
+		fallbackBody = strings.TrimSpace(b)
+	}
+	return fallbackTitle, fallbackBody
+}
+
 func (a *API) businessEmailConfigured() bool {
 	enabled, err := a.st.GetSettingBool(businessEmailSetting)
 	return err == nil && enabled && a.mailerConfigured()
@@ -105,11 +131,11 @@ func (a *API) notifyEmailExpiry(u *store.User, buckets []*store.Bucket, names ma
 		kind, title, content := "", "", ""
 		switch {
 		case b.ExpiryAt <= now && now-b.ExpiryAt <= 86400:
-			kind, title = notifyKindExpired, "套餐已到期"
-			content = "你的套餐「{{plan}}」已于 {{expiry}} 到期，请打开面板查看。"
+			kind = notifyKindExpired
+			title, content = a.resolveEmailTemplate("email_tpl_expired", "套餐已到期", "你的套餐「{{plan}}」已于 {{expiry}} 到期，请打开面板查看。")
 		case b.ExpiryAt > now && b.ExpiryAt <= now+days*86400 && b.NotExpired(now):
-			kind, title = notifyKindExpirySoon, "套餐即将到期"
-			content = "你的套餐「{{plan}}」将于 {{expiry}} 到期，请及时查看或续费。"
+			kind = notifyKindExpirySoon
+			title, content = a.resolveEmailTemplate("email_tpl_expiry_soon", "套餐即将到期", "你的套餐「{{plan}}」将于 {{expiry}} 到期，请及时查看或续费。")
 		default:
 			continue
 		}
@@ -127,10 +153,12 @@ func (a *API) notifyEmailTraffic(u *store.User, buckets []*store.Bucket, pct int
 		clear(notifyKindTrafficOut)
 		return
 	}
-	kind, title, content := notifyKindTrafficLow, "流量不足提醒", "你的剩余流量为 {{remaining}}（{{remain_pct}}%），请打开面板查看。"
+	kind := notifyKindTrafficLow
+	title, content := a.resolveEmailTemplate("email_tpl_traffic_low", "流量不足提醒", "你的剩余流量为 {{remaining}}（{{remain_pct}}%），请打开面板查看。")
 	if tr.Remaining <= 0 {
 		clear(notifyKindTrafficLow)
-		kind, title, content = notifyKindTrafficOut, "流量已用尽", "你的可用流量已用尽，请打开面板查看或补充流量。"
+		kind = notifyKindTrafficOut
+		title, content = a.resolveEmailTemplate("email_tpl_traffic_out", "流量已用尽", "你的可用流量已用尽，请打开面板查看或补充流量。")
 	} else {
 		clear(notifyKindTrafficOut)
 		if tr.Remaining*100/tr.Total > pct {

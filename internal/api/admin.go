@@ -421,5 +421,6 @@ func (a *API) handleGetDefaultTemplates(w http.ResponseWriter, r *http.Request) 
 		"clash":    subconv.DefaultClashTemplate,
 		"singbox":  subconv.DefaultSingboxTemplate,
 		"telegram": defaultTGTemplateViews(),
+		"email":    defaultEmailTemplates(),
 	})
 }

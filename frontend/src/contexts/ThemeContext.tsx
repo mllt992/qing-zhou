@@ -167,6 +167,17 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     try {
       localStorage.setItem(KEY_PERSONAL, id)
     } catch {}
+    // Best-effort cross-device sync for logged-in users
+    try {
+      const token = localStorage.getItem('qz_token') || localStorage.getItem('token')
+      if (token) {
+        fetch('/api/user/preferences', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ colorway: id }),
+        }).catch(() => {})
+      }
+    } catch {}
   }, [])
 
   const startTrialPalette = useCallback((id: PaletteId) => {

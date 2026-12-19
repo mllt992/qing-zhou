@@ -12,6 +12,7 @@ const (
 	ManualNotifyTelegram = "telegram"
 	ManualNotifyEmail    = "email"
 	ManualNotifyBoth     = "both"
+	ManualNotifyInApp    = "in_app"
 )
 
 type ManualNotification struct {
@@ -49,6 +50,8 @@ func NormalizeManualNotifyChannel(channel string) (string, error) {
 		return ManualNotifyEmail, nil
 	case ManualNotifyBoth:
 		return ManualNotifyBoth, nil
+	case ManualNotifyInApp:
+		return ManualNotifyInApp, nil
 	default:
 		return "", errors.New("invalid channel")
 	}

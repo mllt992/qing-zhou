@@ -151,6 +151,11 @@ func (a *API) deliverManualNotificationRecipient(notification *store.ManualNotif
 	case store.ManualNotifyEmail:
 		subject, htmlBody := renderManualEmailNotification(a.siteName(), title, content)
 		return a.deliverManualEmail(recipient, user, subject, htmlBody)
+	case store.ManualNotifyInApp:
+		if err := a.st.CreateInAppNotification(recipient.UserID, title, content, "notice", notification.ID); err != nil {
+			return "failed", truncateManualNotificationError(err.Error())
+		}
+		return "sent", ""
 	default:
 		return a.deliverManualTelegram(recipient, renderManualTelegramNotification(title, content))
 	}

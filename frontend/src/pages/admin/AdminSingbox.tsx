@@ -328,6 +328,34 @@ export function AdminSingbox() {
           >
             <Compass className="h-3.5 w-3.5" /> 配置向导
           </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={async () => {
+              try {
+                const res = await apiGet<any>('/api/admin/sb/check')
+                toast.success(res?.ok === false ? `配置校验发现问题：${res?.error || '请查看预览'}` : 'sing-box 配置校验通过')
+              } catch (e: any) {
+                toast.error(e?.message || '配置校验失败')
+              }
+            }}
+          >
+            <CheckCircle2 className="h-3.5 w-3.5" /> 校验配置
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={async () => {
+              try {
+                const res = await apiPost<any>('/api/admin/compliance/check', {})
+                toast.success(res?.summary || '合规检测完成')
+              } catch (e: any) {
+                toast.error(e?.message || '合规检测失败')
+              }
+            }}
+          >
+            合规检测
+          </Button>
           <Button variant="outline" size="sm" onClick={triggerRebuild}>
             <ShieldCheck className="h-3.5 w-3.5" /> 重建下发
           </Button>
@@ -613,6 +641,35 @@ export function AdminSingbox() {
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={async () => {
+                        try {
+                          const res = await apiPost<any>(`/api/admin/sb/egresses/${eg.id}/test`, {})
+                          toast.success(res?.ok === false ? `测试失败：${res?.error}` : `出口连通正常${res?.latency_ms ? ` (${res.latency_ms}ms)` : ''}`)
+                        } catch (e: any) {
+                          toast.error(e?.message || '出口测试失败')
+                        }
+                      }}
+                    >
+                      测试
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={async () => {
+                        try {
+                          await apiPost(`/api/admin/sb/egresses/${eg.id}/clone`, {})
+                          toast.success('已克隆出口代理')
+                          load()
+                        } catch (e: any) {
+                          toast.error(e?.message || '克隆失败')
+                        }
+                      }}
+                    >
+                      克隆
+                    </Button>
                     <Button variant="outline" size="sm" onClick={() => openEgressDrawer(eg)}>
                       编辑
                     </Button>

@@ -14,7 +14,7 @@ import {
 } from 'lucide-react'
 import { apiDelete, apiDownload, apiGet, apiList, apiPost, apiPut } from '@/api'
 import { copyText } from '@/utils/clipboard'
-import { fmtDateTime } from '@/utils/format'
+import { fmtBytes, fmtDateTime } from '@/utils/format'
 import { useConfig } from '@/contexts/ConfigContext'
 import {
   DEFAULT_SITE_THEME,
@@ -39,9 +39,11 @@ type SectionKey =
   | 'site'
   | 'homepage'
   | 'appearance'
+  | 'subscription'
   | 'oauth'
   | 'smtp'
   | 'telegram'
+  | 'intervals'
   | 'acme'
   | 'backup'
   | 'tokens'
@@ -53,6 +55,7 @@ const SETTING_GROUPS: { title: string; items: { key: SectionKey; label: string }
       { key: 'site', label: '站点与注册' },
       { key: 'homepage', label: '首页设置' },
       { key: 'appearance', label: '外观主题' },
+      { key: 'subscription', label: '订阅模板' },
     ],
   },
   {
@@ -66,12 +69,17 @@ const SETTING_GROUPS: { title: string; items: { key: SectionKey; label: string }
   {
     title: '运维与安全',
     items: [
+      { key: 'intervals', label: '采集与运维告警' },
       { key: 'acme', label: 'ACME 与 DNS' },
       { key: 'backup', label: '备份与恢复' },
       { key: 'tokens', label: 'API / MCP Token' },
     ],
   },
 ]
+
+function isOn(v: any): boolean {
+  return v === true || v === 'true' || v === '1' || v === 1
+}
 
 export function AdminSettings() {
   const location = useLocation()
@@ -93,6 +101,12 @@ export function AdminSettings() {
   )
   const [search, setSearch] = useState('')
   const [settings, setSettings] = useState<Record<string, any>>({})
+  const [oauth, setOauth] = useState<Record<string, any>>({})
+  const [defaultTpls, setDefaultTpls] = useState<{ clash?: string; singbox?: string }>({})
+  const [backupCfg, setBackupCfg] = useState<Record<string, any>>({})
+  const [backupSchedule, setBackupSchedule] = useState<Record<string, any>>({})
+  const [remoteBackups, setRemoteBackups] = useState<any[]>([])
+  const [opsRecipients, setOpsRecipients] = useState<any[]>([])
   const [tokens, setTokens] = useState<any[]>([])
   const [newTokenName, setNewTokenName] = useState('')
   const [createdToken, setCreatedToken] = useState('')
@@ -104,12 +118,24 @@ export function AdminSettings() {
 
   const load = async () => {
     setLoading(true)
-    const [sRes, tRes] = await Promise.allSettled([
+    const [sRes, tRes, oRes, dRes, bcRes, bsRes, blRes, opsRes] = await Promise.allSettled([
       apiGet<Record<string, any>>('/api/admin/settings'),
       apiList<any>('/api/admin/tokens'),
+      apiGet<Record<string, any>>('/api/admin/oauth2'),
+      apiGet<{ clash?: string; singbox?: string }>('/api/admin/settings/default-templates'),
+      apiGet<Record<string, any>>('/api/admin/backups/config'),
+      apiGet<Record<string, any>>('/api/admin/backups/schedule'),
+      apiList<any>('/api/admin/backups'),
+      apiList<any>('/api/admin/ops-recipients'),
     ])
     if (sRes.status === 'fulfilled' && sRes.value) setSettings(sRes.value)
     if (tRes.status === 'fulfilled') setTokens(tRes.value)
+    if (oRes.status === 'fulfilled' && oRes.value) setOauth(oRes.value)
+    if (dRes.status === 'fulfilled' && dRes.value) setDefaultTpls(dRes.value)
+    if (bcRes.status === 'fulfilled' && bcRes.value) setBackupCfg(bcRes.value)
+    if (bsRes.status === 'fulfilled' && bsRes.value) setBackupSchedule(bsRes.value)
+    if (blRes.status === 'fulfilled') setRemoteBackups(blRes.value)
+    if (opsRes.status === 'fulfilled') setOpsRecipients(opsRes.value)
     setLoading(false)
   }
 
@@ -122,11 +148,42 @@ export function AdminSettings() {
   const saveSettings = async () => {
     setSaving(true)
     try {
-      await apiPut('/api/admin/settings', settings)
+      const payload: Record<string, string> = {}
+      for (const [k, v] of Object.entries(settings)) {
+        if (k.startsWith('_') || v === undefined || v === null) continue
+        payload[k] = typeof v === 'boolean' ? (v ? 'true' : 'false') : String(v)
+      }
+      await apiPut('/api/admin/settings', payload)
       await fetchConfig()
       toast.success('系统设置已保存')
     } catch (e: any) {
       toast.error(e?.message || '保存失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const saveOAuth = async () => {
+    setSaving(true)
+    try {
+      await apiPut('/api/admin/oauth2', oauth)
+      await fetchConfig()
+      toast.success('OAuth2 配置已保存')
+    } catch (e: any) {
+      toast.error(e?.message || '保存 OAuth2 失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const saveBackupConfig = async () => {
+    setSaving(true)
+    try {
+      await apiPut('/api/admin/backups/config', backupCfg)
+      await apiPut('/api/admin/backups/schedule', backupSchedule)
+      toast.success('远程备份配置与计划已保存')
+    } catch (e: any) {
+      toast.error(e?.message || '保存备份配置失败')
     } finally {
       setSaving(false)
     }
@@ -154,7 +211,7 @@ export function AdminSettings() {
       <div className="sys87-top">
         <div>
           <h1>系统管理</h1>
-          <p>管理站点资料、首页开关、外观主题、外部集成与 API / MCP 凭据</p>
+          <p>管理站点资料、首页开关、外观主题、订阅模板、外部集成、备份与 API / MCP 凭据</p>
         </div>
         <Button variant="outline" size="sm" onClick={load}>
           <RefreshCw className="h-3.5 w-3.5" /> 刷新
@@ -219,7 +276,6 @@ export function AdminSettings() {
                   </div>
                 </div>
 
-                {/* 图标区无上下装饰线，「上传」「恢复默认」同行靠右 */}
                 <div className="sys87-brand">
                   <div className="sys87-brand-icon">
                     <BrandMark iconUri={settings.brand_icon_data_uri} name={settings.site_name} size={46} />
@@ -231,7 +287,7 @@ export function AdminSettings() {
                   <input
                     ref={iconFileRef}
                     type="file"
-                    accept="image/svg+xml,image/png,image/jpeg,image/webp"
+                    accept="image/png,image/jpeg,image/webp"
                     className="hidden"
                     onChange={handleIconUpload}
                   />
@@ -251,8 +307,8 @@ export function AdminSettings() {
                     <Input id="st-name" value={settings.site_name || ''} onChange={(e) => setField('site_name', e.target.value)} />
                   </div>
                   <div className="sys87-field">
-                    <Label htmlFor="st-url">外部访问地址</Label>
-                    <Input id="st-url" value={settings.site_url || ''} onChange={(e) => setField('site_url', e.target.value)} />
+                    <Label htmlFor="st-url">外部访问地址 (public_base)</Label>
+                    <Input id="st-url" value={settings.public_base || ''} onChange={(e) => setField('public_base', e.target.value)} placeholder="https://example.com" />
                   </div>
                   <div className="sys87-field sys87-full">
                     <Label htmlFor="st-desc">站点描述</Label>
@@ -262,14 +318,35 @@ export function AdminSettings() {
                     <Label htmlFor="st-reg">注册模式</Label>
                     <Select id="st-reg" value={settings.register_mode || 'open'} onChange={(e) => setField('register_mode', e.target.value)}>
                       <option value="open">开放注册</option>
-                      <option value="invite">仅邀请码注册</option>
+                      <option value="code">仅邀请码注册</option>
                       <option value="closed">关闭注册</option>
                     </Select>
                   </div>
+                  <div className="sys87-field">
+                    <Label htmlFor="st-bonus">注册赠送积分</Label>
+                    <Input id="st-bonus" type="number" value={settings.signup_bonus_points ?? '0'} onChange={(e) => setField('signup_bonus_points', e.target.value)} />
+                  </div>
                   <div className="sys87-field sys87-switch">
                     <span>注册需邮箱验证</span>
-                    <Switch checked={Boolean(settings.email_verify_required)} onCheckedChange={(v) => setField('email_verify_required', v)} />
+                    <Switch checked={isOn(settings.email_verify_required)} onCheckedChange={(v) => setField('email_verify_required', v ? 'true' : 'false')} />
                   </div>
+                  <div className="sys87-field sys87-switch">
+                    <span>允许用户重置节点凭据</span>
+                    <Switch checked={isOn(settings.allow_user_reset_node_creds)} onCheckedChange={(v) => setField('allow_user_reset_node_creds', v ? 'true' : 'false')} />
+                  </div>
+                  <div className="sys87-field">
+                    <Label htmlFor="st-help-mode">帮助文档模式</Label>
+                    <Select id="st-help-mode" value={settings.help_docs_mode || 'builtin'} onChange={(e) => setField('help_docs_mode', e.target.value)}>
+                      <option value="builtin">内置文档中心</option>
+                      <option value="external">外部帮助链接</option>
+                    </Select>
+                  </div>
+                  {settings.help_docs_mode === 'external' && (
+                    <div className="sys87-field">
+                      <Label htmlFor="st-help-url">外部帮助 URL</Label>
+                      <Input id="st-help-url" value={settings.help_docs_url || ''} onChange={(e) => setField('help_docs_url', e.target.value)} />
+                    </div>
+                  )}
                 </div>
               </section>
             )}
@@ -289,11 +366,8 @@ export function AdminSettings() {
                       <small>在服务状态摘要下方展示公开节点网络时间轴</small>
                     </div>
                     <Switch
-                      checked={Boolean(settings.homepage_network_monitor || settings.homepage_machine_health)}
-                      onCheckedChange={(v) => {
-                        setField('homepage_network_monitor', v)
-                        setField('homepage_machine_health', v)
-                      }}
+                      checked={isOn(settings.homepage_network_monitor)}
+                      onCheckedChange={(v) => setField('homepage_network_monitor', v ? 'true' : 'false')}
                     />
                   </div>
                   <div>
@@ -302,8 +376,18 @@ export function AdminSettings() {
                       <small>仅展示允许公开的机器，不透出主机地址或 SSH</small>
                     </div>
                     <Switch
-                      checked={Boolean(settings.homepage_server_cards)}
-                      onCheckedChange={(v) => setField('homepage_server_cards', v)}
+                      checked={isOn(settings.homepage_server_cards)}
+                      onCheckedChange={(v) => setField('homepage_server_cards', v ? 'true' : 'false')}
+                    />
+                  </div>
+                  <div>
+                    <div>
+                      <strong className="text-sm">登录后首页机器健康条</strong>
+                      <small>允许已登录用户在工作台顶部看到机器健康状态</small>
+                    </div>
+                    <Switch
+                      checked={isOn(settings.homepage_machine_health)}
+                      onCheckedChange={(v) => setField('homepage_machine_health', v ? 'true' : 'false')}
                     />
                   </div>
                 </div>
@@ -321,6 +405,75 @@ export function AdminSettings() {
                       <Input value={settings.homepage_url || ''} onChange={(e) => setField('homepage_url', e.target.value)} />
                     </div>
                   )}
+                </div>
+              </section>
+            )}
+
+            {section === 'subscription' && (
+              <section className="sys87-panel">
+                <div className="sys87-head">
+                  <div>
+                    <h2>订阅模板与响应头</h2>
+                    <p>留空则使用内置默认模板；加载默认可在此基础上定制</p>
+                  </div>
+                  <div className="flex gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => defaultTpls.clash && setField('sub_clash_template', defaultTpls.clash)}
+                    >
+                      载入默认 Clash
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => defaultTpls.singbox && setField('sub_singbox_template', defaultTpls.singbox)}
+                    >
+                      载入默认 sing-box
+                    </Button>
+                  </div>
+                </div>
+                <div className="sys87-fields">
+                  <div className="sys87-field sys87-switch sys87-full">
+                    <span>Clash 输出启用 UDP</span>
+                    <Switch
+                      checked={settings.sub_clash_udp === undefined || settings.sub_clash_udp === '' ? true : isOn(settings.sub_clash_udp)}
+                      onCheckedChange={(v) => setField('sub_clash_udp', v ? 'true' : 'false')}
+                    />
+                  </div>
+                  <div className="sys87-field sys87-full">
+                    <Label htmlFor="tpl-clash">Clash / Mihomo 模板 (YAML)</Label>
+                    <Textarea
+                      id="tpl-clash"
+                      rows={8}
+                      className="font-mono text-xs"
+                      value={settings.sub_clash_template || ''}
+                      onChange={(e) => setField('sub_clash_template', e.target.value)}
+                      placeholder="留空使用内置模板"
+                    />
+                  </div>
+                  <div className="sys87-field sys87-full">
+                    <Label htmlFor="tpl-sb">sing-box 模板 (JSON)</Label>
+                    <Textarea
+                      id="tpl-sb"
+                      rows={8}
+                      className="font-mono text-xs"
+                      value={settings.sub_singbox_template || ''}
+                      onChange={(e) => setField('sub_singbox_template', e.target.value)}
+                      placeholder="留空使用内置模板"
+                    />
+                  </div>
+                  <div className="sys87-field sys87-full">
+                    <Label htmlFor="sub-hdrs">自定义订阅响应头（每行 Key: Value）</Label>
+                    <Textarea
+                      id="sub-hdrs"
+                      rows={3}
+                      className="font-mono text-xs"
+                      value={settings.sub_custom_headers || ''}
+                      onChange={(e) => setField('sub_custom_headers', e.target.value)}
+                      placeholder="profile-update-interval: 24"
+                    />
+                  </div>
                 </div>
               </section>
             )}
@@ -406,19 +559,45 @@ export function AdminSettings() {
 
             {section === 'oauth' && (
               <section className="sys87-panel">
-                <div className="sys87-head"><h2>OAuth2 / OIDC 登录</h2></div>
+                <div className="sys87-head">
+                  <h2>OAuth2 / OIDC 登录</h2>
+                  <div className="flex gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        apiPost('/api/admin/oauth2/test', oauth)
+                          .then(() => toast.success('OAuth2 端点连通测试通过'))
+                          .catch((e) => toast.error(e?.message || '测试失败'))
+                      }
+                    >
+                      测试连通
+                    </Button>
+                    <Button size="sm" disabled={saving} onClick={saveOAuth}>
+                      <Save className="h-3.5 w-3.5" /> 保存 OAuth2
+                    </Button>
+                  </div>
+                </div>
                 <div className="sys87-fields">
+                  <div className="sys87-field sys87-switch sys87-full">
+                    <span>启用 OAuth2 / OIDC 单点登录</span>
+                    <Switch checked={Boolean(oauth.enabled)} onCheckedChange={(v) => setOauth((p) => ({ ...p, enabled: v }))} />
+                  </div>
                   <div className="sys87-field">
                     <Label>显示名称</Label>
-                    <Input value={settings.oauth2_name || ''} onChange={(e) => setField('oauth2_name', e.target.value)} />
+                    <Input value={oauth.name || ''} onChange={(e) => setOauth((p) => ({ ...p, name: e.target.value }))} />
+                  </div>
+                  <div className="sys87-field">
+                    <Label>Issuer URL</Label>
+                    <Input value={oauth.issuer || ''} onChange={(e) => setOauth((p) => ({ ...p, issuer: e.target.value }))} placeholder="https://auth.example.com" />
                   </div>
                   <div className="sys87-field">
                     <Label>Client ID</Label>
-                    <Input value={settings.oauth2_client_id || ''} onChange={(e) => setField('oauth2_client_id', e.target.value)} />
+                    <Input value={oauth.client_id || ''} onChange={(e) => setOauth((p) => ({ ...p, client_id: e.target.value }))} />
                   </div>
-                  <div className="sys87-field sys87-full">
+                  <div className="sys87-field">
                     <Label>Client Secret</Label>
-                    <SecretInput value={settings.oauth2_client_secret || ''} onChange={(e) => setField('oauth2_client_secret', e.target.value)} />
+                    <SecretInput value={oauth.client_secret || ''} onChange={(e) => setOauth((p) => ({ ...p, client_secret: e.target.value }))} />
                   </div>
                 </div>
               </section>
@@ -457,6 +636,22 @@ export function AdminSettings() {
                     <Label>密码 / 授权码</Label>
                     <SecretInput value={settings.smtp_pass || ''} onChange={(e) => setField('smtp_pass', e.target.value)} />
                   </div>
+                  <div className="sys87-field">
+                    <Label>发件人地址</Label>
+                    <Input value={settings.smtp_from || ''} onChange={(e) => setField('smtp_from', e.target.value)} />
+                  </div>
+                  <div className="sys87-field">
+                    <Label>加密方式</Label>
+                    <Select value={settings.smtp_security || 'starttls'} onChange={(e) => setField('smtp_security', e.target.value)}>
+                      <option value="starttls">STARTTLS</option>
+                      <option value="tls">SSL / TLS</option>
+                      <option value="none">无加密</option>
+                    </Select>
+                  </div>
+                  <div className="sys87-field sys87-switch sys87-full">
+                    <span>开启业务提醒邮件（到期/流量不足）</span>
+                    <Switch checked={isOn(settings.business_email_enabled)} onCheckedChange={(v) => setField('business_email_enabled', v ? 'true' : 'false')} />
+                  </div>
                 </div>
               </section>
             )}
@@ -477,10 +672,72 @@ export function AdminSettings() {
                     测试连通
                   </Button>
                 </div>
-                <div className="sys87-field">
-                  <Label>Bot Token</Label>
-                  <SecretInput value={settings.telegram_bot_token || ''} onChange={(e) => setField('telegram_bot_token', e.target.value)} />
+                <div className="sys87-fields">
+                  <div className="sys87-field sys87-full">
+                    <Label>Bot Token</Label>
+                    <SecretInput value={settings.telegram_bot_token || ''} onChange={(e) => setField('telegram_bot_token', e.target.value)} />
+                  </div>
+                  <div className="sys87-field">
+                    <Label>Bot Username（自动获取）</Label>
+                    <Input value={settings.telegram_bot_username || ''} disabled />
+                  </div>
                 </div>
+              </section>
+            )}
+
+            {section === 'intervals' && (
+              <section className="sys87-panel">
+                <div className="sys87-head">
+                  <div>
+                    <h2>采集间隔与运维告警</h2>
+                    <p>调整探针上报、流量统计与健康检查周期；管理告警接收人</p>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      apiPost('/api/admin/ops-recipients/test', {})
+                        .then(() => toast.success('已向启用的接收人发送测试告警'))
+                        .catch((e) => toast.error(e?.message || '测试失败'))
+                    }
+                  >
+                    测试运维告警
+                  </Button>
+                </div>
+                <div className="sys87-fields">
+                  <div className="sys87-field">
+                    <Label>探针采集间隔（秒）</Label>
+                    <Input type="number" value={settings.probe_interval_seconds ?? '15'} onChange={(e) => setField('probe_interval_seconds', e.target.value)} />
+                  </div>
+                  <div className="sys87-field">
+                    <Label>流量统计间隔（分钟）</Label>
+                    <Input type="number" value={settings.stats_interval_minutes ?? '5'} onChange={(e) => setField('stats_interval_minutes', e.target.value)} />
+                  </div>
+                  <div className="sys87-field">
+                    <Label>完整健康检查间隔（分钟）</Label>
+                    <Input type="number" value={settings.reconcile_interval_minutes ?? '15'} onChange={(e) => setField('reconcile_interval_minutes', e.target.value)} />
+                  </div>
+                </div>
+                {opsRecipients.length > 0 && (
+                  <div className="sys87-rows pt-2">
+                    {opsRecipients.map((rec: any) => (
+                      <div key={rec.id}>
+                        <div>
+                          <strong className="text-sm">{rec.username || `管理员 #${rec.id}`}</strong>
+                          <small>{rec.email || '无邮箱'}</small>
+                        </div>
+                        <Switch
+                          checked={Boolean(rec.enabled)}
+                          onCheckedChange={async (v) => {
+                            await apiPut(`/api/admin/ops-recipients/${rec.id}`, { enabled: v })
+                            toast.success('已更新告警接收人')
+                            load()
+                          }}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
               </section>
             )}
 
@@ -514,36 +771,118 @@ export function AdminSettings() {
             )}
 
             {section === 'backup' && (
-              <section className="sys87-panel">
+              <section className="sys87-panel space-y-4">
                 <div className="sys87-head">
                   <div>
                     <h2>备份与恢复</h2>
-                    <p>下载当前 SQLite 快照，或触发远程 S3 / R2 备份</p>
+                    <p>本地快照下载与 S3 / Cloudflare R2 自动备份</p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        apiDownload('/api/admin/backup', 'qingzhou-backup.db').catch((e) =>
+                          toast.error(e?.message || '下载备份失败'),
+                        )
+                      }
+                    >
+                      <Download className="h-3.5 w-3.5" /> 下载本地备份
+                    </Button>
+                    <Button
+                      size="sm"
+                      onClick={() =>
+                        apiPost('/api/admin/backups', {})
+                          .then(() => {
+                            toast.success('已发起远程备份')
+                            load()
+                          })
+                          .catch((e) => toast.error(e?.message || '远程备份失败'))
+                      }
+                    >
+                      立即远程备份
+                    </Button>
                   </div>
                 </div>
-                <div className="sys87-actions">
+                <div className="sys87-fields">
+                  <div className="sys87-field">
+                    <Label>S3 / R2 Endpoint</Label>
+                    <Input value={backupCfg.endpoint || ''} onChange={(e) => setBackupCfg((p) => ({ ...p, endpoint: e.target.value }))} />
+                  </div>
+                  <div className="sys87-field">
+                    <Label>Bucket 名称</Label>
+                    <Input value={backupCfg.bucket || ''} onChange={(e) => setBackupCfg((p) => ({ ...p, bucket: e.target.value }))} />
+                  </div>
+                  <div className="sys87-field">
+                    <Label>Access Key</Label>
+                    <Input value={backupCfg.access_key || ''} onChange={(e) => setBackupCfg((p) => ({ ...p, access_key: e.target.value }))} />
+                  </div>
+                  <div className="sys87-field">
+                    <Label>Secret Key</Label>
+                    <SecretInput value={backupCfg.secret_key || ''} onChange={(e) => setBackupCfg((p) => ({ ...p, secret_key: e.target.value }))} />
+                  </div>
+                  <div className="sys87-field sys87-switch">
+                    <span>启用定时自动备份</span>
+                    <Switch checked={Boolean(backupSchedule.enabled)} onCheckedChange={(v) => setBackupSchedule((p) => ({ ...p, enabled: v }))} />
+                  </div>
+                  <div className="sys87-field">
+                    <Label>备份间隔（小时）</Label>
+                    <Input type="number" value={backupSchedule.interval_hours ?? 24} onChange={(e) => setBackupSchedule((p) => ({ ...p, interval_hours: Number(e.target.value) }))} />
+                  </div>
+                </div>
+                <div className="flex gap-2">
                   <Button
                     variant="outline"
                     size="sm"
                     onClick={() =>
-                      apiDownload('/api/admin/backup', 'qingzhou-backup.db').catch((e) =>
-                        toast.error(e?.message || '下载备份失败'),
-                      )
+                      apiPost('/api/admin/backups/config/test', backupCfg)
+                        .then(() => toast.success('远程存储连接正常'))
+                        .catch((e) => toast.error(e?.message || '连接测试失败'))
                     }
                   >
-                    <Download className="h-3.5 w-3.5" /> 下载本地数据库备份
+                    测试连接
                   </Button>
-                  <Button
-                    size="sm"
-                    onClick={() =>
-                      apiPost('/api/admin/backups', {})
-                        .then(() => toast.success('已发起远程备份'))
-                        .catch((e) => toast.error(e?.message || '远程备份失败'))
-                    }
-                  >
-                    立即远程备份
+                  <Button size="sm" disabled={saving} onClick={saveBackupConfig}>
+                    <Save className="h-3.5 w-3.5" /> 保存备份设置
                   </Button>
                 </div>
+                {remoteBackups.length > 0 && (
+                  <div className="sys87-rows">
+                    {remoteBackups.map((bk: any) => (
+                      <div key={bk.id}>
+                        <div>
+                          <strong className="text-sm">{bk.name || bk.key || `备份 #${bk.id}`}</strong>
+                          <small>{bk.size ? fmtBytes(bk.size) : ''} · {fmtDateTime(bk.created_at)}</small>
+                        </div>
+                        <div className="flex gap-1">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() =>
+                              apiGet<{ url?: string }>(`/api/admin/backups/${bk.id}/download-url`)
+                                .then((r) => r?.url && window.open(r.url, '_blank'))
+                                .catch((e) => toast.error(e?.message || '获取下载链接失败'))
+                            }
+                          >
+                            下载
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label="删除备份"
+                            onClick={async () => {
+                              await apiDelete(`/api/admin/backups/${bk.id}`)
+                              toast.success('已删除远程备份')
+                              load()
+                            }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </section>
             )}
 
@@ -633,7 +972,7 @@ export function AdminSettings() {
               </section>
             )}
 
-            {section !== 'tokens' && section !== 'appearance' && section !== 'backup' && (
+            {section !== 'tokens' && section !== 'appearance' && section !== 'backup' && section !== 'oauth' && (
               <div className="sys87-save">
                 <span>修改后点击保存以写入服务端配置</span>
                 <Button size="sm" disabled={saving} onClick={saveSettings}>

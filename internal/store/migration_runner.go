@@ -89,6 +89,18 @@ func (s *Store) migrations() []migration {
 )`)
 			return err
 		}},
+		{23, "tickets", func(tx *sql.Tx) error {
+			_, err := tx.Exec(ticketsSchema)
+			return err
+		}},
+		{24, "refund_requests", func(tx *sql.Tx) error {
+			_, err := tx.Exec(refundRequestsSchema)
+			return err
+		}},
+		{25, "in_app_notifications_and_prefs", func(tx *sql.Tx) error {
+			_, err := tx.Exec(inAppNotificationsSchema)
+			return err
+		}},
 	}
 }
 

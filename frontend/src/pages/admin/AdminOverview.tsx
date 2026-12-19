@@ -320,61 +320,129 @@ export function AdminOverview() {
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
             <Card className="lg:col-span-7">
-              <CardHeader>
-                <CardTitle>套餐收入与用量概况</CardTitle>
-                <CardDescription>按商品汇总历史订单、积分收入与累计流量</CardDescription>
+              <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0">
+                <div>
+                  <CardTitle>上下行流量趋势（{ovRange === '7d' ? '近 7 天' : '近 30 天'}）</CardTitle>
+                  <CardDescription>按日统计上行与下行真实流量走势</CardDescription>
+                </div>
+                <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2 w-2 rounded-sm bg-foreground/80" /> 下行 {fmtBytes(sumDown)}
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2 w-2 rounded-sm bg-foreground/35" /> 上行 {fmtBytes(sumUp)}
+                  </span>
+                </div>
               </CardHeader>
               <CardContent>
-                {pkgStats.length > 0 ? (
-                  <div className="divide-y divide-border text-xs">
-                    {pkgStats.map((p) => (
-                      <div key={p.package_id} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
-                        <div className="flex items-center gap-2 font-medium">
-                          <span>{p.name}</span>
-                          {p.enabled === false && <Badge variant="default">已下架</Badge>}
-                        </div>
-                        <div className="flex items-center gap-4 text-muted-foreground tabular-nums">
-                          <span>{p.orders ?? 0} 单</span>
-                          <span className="font-semibold text-foreground">{p.revenue ?? 0} 积分</span>
-                          <span>{fmtBytes(p.traffic ?? 0)}</span>
-                        </div>
+                {trafficSeries.length === 0 ? (
+                  <EmptyState title="暂无流量趋势数据" description="产生节点流量采样后将自动绘制曲线。" />
+                ) : (() => {
+                  const maxVal = Math.max(1, ...trafficSeries.map((d) => (d.up || 0) + (d.down || 0)))
+                  const peak = trafficSeries.reduce(
+                    (best, d) => ((d.up || 0) + (d.down || 0) > (best.up || 0) + (best.down || 0) ? d : best),
+                    trafficSeries[0],
+                  )
+                  const avgDay = periodTraffic / Math.max(1, trafficSeries.length)
+                  return (
+                    <div className="space-y-2.5">
+                      <div className="flex h-40 items-end gap-1 rounded-md border border-border bg-muted/20 px-2 pb-2 pt-4">
+                        {trafficSeries.map((d) => {
+                          const total = (d.up || 0) + (d.down || 0)
+                          const hPct = Math.max(total > 0 ? 4 : 0, Math.round((total / maxVal) * 100))
+                          const upPct = total > 0 ? Math.round(((d.up || 0) / total) * 100) : 0
+                          return (
+                            <div
+                              key={d.date}
+                              title={`${d.date}\n下行: ${fmtBytes(d.down || 0)}\n上行: ${fmtBytes(d.up || 0)}`}
+                              className="group relative flex h-full flex-1 flex-col justify-end"
+                            >
+                              <div
+                                className="flex w-full flex-col overflow-hidden rounded-t-sm transition-opacity group-hover:opacity-80"
+                                style={{ height: `${hPct}%` }}
+                              >
+                                <div className="w-full bg-foreground/35" style={{ height: `${upPct}%` }} />
+                                <div className="w-full flex-1 bg-foreground/80" />
+                              </div>
+                            </div>
+                          )
+                        })}
                       </div>
-                    ))}
-                  </div>
-                ) : (
-                  <EmptyState title="暂无套餐经营统计" description="产生订单后将自动汇总套餐占比与份均用量。" />
-                )}
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
+                        <span>{trafficSeries[0]?.date}</span>
+                        <span>日均 {fmtBytes(avgDay)} · 峰值 {peak?.date}（{fmtBytes((peak?.up || 0) + (peak?.down || 0))}）</span>
+                        <span>{trafficSeries[trafficSeries.length - 1]?.date}</span>
+                      </div>
+                    </div>
+                  )
+                })()}
               </CardContent>
             </Card>
 
             <Card className="lg:col-span-5">
               <CardHeader>
-                <CardTitle>高频运维直达</CardTitle>
-                <CardDescription>快速定位用户、服务器、入站或部署向导</CardDescription>
+                <CardTitle>套餐收入与用量概况</CardTitle>
+                <CardDescription>按商品汇总历史订单、积分收入与累计流量</CardDescription>
               </CardHeader>
-              <CardContent className="grid grid-cols-2 gap-2">
-                {[
-                  { label: '用户管理', to: '/admin/users' },
-                  { label: '服务器监控', to: '/admin/servers?tab=monitor' },
-                  { label: '入站与链路', to: '/admin/singbox' },
-                  { label: '证书中心', to: '/admin/certs' },
-                  { label: '配置向导', to: '/admin/setup' },
-                  { label: '系统设置', to: '/admin/settings' },
-                ].map((item) => (
-                  <Button
-                    key={item.to}
-                    variant="outline"
-                    size="sm"
-                    className="justify-between"
-                    onClick={() => navigate(item.to)}
-                  >
-                    <span>{item.label}</span>
-                    <ArrowRight className="h-3.5 w-3.5 opacity-60" />
-                  </Button>
-                ))}
+              <CardContent>
+                {pkgStats.length > 0 ? (() => {
+                  const maxRev = Math.max(1, ...pkgStats.map((p) => p.revenue || 0))
+                  return (
+                    <div className="space-y-3 text-xs">
+                      {pkgStats.map((p) => {
+                        const pct = Math.round(((p.revenue || 0) / maxRev) * 100)
+                        return (
+                          <div key={p.package_id} className="space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate font-medium">
+                                {p.name}
+                                {p.enabled === false && <Badge variant="default" className="ml-1.5">已下架</Badge>}
+                              </span>
+                              <span className="shrink-0 tabular-nums text-muted-foreground">
+                                {p.orders ?? 0} 单 · <strong className="text-foreground">{p.revenue ?? 0}</strong> 积分 · {fmtBytes(p.traffic ?? 0)}
+                              </span>
+                            </div>
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                              <div className="h-full rounded-full bg-foreground/75" style={{ width: `${pct}%` }} />
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )
+                })() : (
+                  <EmptyState title="暂无套餐经营统计" description="产生订单后将自动汇总套餐占比与份均用量。" />
+                )}
               </CardContent>
             </Card>
           </div>
+
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm">高频运维直达</CardTitle>
+            </CardHeader>
+            <CardContent className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+              {[
+                { label: '用户管理', to: '/admin/users' },
+                { label: '服务器监控', to: '/admin/servers?tab=monitor' },
+                { label: '入站与链路', to: '/admin/singbox' },
+                { label: '证书中心', to: '/admin/certs' },
+                { label: '配置向导', to: '/admin/setup' },
+                { label: '系统设置', to: '/admin/settings' },
+              ].map((item) => (
+                <Button
+                  key={item.to}
+                  variant="outline"
+                  size="sm"
+                  className="justify-between"
+                  onClick={() => navigate(item.to)}
+                >
+                  <span>{item.label}</span>
+                  <ArrowRight className="h-3.5 w-3.5 opacity-60" />
+                </Button>
+              ))}
+            </CardContent>
+          </Card>
         </TabsContent>
 
         <TabsContent value="analysis" className="space-y-4">

@@ -210,15 +210,19 @@ export function UserAccount() {
               </div>
             </form>
 
-            {Object.keys(emailPrefs).length > 0 && (
+            {emailPrefs && typeof emailPrefs.enabled === 'boolean' && (
               <div className="space-y-2 border-t border-border pt-3">
-                <div className="text-xs font-medium">邮件提醒偏好</div>
-                {Object.entries(emailPrefs).map(([k, v]) => (
-                  <div key={k} className="flex items-center justify-between text-xs">
-                    <span className="text-muted-foreground">{k}</span>
-                    <Switch checked={Boolean(v)} onCheckedChange={(nv) => toggleEmailPref(k, nv)} />
-                  </div>
-                ))}
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-muted-foreground">
+                    业务提醒邮件（到期/流量不足）
+                    {emailPrefs.available === false && '（站点暂未开启）'}
+                  </span>
+                  <Switch
+                    checked={Boolean(emailPrefs.enabled)}
+                    disabled={emailPrefs.available === false}
+                    onCheckedChange={(nv) => toggleEmailPref('enabled', nv)}
+                  />
+                </div>
               </div>
             )}
           </CardContent>

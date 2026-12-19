@@ -111,8 +111,8 @@ export function PublicHome() {
   const isOnline = (s: PublicServer) => s.status === 'online' || s.online === true
   const onlineCount = publicServers.filter(isOnline).length
   const totalCount = publicServers.length
-  const showNet = Boolean(config.homepage_network_monitor || config.homepage_machine_health)
-  const showCards = Boolean(config.homepage_server_cards || config.homepage_machine_health)
+  const showNet = Boolean(config.homepage_network_monitor)
+  const showCards = Boolean(config.homepage_server_cards)
   const canRegister = config.registration_open !== false && config.register_mode !== 'closed'
 
   return (

@@ -107,6 +107,8 @@ func (a *API) handleConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	homeURL, _ := a.st.GetSetting("homepage_url")
 	homeHealth, _ := a.st.GetSettingBool("homepage_machine_health")
+	homeNetMon, _ := a.st.GetSettingBool("homepage_network_monitor")
+	homeServerCards, _ := a.st.GetSettingBool("homepage_server_cards")
 	helpMode, _ := a.st.GetSetting("help_docs_mode")
 	if helpMode != "external" {
 		helpMode = "builtin"
@@ -130,9 +132,11 @@ func (a *API) handleConfig(w http.ResponseWriter, r *http.Request) {
 		"points_per_cny":          rate,
 		"site_name":               siteName,
 		"site_description":        siteDesc,
-		"homepage_mode":           homeMode,
-		"homepage_url":            homeURL,
-		"homepage_machine_health": homeHealth,
+		"homepage_mode":            homeMode,
+		"homepage_url":             homeURL,
+		"homepage_machine_health":  homeHealth,
+		"homepage_network_monitor": homeNetMon,
+		"homepage_server_cards":    homeServerCards,
 		"help_docs_mode":          helpMode,
 		"help_docs_url":           helpURL,
 		"brand_icon_data_uri":     brandIcon,
