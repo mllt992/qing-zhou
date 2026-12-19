@@ -1,3 +1,4 @@
+import { chartDay, TimeChart } from '@/components/shared/ChartAxes'
 import { FilterChoices } from '@/components/shared/FilterChoices'
 import { Fragment, useEffect, useState } from 'react'
 import { Layers3 } from 'lucide-react'
@@ -27,7 +28,6 @@ const sorts = [
   ['range_traffic','期间流量'], ['traffic','累计流量'], ['expiry','账号到期'], ['last_online','最近在线'],
   ['spend','积分消费'], ['created','注册时间'], ['username','用户名'],
 ]
-const widthPct = (n:number,max:number) => 100 * n / max
 const fmt = (n:number) => n.toLocaleString('zh-CN')
 
 function UserAnalysisPlans({ row }: { row: Row }) {
@@ -70,13 +70,16 @@ export function UserTrafficTrend({ id, range }: { id: number; range: OverviewRan
   if (error) return <ErrorState message="读取该用户逐日用量失败" onRetry={()=>setRetry(n=>n+1)} />
   if (!data) return <LoadingState text="读取逐日记录…" />
   if (!data.length) return <EmptyState title="所选时段暂无逐日流量记录" description="未采集的日期不按零流量填补。" />
-  const max = Math.max(1,...data.map(row=>row.up+row.down))
   return <div className="min-w-0 space-y-2">
     <p className="text-xs text-muted-foreground">逐日记录只显示已采集日期，按服务器日期统计。蓝色为上行，绿色为下行。</p>
+    <TimeChart label="用户逐日流量趋势" xLabel="日期（按日）" yLabel="流量" unit="bytes" mode="stacked"
+      series={[
+        {name:'下载',color:'var(--primary)',points:data.map(d=>({x:chartDay(d.date),value:d.down,title:`${d.date} · 下载 ${fmtBytes(d.down)}`}))},
+        {name:'上传',color:'var(--status-ok)',points:data.map(d=>({x:chartDay(d.date),value:d.up,title:`${d.date} · 上传 ${fmtBytes(d.up)}`}))},
+      ]} />
     <div className="max-h-64 overflow-auto text-xs" aria-label="用户逐日流量记录">
-      {data.map(d=><div key={d.date} className="grid grid-cols-[6rem_minmax(3rem,1fr)_minmax(5rem,8rem)] items-center gap-2 border-b py-1">
+      {data.map(d=><div key={d.date} className="flex flex-wrap items-center justify-between gap-2 border-b py-1">
         <time dateTime={d.date}>{d.date}</time>
-        <span className="flex h-2 rounded bg-muted" aria-hidden><i className="bg-blue-600" style={{width:widthPct(d.up,max)+'%'}}/><i className="bg-emerald-600" style={{width:widthPct(d.down,max)+'%'}}/></span>
         <span className="text-right tabular-nums">上传 {fmtBytes(d.up)} · 下载 {fmtBytes(d.down)}</span>
       </div>)}
     </div>

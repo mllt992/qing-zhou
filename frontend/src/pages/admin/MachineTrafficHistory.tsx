@@ -1,3 +1,4 @@
+import { chartDateLabel, TimeChart } from '@/components/shared/ChartAxes'
 import { DisclosureSummary } from '@/components/shared/DisclosureSummary'
 import { fmtBytes, fmtDateTime } from '@/utils/format'
 import { trafficDisplaySlots, type TrafficStatus } from '@/utils/monitorTimeline'
@@ -5,8 +6,6 @@ import { trafficDisplaySlots, type TrafficStatus } from '@/utils/monitorTimeline
 export function MachineTrafficHistory({ report }: { report: TrafficStatus }) {
   const slots = trafficDisplaySlots(report)
   const latest = report.points.reduce<TrafficStatus['points'][number] | undefined>((last, point) => point.samples > 0 && (!last || point.ts > last.ts) ? point : last, undefined)
-  const maxBytes = Math.max(1, ...slots.map(s => (s.rx ?? 0) + (s.tx ?? 0)))
-  const maxConnections = Math.max(1, ...slots.map(s => s.connections ?? 0))
   const label = (s: typeof slots[number]) => [
     fmtDateTime(s.from) + ' 至 ' + fmtDateTime(s.to),
     s.gap ? '含探针中断' : s.samples ? '探针在报' : '缺采样',
@@ -21,26 +20,22 @@ export function MachineTrafficHistory({ report }: { report: TrafficStatus }) {
       <div>期间 TCP 连接峰值：{report.sample_count > 0 ? report.peak_connections : '—'}</div>
     </dl>
     {report.sample_count === 0 && report.gaps.length === 0 ? <p className="qzmon-empty">所选时段暂无探针采样</p> : <>
-      <div className="space-y-2">
-        {(['整机上下行流量', 'TCP 连接数（分段采样）'] as const).map((chart, n) => <div key={chart} className="space-y-1">
-          <h4 className="text-xs font-medium">{chart}</h4>
-          <div className="flex h-12 items-end gap-px border-b border-border" aria-label={chart}>
-            {slots.map(s => {
-              const rx = Math.round(100 * (s.rx ?? 0) / maxBytes)
-              const tx = Math.round(100 * (s.tx ?? 0) / maxBytes)
-              const detail = label(s)
-              return <div key={s.from} className={'group relative flex h-full min-w-0 flex-1 flex-col justify-end ' + (s.gap ? 'bg-[var(--status-danger)]/15' : (n === 0 ? s.rx : s.connections) == null ? 'bg-muted/50' : '')} title={detail}>
-                {n === 0 && s.rx != null && <>
-                  <i className="block bg-[var(--status-ok)]" style={{ height: tx + '%' }} />
-                  <i className="block bg-primary" style={{ height: rx + '%', minHeight: rx + tx === 0 ? '1px' : undefined }} />
-                </>}
-                {n === 1 && s.connections != null && <i className="block bg-primary" style={{ height: 100 * s.connections / maxConnections + '%', minHeight: '1px' }} />}
-              </div>
-            })}
-          </div>
-        </div>)}
+      <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+        <TimeChart label="整机上下行流量" xLabel="分段时间（本地）" yLabel="整机流量" unit="bytes" mode="stacked"
+          domain={[report.from*1000,report.to*1000]} step={Math.max(1,(slots[0]?.to ?? report.to)-(slots[0]?.from ?? report.from))*1000}
+          formatX={(ts,span)=>chartDateLabel(ts,span)}
+          bands={slots.filter(s=>s.gap || s.rx == null).map(s=>({from:s.from*1000,to:s.to*1000,color:s.gap?'color-mix(in srgb,var(--status-danger) 14%,transparent)':'var(--muted)'}))}
+          series={[
+            {name:'下行',color:'var(--primary)',points:slots.map(s=>({x:(s.from+s.to)*500,value:s.rx,title:label(s)}))},
+            {name:'上行',color:'var(--status-ok)',points:slots.map(s=>({x:(s.from+s.to)*500,value:s.tx,title:label(s)}))},
+          ]} />
+        <TimeChart label="TCP 连接数（分段采样）" xLabel="分段时间（本地）" yLabel="TCP 连接数" unit="个" mode="bars"
+          domain={[report.from*1000,report.to*1000]} step={Math.max(1,(slots[0]?.to ?? report.to)-(slots[0]?.from ?? report.from))*1000}
+          formatX={(ts,span)=>chartDateLabel(ts,span)}
+          bands={slots.filter(s=>s.gap || s.connections == null).map(s=>({from:s.from*1000,to:s.to*1000,color:s.gap?'color-mix(in srgb,var(--status-danger) 14%,transparent)':'var(--muted)'}))}
+          series={[{name:'TCP 连接数',color:'var(--primary)',points:slots.map(s=>({x:(s.from+s.to)*500,value:s.connections,title:label(s)}))}]} />
       </div>
-      <p className="flex justify-between gap-3 text-xs text-muted-foreground"><span>{fmtDateTime(report.from)}</span><span>{fmtDateTime(report.to)}</span></p>
+      <p className="flex flex-wrap justify-between gap-3 text-xs text-muted-foreground"><span>{fmtDateTime(report.from)}</span><span>{fmtDateTime(report.to)}</span></p>
       <p className="text-xs text-muted-foreground">蓝色：下行或连接数；绿色：上行；红底：含中断；灰底：缺有效采样。中断及缺采样不按 0 计。</p>
       <details className="text-xs"><DisclosureSummary>查看分段记录与中断时间</DisclosureSummary>
         <ul className="mt-2 max-h-48 space-y-1 overflow-auto">{report.gaps.map(g => <li key={g.from}>探针中断：{fmtDateTime(g.from)} 至 {fmtDateTime(g.to)}</li>)}</ul>

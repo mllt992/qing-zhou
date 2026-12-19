@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import {
   Workflow,
   CheckCircle2,
+  CircleAlert,
   Compass,
   Copy,
   Edit3,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react'
 import { apiDelete, apiGet, apiGetRaw, apiList, apiPost, apiPut } from '@/api'
 import { useToast } from '@/contexts/ToastContext'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -45,6 +47,23 @@ import { inboundProtocols, normalizeInboundOptions, readOptions, relayEligible, 
 import { NodePathDialog } from '@/components/shared/NodePathDialog'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
+
+function InboundTlsWarning({ warning, tag }: { warning?: string; tag?: string }) {
+  if (!warning) return null
+  return <Dialog>
+    <DialogTrigger asChild>
+      <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0 text-amber-700 dark:text-amber-400" aria-label={tag ? `查看 ${tag} 的 TLS 警告` : '查看 TLS 警告'}>
+        <CircleAlert aria-hidden="true" className="size-4" />
+      </Button>
+    </DialogTrigger>
+    <DialogContent>
+      <DialogHeader>
+        <DialogTitle>TLS 警告</DialogTitle>
+        <DialogDescription className="whitespace-pre-wrap [overflow-wrap:anywhere]">{warning}</DialogDescription>
+      </DialogHeader>
+    </DialogContent>
+  </Dialog>
+}
 
 interface SbInbound {
   revision?: number
@@ -384,13 +403,23 @@ export function AdminSingbox() {
   const tlsOwner = (id:number) => id===0?'全局共享 / 本机':servers.find(s=>s.id===id)?.name || `服务器 #${id}`
   const matchedTls = tlsList.filter(t=>[t.name,tlsSni(t),tlsOwner(t.server_id||0)].some(v=>String(v).toLowerCase().includes(tlsQuery.trim().toLowerCase())))
   const moveTls = async (a:number,b:number) => {
-    if(submitLock.current)return
-    const ids=tlsList.map(t=>t.id),i=ids.indexOf(a),j=ids.indexOf(b)
+    if(submitLock.current||tlsQuery.trim())return
+    const selected=tlsList.find(t=>t.id===a)
+    if(!selected)return
+    const server_id=selected.server_id||0
+    const previous_ids=tlsList.filter(t=>(t.server_id||0)===server_id).map(t=>t.id)
+    const i=previous_ids.indexOf(a),j=previous_ids.indexOf(b)
     if(i<0||j<0)return
+    const ids=[...previous_ids]
     ;[ids[i],ids[j]]=[ids[j],ids[i]]
     submitLock.current=true;setSaving(true)
-    try { await apiPost('/api/admin/sb/tls/reorder',{ids}); await load() }
-    catch {toast.error('TLS 排序保存失败')}
+    try {
+      const response=await apiPost<{count:number}>('/api/admin/sb/tls/reorder',{server_id,previous_ids,ids})
+      if(response?.count!==ids.length)throw new Error('排序未确认')
+      await load()
+      toast.success('TLS 排序已保存')
+    }
+    catch (e) {toast.error(e instanceof Error ? e.message : 'TLS 排序保存失败')}
     finally {submitLock.current=false;setSaving(false)}
   }
 
@@ -625,12 +654,12 @@ export function AdminSingbox() {
     const group=inbounds.filter(row=>(row.server_id||0)===(current.server_id||0))
     const neighbor=group[group.findIndex(row=>row.id===id)+delta]
     if(!neighbor)return
-    const next=[...inbounds]
+    const next=[...group]
     const left=next.indexOf(current),right=next.indexOf(neighbor)
     ;[next[left],next[right]]=[next[right],next[left]]
     reorderLock.current=true;setReordering(true)
     try{
-      const response=await apiPost<{count:number}>('/api/admin/sb/inbounds/reorder',{ids:next.map(row=>row.id)})
+      const response=await apiPost<{count:number}>('/api/admin/sb/inbounds/reorder',{ids:next.map(row=>row.id),server_id:current.server_id||0,previous_ids:group.map(row=>row.id)})
       if(response?.count!==next.length)throw new Error()
       await load()
       toast.success('入站顺序已保存')
@@ -733,7 +762,7 @@ export function AdminSingbox() {
         {blockedUDP&&<p className="text-xs text-muted-foreground sm:col-span-2">所选出口不转发 UDP，依赖 UDP 的应用可能连接失败；HTTP 出口不能透传 UDP。</p>}
         {type==='mixed'&&!inForm.tls_id&&<div className="space-y-2 sm:col-span-2"><p className="text-xs text-muted-foreground">未绑定 TLS 时账号与流量为明文。公网应使用受信任证书，可在证书中心签发后关联；Mixed 不支持 Reality。</p></div>}
         {type==='mixed'&&!!inForm.tls_id&&(inForm.tls_info?.self_signed||tlsList.find(t=>t.id===inForm.tls_id)?.mode==='selfsigned')&&<p className="text-xs text-muted-foreground sm:col-span-2">当前配置使用自签证书；标准 HTTPS 客户端默认不会信任，建议使用受信任证书。</p>}
-        {type==='mixed'&&inForm.tls_warning&&<p className="text-xs text-muted-foreground sm:col-span-2">{inForm.tls_warning}</p>}
+        {type==='mixed'&&inForm.tls_warning&&<div className="sm:col-span-2"><InboundTlsWarning warning={inForm.tls_warning} tag={inForm.tag}/></div>}
         {hasTransport&&!inForm.tls_id&&<p className="text-xs text-muted-foreground sm:col-span-2">未配置 TLS，建议核对证书与传输设置。</p>}
       </>)}
       {type==='tuic'&&section('TUIC',<>{select('拥塞控制',inOptions.congestion_control||'bbr',[['bbr','bbr'],['cubic','cubic'],['new_reno','new_reno']],v=>setOpt('congestion_control',v))}{toggle('0-RTT',!!inOptions.zero_rtt_handshake,v=>setOpt('zero_rtt_handshake',v))}</>)}
@@ -886,13 +915,12 @@ export function AdminSingbox() {
                       <dl className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-muted-foreground">
                         <div><dt className="inline">账号 </dt><dd className="inline tabular-nums">{item.account_count??'—'}</dd></div>
                         <div><dt className="inline">凭据 </dt><dd className="inline tabular-nums">{item.credential_count??item.user_count??'—'}</dd></div>
-                        <div><dt className="inline">TLS </dt><dd className="inline">{item.tls_id?tlsMap.get(item.tls_id)||`#${item.tls_id}`:inboundOptions(item.options).tls?.enabled?'内联 TLS':'未配置'}</dd></div>
+                        <div><dt className="inline">TLS </dt><dd className="inline-flex max-w-full flex-wrap items-center gap-1">{item.tls_id?tlsMap.get(item.tls_id)||`#${item.tls_id}`:inboundOptions(item.options).tls?.enabled?'内联 TLS':'未配置'}<InboundTlsWarning warning={item.tls_warning} tag={item.tag}/></dd></div>
                         {!!item.upstream_inbound_id&&<div><dt className="inline">落地 </dt><dd className="inline">{inbounds.find(row=>row.id===item.upstream_inbound_id)?.tag||`#${item.upstream_inbound_id}（未找到）`}</dd></div>}
                         {!!item.egress_id&&<div><dt className="inline">出口 </dt><dd className="inline">{egressMap.get(item.egress_id)?.name||`#${item.egress_id}（未找到）`}</dd></div>}
                       </dl>
                       {item.type==='hysteria2'&&!!inboundOptions(item.options).realm&&<p className="mt-1 text-muted-foreground">Realm 已启用 · 请使用支持 Realm 的 sing-box 订阅</p>}
                       {item.repair_note&&<p className="mt-1 break-words">{item.repair_note}</p>}
-                      {item.tls_warning&&<p className="mt-1 break-words">{item.tls_warning}</p>}
                     </div>
                   </div>
 
@@ -962,6 +990,7 @@ export function AdminSingbox() {
             <Input className="max-w-xs" aria-label="搜索 TLS 配置" placeholder="搜索名称、SNI 或服务器" value={tlsQuery} onChange={e=>setTlsQuery(e.target.value)} />
             <Button size="sm" onClick={() => openTlsDrawer()}><Plus size={14}/> 新建 TLS 配置</Button>
           </div>
+          <p className="text-xs text-muted-foreground">{tlsQuery.trim() ? '清空搜索后可调整排序。' : '在同一归属内点击上移、下移，顺序立即保存。'}</p>
           {tlsQuery && !matchedTls.length && <EmptyState title="没有匹配的 TLS 配置" />}
           {[...new Set(tlsScopes)].map(id=>{
             const rows=matchedTls.filter(t=>(t.server_id||0)===id)
@@ -977,8 +1006,8 @@ export function AdminSingbox() {
                 <div className="mt-auto flex flex-wrap gap-2 border-t pt-2">
                   <Button variant="outline" size="sm" aria-label={`${tlsCanEdit(t)?'编辑':'查看'} TLS ${t.name}`} onClick={()=>openTlsDrawer(t)}>{tlsCanEdit(t)?'编辑':'详情'}</Button>
                   {tlsEditable(t)&&!!t.cert_id&&!t.ech_enabled&&<Button variant="outline" size="sm" onClick={()=>openTlsDrawer(t,0,true)}>克隆</Button>}
-                  <Button variant="ghost" size="sm" aria-label={`上移 TLS ${t.name}`} disabled={saving||i===0||!!tlsQuery.trim()} onClick={()=>void moveTls(t.id,rows[i-1].id)}><ArrowUp aria-hidden className="size-4" /></Button>
-                  <Button variant="ghost" size="sm" aria-label={`下移 TLS ${t.name}`} disabled={saving||i===rows.length-1||!!tlsQuery.trim()} onClick={()=>void moveTls(t.id,rows[i+1].id)}><ArrowDown aria-hidden className="size-4" /></Button>
+                  <Button variant="ghost" size="sm" aria-label={`上移 TLS ${t.name}`} disabled={saving||i===0||!!tlsQuery.trim()} onClick={()=>void moveTls(t.id,rows[i-1].id)}><ArrowUp aria-hidden className="size-4" />上移</Button>
+                  <Button variant="ghost" size="sm" aria-label={`下移 TLS ${t.name}`} disabled={saving||i===rows.length-1||!!tlsQuery.trim()} onClick={()=>void moveTls(t.id,rows[i+1].id)}><ArrowDown aria-hidden className="size-4" />下移</Button>
                   <Button variant="ghost" size="icon" aria-label={`删除 TLS ${t.name}`} onClick={()=>setRemoveTls(t)}><Trash2 size={14}/></Button>
                 </div>
               </Card>)}</div>}

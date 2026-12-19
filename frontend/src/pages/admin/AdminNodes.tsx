@@ -32,6 +32,10 @@ export function AdminNodes() {
   const [editor, setEditor] = useState<'group'|'node'|'source'|'import'|null>(null)
   const [form, setForm] = useState<Record<string,any>>({})
   const [busy, setBusy] = useState(false)
+  const [orderKind, setOrderKind] = useState<'node'|'group'>('node')
+  const [orderGroup, setOrderGroup] = useState<number | null>(null)
+  const [expectedOrder, setExpectedOrder] = useState<number[]>([])
+  const [dragged, setDragged] = useState<number | null>(null)
   const [orderOpen, setOrderOpen] = useState(false)
   const [draftOrder, setDraftOrder] = useState<number[]>([])
   const [orderBusy, setOrderBusy] = useState(false)
@@ -61,10 +65,23 @@ export function AdminNodes() {
     const group_ids = selectedGroup === 'all' ? [] : [selectedGroup]
     setForm(data ? {...data, group_ids:data.group_ids||[]} : {name:'', enabled:true, group_ids, type:'self_built',output_v4:true,output_v6:true,sort_order:0})
   }
-  const openOrder = () => {
-    setDraftOrder(nodes.map(n => n.id))
+  const openOrder = (kind: 'node'|'group' = 'node', groupId: number | null = null) => {
+    const list = kind === 'group' ? groups : groupId === null ? nodes : nodes.filter(n => (n.group_ids || []).includes(groupId))
+    const ids = list.map(n => n.id)
+    setOrderKind(kind)
+    setOrderGroup(groupId)
+    setExpectedOrder(ids)
+    setDraftOrder(ids)
+    setDragged(null)
     setOrderOpen(true)
   }
+  const moveDraftById = (source: number, target: number) => setDraftOrder(ids => {
+    const from = ids.indexOf(source), to = ids.indexOf(target)
+    if (from < 0 || to < 0 || from === to) return ids
+    const next = [...ids]
+    next.splice(from, 1); next.splice(to, 0, source)
+    return next
+  })
   const moveNode = (index: number, step: number) => setDraftOrder(ids => {
     const next = [...ids], to = index + step
     if (to < 0 || to >= next.length) return ids
@@ -75,9 +92,9 @@ export function AdminNodes() {
     if (orderBusy || !draftOrder.length) return
     setOrderBusy(true)
     try {
-      await apiPost('/api/admin/nodes/reorder', { ids: draftOrder })
+      await apiPost(orderKind === 'group' ? '/api/admin/node-groups/reorder' : '/api/admin/nodes/reorder', { ids: draftOrder, expected_ids: expectedOrder, ...(orderGroup !== null ? { group_id: orderGroup } : {}) })
       setOrderOpen(false)
-      toast.success('已保存节点顺序')
+      toast.success(orderKind === 'group' ? '已保存分组顺序' : '已保存节点顺序')
       await load()
     } catch (e: any) { toast.error(e?.message || '保存节点排序失败') }
     finally { setOrderBusy(false) }
@@ -244,12 +261,13 @@ export function AdminNodes() {
                   </div>
                 ))}
               </div>
-              <Button variant="outline" size="sm" className="w-full" onClick={()=>show('group')}><Plus size={14}/>添加分组</Button>
+              <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={()=>show('group')}><Plus size={14}/>添加分组</Button>
+                <Button variant="outline" size="sm" disabled={groups.length<2} onClick={()=>openOrder('group')}>分组排序</Button></div>
             </Card>
 
             {/* 右侧节点列表 */}
             <Card className="p-4 lg:col-span-8">
-              <div className="mb-2 flex flex-wrap items-center gap-2"><Input aria-label="搜索节点" placeholder="名称、协议或入口" className="min-w-0 flex-1 sm:max-w-52" value={query} onChange={e=>setQuery(e.target.value)}/><Button size="sm" onClick={()=>show('node')}><Plus size={14}/>添加节点</Button><Button variant="outline" size="sm" onClick={()=>show('import')}>批量导入</Button><Button variant="outline" size="sm" disabled={nodes.length < 2} onClick={openOrder}>全局排序</Button></div>
+              <div className="mb-2 flex flex-wrap items-center gap-2"><Input aria-label="搜索节点" placeholder="名称、协议或入口" className="min-w-0 flex-1 sm:max-w-52" value={query} onChange={e=>setQuery(e.target.value)}/><Button size="sm" onClick={()=>show('node')}><Plus size={14}/>添加节点</Button><Button variant="outline" size="sm" onClick={()=>show('import')}>批量导入</Button><Button variant="outline" size="sm" disabled={nodes.length < 2} onClick={()=>openOrder()}>全局排序</Button>{selectedGroup!=='all'&&<Button size="sm" variant="outline" disabled={nodes.filter(n=>(n.group_ids||[]).includes(selectedGroup)).length<2} onClick={()=>openOrder('node',selectedGroup)}>组内节点排序</Button>}</div>
               <p className="mb-3 text-xs text-muted-foreground">{selectedGroup === 'all' ? '全部节点' : selectedGroupName} · {visibleNodes.length} 个{selectedGroup === 'all' && displayGroups.length > 1 ? ' · 按分组展示' : ''}</p>
               {visibleNodes.length === 0 ? (
                 <EmptyState title={query.trim() ? '没有符合条件的节点' : '当前分组下暂无节点'} />
@@ -350,14 +368,14 @@ export function AdminNodes() {
       </Sheet>
       <Sheet open={orderOpen} onOpenChange={open => { if (!orderBusy) setOrderOpen(open) }}>
         <SheetContent size="md">
-          <SheetHeader><SheetTitle>节点全局排序</SheetTitle><SheetDescription>独立于当前分组与搜索，影响订阅中的节点顺序。保存前不会变更。</SheetDescription></SheetHeader>
+          <SheetHeader><SheetTitle>{orderKind==='group'?'分组排序':orderGroup===null?'节点全局排序':'组内节点排序'}</SheetTitle><SheetDescription>{orderKind==='group'?'调整全部分组的展示顺序，不改成员。':orderGroup===null?'按完整节点列表排序，不受搜索或分组筛选影响；影响订阅顺序。':'参与排序的是本组全部节点，不受搜索影响；其他节点位置不变。多组共用节点采用同一全局顺序。'} 可拖动或使用上移、下移；保存前不会变更。</SheetDescription></SheetHeader>
           <SheetBody className="space-y-1">
             {draftOrder.map((id, index) => {
-              const name = nodes.find(n => n.id === id)?.name || '节点 #' + id
-              return <div key={id} className="flex items-center gap-2 border-b py-1"><span className="tabular-nums text-xs text-muted-foreground">{index+1}</span><span className="min-w-0 grow break-words">{name}</span><Button size="icon" variant="ghost" aria-label={'上移 '+name} disabled={orderBusy || index===0} onClick={()=>moveNode(index,-1)}><ArrowUp size={14}/></Button><Button size="icon" variant="ghost" aria-label={'下移 '+name} disabled={orderBusy || index===draftOrder.length-1} onClick={()=>moveNode(index,1)}><ArrowDown size={14}/></Button></div>
+              const name = (orderKind==='group'?groups:nodes).find(n => n.id === id)?.name || '#' + id
+              return <div key={id} draggable={!orderBusy} onDragStart={e=>{setDragged(id);e.dataTransfer.setData('text/plain',String(id))}} onDragEnd={()=>setDragged(null)} onDragOver={e=>{if(dragged!==null&&!orderBusy)e.preventDefault()}} onDrop={e=>{e.preventDefault();if(dragged!==null&&!orderBusy)moveDraftById(dragged,id);setDragged(null)}} className="flex min-w-0 cursor-grab items-center gap-2 border-b py-1"><span className="tabular-nums text-xs text-muted-foreground">{index+1}</span><span className="min-w-0 grow break-words">{name}</span><Button size="icon" variant="ghost" aria-label={'上移 '+name} disabled={orderBusy || index===0} onClick={()=>moveNode(index,-1)}><ArrowUp size={14}/></Button><Button size="icon" variant="ghost" aria-label={'下移 '+name} disabled={orderBusy || index===draftOrder.length-1} onClick={()=>moveNode(index,1)}><ArrowDown size={14}/></Button></div>
             })}
           </SheetBody>
-          <SheetFooter><Button variant="outline" disabled={orderBusy} onClick={()=>setOrderOpen(false)}>取消</Button><Button disabled={orderBusy || !draftOrder.length} onClick={saveOrder}>保存全局顺序</Button></SheetFooter>
+          <SheetFooter><Button variant="outline" disabled={orderBusy} onClick={()=>setOrderOpen(false)}>取消</Button><Button disabled={orderBusy || !draftOrder.length} onClick={saveOrder}>{orderKind==='group'?'保存分组顺序':orderGroup===null?'保存全局顺序':'保存组内顺序'}</Button></SheetFooter>
         </SheetContent>
       </Sheet>
       <Sheet open={!!editor} onOpenChange={open=>{if(!open&&!busy)setEditor(null)}}>
