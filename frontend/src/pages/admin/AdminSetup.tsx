@@ -1,3 +1,4 @@
+import { DisclosureSummary } from '@/components/shared/DisclosureSummary'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { apiGet, apiList, apiPost, apiPut } from '@/api'
@@ -196,7 +197,7 @@ export function AdminSetup() {
         </footer>}
       </>}
     </Card>
-    {site?.steps?.length?<details className="rounded-md border p-3"><summary className="cursor-pointer font-medium">站点初始化检查（另行查看）</summary><ul className="divide-y text-sm">{site.steps.map(s=><li key={s.id} className="py-2"><strong>{s.title} · {s.done?'已就绪':'待处理'}</strong>{s.path&&allowedLinks.has(s.path)&&<Link className="ml-2 underline" to={s.path}>前往配置</Link>}<p className="text-muted-foreground">{s.detail}</p></li>)}</ul></details>:null}
+    {site?.steps?.length?<details className="rounded-md border p-3"><DisclosureSummary className="cursor-pointer font-medium">站点初始化检查（另行查看）</DisclosureSummary><ul className="divide-y text-sm">{site.steps.map(s=><li key={s.id} className="py-2"><strong>{s.title} · {s.done?'已就绪':'待处理'}</strong>{s.path&&allowedLinks.has(s.path)&&<Link className="ml-2 underline" to={s.path}>前往配置</Link>}<p className="text-muted-foreground">{s.detail}</p></li>)}</ul></details>:null}
     <ConfirmDialog open={confirm} loading={busy} onOpenChange={open=>{if(!lock.current)setConfirm(open)}} title={`确认保存入站「${tag.trim()}」？`} description={editing?'保存会安排后台同步；保留原高级参数、TLS 和链路。改名后请核对节点绑定。':'新入站以停用状态保存，不会自动启用。若新建 TLS，系统会安排常规配置重建。'} confirmText="确认保存" onConfirm={save}/>
   </div>
 }

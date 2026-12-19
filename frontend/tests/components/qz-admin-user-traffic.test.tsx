@@ -32,7 +32,7 @@ it('opens the selected user’s observed daily traffic and switches ranges witho
   expect(await within(trend).findByText('2026-12-17')).toBeVisible()
   expect(within(trend).getByText('2026-12-19')).toBeVisible()
   expect(within(trend).queryByText('2026-12-18')).not.toBeInTheDocument()
-  expect(within(trend).getByText('↑ 2.00 KB · ↓ 4.00 KB')).toBeVisible()
+  expect(within(trend).getByText('上传 2.00 KB · 下载 4.00 KB')).toBeVisible()
   fireEvent.click(within(trend).getByRole('button', { name: '近 30 天' }))
   expect(await within(trend).findByText('所选时段暂无逐日流量记录')).toBeVisible()
   expect(within(trend).queryByText('2026-12-17')).not.toBeInTheDocument()

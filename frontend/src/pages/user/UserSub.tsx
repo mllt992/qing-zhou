@@ -1,20 +1,30 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import QRCode from 'qrcode'
 import {
   Activity,
+  ArrowRight,
+  ChevronDown,
+  CircleCheck,
+  CircleMinus,
   Copy,
   Download,
   Eye,
   EyeOff,
   FileCode2,
   GitBranch,
+  History,
   KeyRound,
+  Link2,
+  Pencil,
   QrCode,
   RefreshCw,
   RotateCcw,
   Search,
   ShieldAlert,
+  ShoppingBag,
+  Workflow,
+  X,
 } from 'lucide-react'
 import { apiGet, apiPost, apiPut } from '@/api'
 import { copyText } from '@/utils/clipboard'
@@ -24,6 +34,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
+import { Select } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import {
   Dialog,
@@ -38,11 +49,14 @@ import {
   SheetBody,
   SheetContent,
   SheetDescription,
+  SheetFooter,
   SheetHeader,
   SheetTitle,
+  SheetTrigger,
 } from '@/components/ui/sheet'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
+import { Pagination } from '@/components/shared/Pagination'
 
 interface UserPlan {
   id: number
@@ -64,6 +78,7 @@ const planStatusText: Record<string, string> = {
   active: '生效中', queued: '待生效', expired: '已过期', exhausted: '已用尽',
   revoked: '已撤销', refunded: '已退款', cancelled: '已取消',
 }
+const HISTORY_PAGE_SIZE = 20
 const planStatusLabel = (status: string) => Object.prototype.hasOwnProperty.call(planStatusText, status) ? planStatusText[status] : '状态未知'
 
 interface SubFormatLinks {
@@ -131,6 +146,31 @@ interface UserNode {
 
 type ProfileKey = 'default' | 'cn-direct' | 'proxy-all'
 type ConfigFormat = 'singbox' | 'clash' | 'v2ray' | 'surge'
+type LinkFormat = keyof SubFormatLinks
+
+const LINK_FORMATS: { key: LinkFormat; label: string }[] = [
+  { key: 'default', label: '自动识别' },
+  { key: 'clash', label: 'Clash / Mihomo' },
+  { key: 'singbox', label: 'sing-box' },
+  { key: 'surge', label: 'Surge' },
+  { key: 'base64', label: '通用 / v2rayN' },
+]
+
+function Disclosure({ title, children, className }: { title: string; children: ReactNode; className?: string }) {
+  const panelId = useId()
+  const [open, setOpen] = useState(false)
+  return (
+    <div className={className}>
+      <Button type="button" variant="ghost" className="h-auto min-h-9 w-full justify-between gap-2 px-3 py-2 text-left"
+        aria-expanded={open} aria-controls={panelId} onClick={() => setOpen(value => !value)}>
+        <span className="min-w-0 break-words">{title}</span>
+        <ChevronDown aria-hidden="true" className={`shrink-0 transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
+      </Button>
+      <div id={panelId} hidden={!open}>{children}</div>
+    </div>
+  )
+}
+
 
 const PROFILE_LABELS: { key: ProfileKey; label: string }[] = [
   { key: 'default', label: '默认规则' },
@@ -152,6 +192,11 @@ export function UserSub() {
   const [plans, setPlans] = useState<UserPlan[]>([])
   const activePlans = plans.filter(plan => plan.status === 'active' || plan.status === 'queued').sort((a,b) => Number(a.status === 'queued') - Number(b.status === 'queued'))
   const pastPlans = plans.filter(plan => plan.status !== 'active' && plan.status !== 'queued').sort((a,b) => (b.expiry_at || 0) - (a.expiry_at || 0))
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [historyPage, setHistoryPage] = useState(1)
+  const visibleHistoryPage = Math.min(historyPage, Math.max(1, Math.ceil(pastPlans.length / HISTORY_PAGE_SIZE)))
+  const historyStart = (visibleHistoryPage - 1) * HISTORY_PAGE_SIZE
+
   const [sub, setSub] = useState<SubInfo | null>(null)
   const [proxyAcc, setProxyAcc] = useState<ProxyAccount | null>(null)
   const [proxies, setProxies] = useState<UserProxyItem[]>([])
@@ -171,12 +216,15 @@ export function UserSub() {
 
   const [showPass, setShowPass] = useState(false)
   const [showProxyPass, setShowProxyPass] = useState<Record<string, boolean>>({})
-  const [qrUrl, setQrUrl] = useState('')
-  const [qrDataUrl, setQrDataUrl] = useState('')
+  const [qrDialogUrl, setQrDialogUrl] = useState('')
+  const [qr, setQr] = useState<{ url: string; data?: string; error?: true } | null>(null)
   const [resetSubOpen, setResetSubOpen] = useState(false)
   const [resetCredsOpen, setResetCredsOpen] = useState(false)
   const [pinging, setPinging] = useState(false)
   const [profile, setProfile] = useState<ProfileKey>('default')
+  const [linkFormat, setLinkFormat] = useState<LinkFormat>('default')
+  const selectedProfile = profile === 'cn-direct' ? sub?.profiles?.cn_direct : profile === 'proxy-all' ? sub?.profiles?.proxy_all : null
+  const activeProfile = selectedProfile?.formats ? profile : 'default'
   const [nodeQuery, setNodeQuery] = useState('')
   const [copyingFmt, setCopyingFmt] = useState<ConfigFormat | null>(null)
   const [previewCfg, setPreviewCfg] = useState<{
@@ -223,19 +271,19 @@ export function UserSub() {
 
   const doCopy = async (text: string, label: string) => {
     if (!text) return
-    await copyText(text)
-    toast.success(`已复制${label}`)
+    if (await copyText(text)) toast.success(`已复制${label}`)
+    else toast.error(`无法复制${label}，请检查浏览器剪贴板权限`)
   }
 
   const activeLinks = useMemo((): { url: string; formats: SubFormatLinks } => {
     const base = sub?.url || sub?.formats?.default || sub?.formats?.base64 || ''
-    if (profile === 'cn-direct' && sub?.profiles?.cn_direct?.formats) {
+    if (activeProfile === 'cn-direct' && sub?.profiles?.cn_direct?.formats) {
       return {
         url: sub.profiles.cn_direct.url || base,
         formats: sub.profiles.cn_direct.formats,
       }
     }
-    if (profile === 'proxy-all' && sub?.profiles?.proxy_all?.formats) {
+    if (activeProfile === 'proxy-all' && sub?.profiles?.proxy_all?.formats) {
       return {
         url: sub.profiles.proxy_all.url || base,
         formats: sub.profiles.proxy_all.formats,
@@ -245,14 +293,37 @@ export function UserSub() {
       url: base,
       formats: sub?.formats || {},
     }
-  }, [sub, profile])
+  }, [sub, activeProfile])
+
+  const baseSubUrl = activeLinks.url
+  const linkQuery = baseSubUrl.includes('?') ? '&' : '?'
+  const links: Record<LinkFormat, string> = {
+    default: baseSubUrl,
+    clash: activeLinks.formats.clash || (baseSubUrl ? `${baseSubUrl}${linkQuery}format=clash` : ''),
+    singbox: activeLinks.formats.singbox || (baseSubUrl ? `${baseSubUrl}${linkQuery}format=singbox` : ''),
+    surge: activeLinks.formats.surge || (baseSubUrl ? `${baseSubUrl}${linkQuery}format=surge` : ''),
+    // Plain links never claim to enforce a routing profile.
+    base64: activeLinks.formats.base64 || (sub?.url ? `${sub.url}${sub.url.includes('?') ? '&' : '?'}format=base64` : ''),
+  }
+  const selectedUrl = baseSubUrl ? links[linkFormat] || '' : ''
+  const currentFormatLabel = LINK_FORMATS.find(item => item.key === linkFormat)?.label || '自动识别'
+  const currentQr = qr?.url === selectedUrl ? qr : null
+
+  useEffect(() => {
+    if (!selectedUrl) return
+    let active = true
+    void QRCode.toDataURL(selectedUrl, { width: 240, margin: 2 })
+      .then(data => { if (active) setQr({ url: selectedUrl, data }) })
+      .catch(() => { if (active) setQr({ url: selectedUrl, error: true }) })
+    return () => { active = false }
+  }, [selectedUrl])
 
   const fetchConfigContent = async (format: ConfigFormat, openPreview = false) => {
     setCopyingFmt(format)
     try {
       const params = new URLSearchParams({ format })
-      if (profile !== 'default' && format !== 'v2ray') {
-        params.set('profile', profile)
+      if (activeProfile !== 'default' && format !== 'v2ray') {
+        params.set('profile', activeProfile)
       }
       const res = await apiGet<{
         format: ConfigFormat
@@ -267,8 +338,11 @@ export function UserSub() {
       if (openPreview) {
         setPreviewCfg(res)
       } else {
-        await copyText(res.content)
         const label = CONFIG_COPY_ITEMS.find((i) => i.format === format)?.label.replace('复制 ', '') || format
+        if (!await copyText(res.content)) {
+          toast.error(`无法复制 ${label}，可打开预览后下载`)
+          return
+        }
         toast.success(
           format === 'v2ray' && typeof res.node_count === 'number'
             ? `已复制 ${label}（${res.node_count} 条节点）`
@@ -313,17 +387,6 @@ export function UserSub() {
       await load()
     } catch (e: any) { toast.error(e?.message || '保存代理账号失败') }
     finally { proxyWrite.current = false; setProxySaving(false) }
-  }
-
-  const openQr = async (url: string) => {
-    if (!url) return
-    setQrUrl(url)
-    try {
-      const img = await QRCode.toDataURL(url, { width: 240, margin: 2 })
-      setQrDataUrl(img)
-    } catch {
-      toast.error('生成二维码失败')
-    }
   }
 
   const toggleAutoRenew = async (plan: UserPlan, next: boolean) => {
@@ -462,11 +525,6 @@ export function UserSub() {
   if (loading && !sub && plans.length === 0) return <LoadingState text="加载订阅与节点…" />
   if (error && !sub) return <ErrorState message={error} onRetry={load} />
 
-  const baseSubUrl = activeLinks.url
-  const clashUrl = activeLinks.formats.clash || (baseSubUrl ? `${baseSubUrl}${baseSubUrl.includes('?') ? '&' : '?'}format=clash` : '')
-  const singboxUrl = activeLinks.formats.singbox || (baseSubUrl ? `${baseSubUrl}${baseSubUrl.includes('?') ? '&' : '?'}format=singbox` : '')
-  const surgeUrl = activeLinks.formats.surge || (baseSubUrl ? `${baseSubUrl}${baseSubUrl.includes('?') ? '&' : '?'}format=surge` : '')
-  const base64Url = activeLinks.formats.base64 || (sub?.url ? `${sub.url}?format=base64` : '')
 
   return (
     <div className="space-y-5">
@@ -486,16 +544,153 @@ export function UserSub() {
       </div>
 
       {loadWarnings.length>0&&<div role="alert" className="rounded-md border border-border bg-muted/40 p-3 text-sm"><strong>部分订阅信息无法读取</strong><ul className="mt-1 list-inside list-disc text-xs">{loadWarnings.map(w=><li key={w}>{w}</li>)}</ul><Button variant="ghost" size="sm" onClick={load}>重新加载</Button></div>}
+      <Card className="min-w-0" role="region" aria-label="订阅链接与客户端配置">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2"><Link2 aria-hidden="true" className="size-4" /> 订阅地址与配置</CardTitle>
+          <CardDescription>选择客户端格式和分流模式。复制和扫码使用同一个当前地址。</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {baseSubUrl ? <>
+            <div className="grid min-w-0 gap-3 rounded-lg border border-border bg-muted/25 p-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+              <div className="min-w-0 space-y-3">
+                <div className="grid min-w-0 gap-x-4 gap-y-2 lg:grid-cols-[max-content_minmax(10rem,16rem)] lg:items-end">
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-xs font-medium" id="subscription-mode-label">分流模式</p>
+                    <div role="group" aria-labelledby="subscription-mode-label" className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-md border border-border bg-card p-0.5">
+                      {PROFILE_LABELS.map(item => (
+                        <Button key={item.key} type="button" size="sm" variant={activeProfile === item.key ? 'secondary' : 'ghost'}
+                          aria-pressed={activeProfile === item.key} className="px-2"
+                          disabled={(item.key === 'cn-direct' && !sub?.profiles?.cn_direct?.formats) || (item.key === 'proxy-all' && !sub?.profiles?.proxy_all?.formats)}
+                          onClick={() => setProfile(item.key)}>{item.label}</Button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <label htmlFor="subscription-client-format" className="block text-xs font-medium">客户端格式</label>
+                    <Select id="subscription-client-format" value={linkFormat} onChange={e => setLinkFormat(e.target.value as LinkFormat)}>
+                      {LINK_FORMATS.map(item => <option key={item.key} value={item.key} disabled={!links[item.key]}>{item.label}</option>)}
+                    </Select>
+                  </div>
+                </div>
+                <div className="min-w-0">
+                  <label htmlFor="subscription-current-url" className="mb-1 block text-xs font-medium">当前订阅地址</label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input id="subscription-current-url" className="min-w-0 flex-1 basis-48 bg-card font-mono text-xs"
+                      readOnly value={selectedUrl} onFocus={e => e.currentTarget.select()} />
+                    <Button className="shrink-0" disabled={!selectedUrl} onClick={() => doCopy(selectedUrl, `${currentFormatLabel}订阅地址`)}>
+                      <Copy aria-hidden="true" className="size-4" /> 复制地址
+                    </Button>
+                  </div>
+                </div>
+                {linkFormat === 'base64' && <p className="text-xs text-muted-foreground">通用格式仅包含节点，分流规则请在客户端设置。</p>}
+              </div>
+              <div className="flex items-center gap-2 sm:flex-col sm:justify-center">
+                {currentQr?.data && <img src={currentQr.data} alt="当前订阅地址二维码"
+                  className="size-[104px] shrink-0 rounded-md border border-border bg-white p-1" />}
+                {currentQr?.error && <span role="status" className="text-xs text-muted-foreground">二维码暂不可用</span>}
+                <Button variant="outline" type="button" size="sm" onClick={() => setQrDialogUrl(selectedUrl)} disabled={!currentQr?.data}>
+                  <QrCode aria-hidden="true" className="size-4" /> 放大二维码
+                </Button>
+              </div>
+            </div>
+
+            <Disclosure title="完整配置（预览、复制或下载）" className="rounded-md border border-border">
+              <div className="space-y-2 px-3 pb-3">
+                <p className="text-xs text-muted-foreground">导出可直接导入客户端的内容，无需订阅拉取。</p>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
+                  {CONFIG_COPY_ITEMS.map((item) => (
+                    <div
+                      key={item.format}
+                      className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="break-words text-xs font-medium">{item.label.replace('复制 ', '')}</div>
+                        <div className="text-[11px] text-muted-foreground">{item.desc}</div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          title="预览/下载"
+                          aria-label={`预览 ${item.label.replace('复制 ', '')}`}
+                          disabled={copyingFmt !== null}
+                          onClick={() => fetchConfigContent(item.format, true)}
+                        >
+                          <FileCode2 className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          aria-label={item.label}
+                          disabled={copyingFmt !== null}
+                          onClick={() => fetchConfigContent(item.format, false)}
+                        >
+                          <Copy className="h-3 w-3" /> {copyingFmt === item.format ? '生成中' : '复制'}
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </Disclosure>
+
+            <div className="flex flex-wrap items-center justify-start gap-2 border-t border-border pt-3">
+              {sub?.creds_reset_enabled && (
+                <Button variant="outline" size="sm" onClick={() => setResetCredsOpen(true)}>
+                  <KeyRound className="h-3.5 w-3.5" /> 重置节点凭据
+                </Button>
+              )}
+              <Button variant="outline" size="sm" onClick={() => setResetSubOpen(true)}>
+                <RotateCcw className="h-3.5 w-3.5" /> 重置订阅地址
+              </Button>
+            </div>
+          </> : (
+            <p className="text-xs text-muted-foreground">暂无可用订阅地址，请先开通套餐。</p>
+          )}
+        </CardContent>
+      </Card>
+
       {/* 套餐卡片 */}
       <section className="space-y-2.5">
-        <h2 className="text-sm font-semibold">我的套餐</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold">我的套餐</h2>
+          {pastPlans.length > 0 && <Sheet open={historyOpen} onOpenChange={open => {
+            setHistoryOpen(open)
+            if (open) setHistoryPage(1)
+          }}>
+            <SheetTrigger asChild>
+              <Button variant="outline" size="sm"><History aria-hidden="true" className="size-4" /> 历史套餐（{pastPlans.length}）</Button>
+            </SheetTrigger>
+            <SheetContent size="md">
+              <SheetHeader>
+                <SheetTitle>历史套餐</SheetTitle>
+                <SheetDescription>查看已过期、已用尽或已结束的套餐，不影响正在使用的权益。</SheetDescription>
+              </SheetHeader>
+              <SheetBody key={visibleHistoryPage}>
+                <ul className="divide-y divide-border">
+                  {pastPlans.slice(historyStart, historyStart + HISTORY_PAGE_SIZE).map(p => (
+                    <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm">
+                      <div className="min-w-0 break-words"><strong>{p.name}</strong>
+                        <p className="text-xs text-muted-foreground">已用 {formatBytes(p.used)}{p.expiry_at ? ` · 到期 ${formatDate(p.expiry_at)}` : ''}</p>
+                      </div>
+                      <Badge variant="outline">{planStatusLabel(p.status)}</Badge>
+                    </li>
+                  ))}
+                </ul>
+              </SheetBody>
+              {pastPlans.length > HISTORY_PAGE_SIZE && <SheetFooter className="justify-start">
+                <Pagination page={visibleHistoryPage} pageSize={HISTORY_PAGE_SIZE} total={pastPlans.length} onPageChange={setHistoryPage} />
+              </SheetFooter>}
+            </SheetContent>
+          </Sheet>}
+        </div>
         {activePlans.length === 0 ? (
           <EmptyState
             title="暂无有效套餐"
             description="前往积分商城开通套餐后，即可获取订阅地址与节点。"
             action={
               <Button size="sm" onClick={() => navigate('/shop')}>
-                前往积分商城
+                <ShoppingBag aria-hidden="true" className="size-4" /> 前往积分商城
               </Button>
             }
           />
@@ -560,147 +755,23 @@ export function UserSub() {
             })}
           </div>
         )}
-        {pastPlans.length > 0 && <details className="rounded-lg border border-border bg-card">
-          <summary className="cursor-pointer px-4 py-3 text-sm font-medium">历史套餐（{pastPlans.length}）</summary>
-          <ul className="divide-y divide-border border-t border-border px-4">
-            {pastPlans.map(p => <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm">
-              <div className="min-w-0 break-words"><strong>{p.name}</strong>
-                <p className="text-xs text-muted-foreground">已用 {formatBytes(p.used)}{p.expiry_at ? ` · 到期 ${formatDate(p.expiry_at)}` : ''}</p>
-              </div>
-              <Badge variant="outline">{planStatusLabel(p.status)}</Badge>
-            </li>)}
-          </ul>
-        </details>}
       </section>
 
-      {/* 订阅地址 + 复制完整配置 + 通用代理凭据 */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <Card className="lg:col-span-7">
-          <CardHeader className="flex-row flex-wrap items-start justify-between gap-2 space-y-0">
+      <Card className="min-w-0">
+          <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0">
             <div>
-              <CardTitle>订阅地址与配置</CardTitle>
-              <CardDescription>复制客户端订阅链接，或直接复制完整配置内容</CardDescription>
+              <CardTitle>通用代理凭据</CardTitle>
+              <CardDescription>账号与密码分别复制，密码默认遮蔽</CardDescription>
             </div>
-            <div className="flex items-center gap-1 rounded-md border border-border bg-muted/40 p-0.5">
-              {PROFILE_LABELS.map((item) => (
-                <button
-                  key={item.key}
-                  type="button"
-                  onClick={() => setProfile(item.key)}
-                  className={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
-                    profile === item.key
-                      ? 'bg-background text-foreground shadow-sm'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {baseSubUrl ? (
-              <>
-                <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/50 px-3 py-2 text-xs">
-                  <code className="min-w-0 flex-1 break-all">{baseSubUrl}</code>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => doCopy(baseSubUrl, '通用订阅地址')}
-                  >
-                    <Copy className="h-3.5 w-3.5" /> 复制
-                  </Button>
-                  <Button variant="outline" size="sm" onClick={() => openQr(baseSubUrl)}>
-                    <QrCode className="h-3.5 w-3.5" /> 二维码
-                  </Button>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-medium text-muted-foreground">复制订阅链接</div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button variant="secondary" size="sm" onClick={() => doCopy(clashUrl, 'Clash / Mihomo 订阅')}>
-                      Clash / Mihomo
-                    </Button>
-                    <Button variant="secondary" size="sm" onClick={() => doCopy(singboxUrl, 'sing-box 订阅')}>
-                      sing-box
-                    </Button>
-                    <Button variant="secondary" size="sm" onClick={() => doCopy(surgeUrl, 'Surge 订阅')}>
-                      Surge
-                    </Button>
-                    <Button variant="secondary" size="sm" onClick={() => doCopy(base64Url, '通用 / v2rayN 订阅')}>
-                      通用 / v2rayN
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5 border-t border-border pt-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium text-muted-foreground">直接复制配置内容（免订阅拉取）</span>
-                  </div>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {CONFIG_COPY_ITEMS.map((item) => (
-                      <div
-                        key={item.format}
-                        className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-medium">{item.label.replace('复制 ', '')}</div>
-                          <div className="text-[11px] text-muted-foreground">{item.desc}</div>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1">
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-7 w-7"
-                            title="预览/下载"
-                            aria-label={`预览 ${item.label.replace('复制 ', '')}`}
-                            disabled={copyingFmt !== null}
-                            onClick={() => fetchConfigContent(item.format, true)}
-                          >
-                            <FileCode2 className="h-3.5 w-3.5" />
-                          </Button>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            className="h-7 px-2 text-xs"
-                            disabled={copyingFmt !== null}
-                            onClick={() => fetchConfigContent(item.format, false)}
-                          >
-                            <Copy className="h-3 w-3" /> {copyingFmt === item.format ? '生成中' : '复制'}
-                          </Button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
-                  {sub?.creds_reset_enabled && (
-                    <Button variant="outline" size="sm" onClick={() => setResetCredsOpen(true)}>
-                      <KeyRound className="h-3.5 w-3.5" /> 重置节点凭据
-                    </Button>
-                  )}
-                  <Button variant="outline" size="sm" onClick={() => setResetSubOpen(true)}>
-                    <RotateCcw className="h-3.5 w-3.5" /> 重置订阅地址
-                  </Button>
-                </div>
-              </>
-            ) : (
-              <p className="text-xs text-muted-foreground">暂无可用订阅地址，请先开通套餐。</p>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card className="lg:col-span-5">
-          <CardHeader>
-            <CardTitle>通用代理凭据</CardTitle>
-            <CardDescription>账号与密码分别复制，密码默认遮蔽</CardDescription>
-            {proxyAccountReadable && <div><Button variant="outline" size="sm" onClick={()=>setEditProxy(proxyDraft(proxyAcc,'通用代理账号'))}>编辑通用代理账号</Button></div>}
+            {proxyAccountReadable && <Button variant="outline" size="sm" onClick={() => setEditProxy(proxyDraft(proxyAcc,'通用代理账号'))}>
+              <Pencil aria-hidden="true" className="size-4" /> 编辑通用代理账号
+            </Button>}
           </CardHeader>
           <CardContent className="space-y-2.5 text-xs">
             {proxyAcc?.expired&&<p className="text-[var(--status-warn)]">代理凭据已过期。</p>}
             {proxyAcc?.idle&&!proxyAcc.expired&&<p className="text-muted-foreground">当前没有可计量的有效套餐，通用代理凭据暂不可用。</p>}
-            <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2">
+            <div className="grid items-start gap-2 sm:grid-cols-2">
+            <div className="flex min-w-0 items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2">
               <div className="min-w-0">
                 <div className="text-[11px] text-muted-foreground">账号 / UUID</div>
                 <code className="block truncate font-medium">
@@ -710,6 +781,7 @@ export function UserSub() {
               <Button
                 variant="outline"
                 size="icon"
+                className="shrink-0"
                 aria-label="复制通用账号"
                 title="复制账号"
                 disabled={!proxyAcc?.username && !proxyAcc?.uuid}
@@ -719,7 +791,7 @@ export function UserSub() {
               </Button>
             </div>
 
-            <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2">
+            <div className="flex min-w-0 items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2">
               <div className="min-w-0">
                 <div className="text-[11px] text-muted-foreground">密码</div>
                 <code className="block truncate font-medium">
@@ -753,13 +825,14 @@ export function UserSub() {
                 </Button>
               </div>
             </div>
+            </div>
 
             {proxies.length > 0 && (
               <div className="space-y-2 border-t border-border pt-3">
                 <div className="text-[11px] font-medium text-muted-foreground">
                   HTTP / HTTPS / SOCKS5 混合代理 ({proxies.length})
                 </div>
-                <div className="space-y-2">
+                <div className="grid items-start gap-2 lg:grid-cols-2">
                   {proxies.map((px) => {
                     const scheme = px.tls ? 'https' : 'http'
                     const authPart = px.username ? `${encodeURIComponent(px.username)}:${encodeURIComponent(px.password)}@` : ''
@@ -768,13 +841,15 @@ export function UserSub() {
                     const socksUrl = `socks5://${authPart}${host}:${px.port}`
                     const key = `${px.tag}-${px.bucket_id}-${host}-${px.port}`
                     const visible = Boolean(showProxyPass[key])
+                    const planAccount = px.plan ?? (!px.account && px.bucket_id > 0 ? px : null)
+                    const planBucket = px.plan?.bucket_id ?? px.bucket_id
                     return (
-                      <div key={key} className="rounded-md border border-border bg-muted/25 p-2.5 space-y-1.5">
+                      <div key={key} className="min-w-0 space-y-2 rounded-md border border-border bg-muted/25 p-3">
                         <div className="flex items-center justify-between gap-2">
                           <span className="truncate font-medium">{px.tag}</span>
                           <Badge variant="outline">{px.tls ? 'HTTPS' : 'HTTP/SOCKS5'}</Badge>
                         </div>
-                        <div className="text-[11px] text-muted-foreground tabular-nums">
+                        <div className="break-all text-[11px] text-muted-foreground tabular-nums">
                           {px.host}:{px.port} · {px.username} / {visible ? px.password : '••••••'}
                         </div>
                         {px.self_signed && (
@@ -782,35 +857,51 @@ export function UserSub() {
                             <ShieldAlert className="h-3 w-3 shrink-0" /> 自签证书，客户端需允许跳过校验
                           </div>
                         )}
-                        {((px.plan?.bucket_id ?? (!px.account ? px.bucket_id : 0)) > 0) && <details className="rounded-md border border-border px-2 py-1.5">
-                          <summary className="cursor-pointer font-medium">套餐代理账号详情</summary>
-                          <div className="flex flex-wrap items-center gap-2 py-1.5">
-                            {px.plan?.name && <span className="break-all">{px.plan.name}</span>}
-                            <span>账号：{px.plan?.username || px.username}</span>
-                            {px.plan?.expired && <Badge variant="warn">已过期</Badge>}
-                            <Button variant="outline" size="sm" onClick={()=>setEditProxy(proxyDraft(px.plan ?? px, px.plan?.name || '本份套餐', px.plan?.bucket_id ?? px.bucket_id))}>编辑套餐代理账号</Button>
-                            {(px.plan?.password ?? px.password) && <Button variant="ghost" size="sm" onClick={()=>doCopy(px.plan?.password ?? px.password, '套餐代理密码')}>复制套餐代理密码</Button>}
-                          </div>
-                        </details>}
                         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                           <Button
                             variant="ghost"
                             size="sm"
-                            className="h-6 px-2 text-[11px]"
+                            title={visible ? '隐藏密码' : '显示密码'}
+                            aria-pressed={visible}
+                            disabled={!px.password}
                             onClick={() => setShowProxyPass((prev) => ({ ...prev, [key]: !prev[key] }))}
                           >
                             {visible ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-                            {visible ? '隐藏' : '显密'}
+                            {visible ? '隐藏密码' : '显示密码'}
                           </Button>
-                          <Button variant="outline" size="sm" className="h-6 px-2 text-[11px]" onClick={() => doCopy(httpUrl, `${px.tag} ${scheme.toUpperCase()} 地址`)}>
-                            复制 {scheme.toUpperCase()}
+                          <Button variant="outline" size="sm" onClick={() => doCopy(httpUrl, `${px.tag} ${scheme.toUpperCase()} 地址`)}>
+                            <Copy aria-hidden="true" className="size-4" /> 复制 {scheme.toUpperCase()}
                           </Button>
                           {!px.tls && (
-                            <Button variant="outline" size="sm" className="h-6 px-2 text-[11px]" onClick={() => doCopy(socksUrl, `${px.tag} SOCKS5 地址`)}>
-                              复制 SOCKS5
+                            <Button variant="outline" size="sm" onClick={() => doCopy(socksUrl, `${px.tag} SOCKS5 地址`)}>
+                              <Copy aria-hidden="true" className="size-4" /> 复制 SOCKS5
                             </Button>
                           )}
                         </div>
+                        {planAccount && planBucket > 0 && <Disclosure title="套餐代理账号详情" className="rounded-md border border-border">
+                          <div className="space-y-2 px-3 pb-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              {px.plan?.name && <span className="break-all font-medium">{px.plan.name}</span>}
+                              {px.plan?.expired && <Badge variant="warn">已过期</Badge>}
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="min-w-0 break-all">账号：{planAccount.username || '未设置'}</span>
+                              <Button variant="outline" size="sm" title="复制套餐代理账号" aria-label={`复制套餐代理账号 ${px.tag}`}
+                                disabled={!planAccount.username} onClick={() => doCopy(planAccount.username || '', '套餐代理账号')}>
+                                <Copy aria-hidden="true" className="size-4" /> 复制账号
+                              </Button>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Button variant="outline" size="sm" onClick={() => setEditProxy(proxyDraft(planAccount, px.plan?.name || '本份套餐', planBucket))}>
+                                <Pencil aria-hidden="true" className="size-4" /> 编辑套餐代理账号
+                              </Button>
+                              {planAccount.password && <Button variant="ghost" size="sm" title="复制套餐代理密码"
+                                aria-label={`复制套餐代理密码 ${px.tag}`} onClick={() => doCopy(planAccount.password || '', '套餐代理密码')}>
+                                <Copy aria-hidden="true" className="size-4" /> 复制密码
+                              </Button>}
+                            </div>
+                          </div>
+                        </Disclosure>}
                       </div>
                     )
                   })}
@@ -818,8 +909,7 @@ export function UserSub() {
               </div>
             )}
           </CardContent>
-        </Card>
-      </div>
+      </Card>
 
       {/* 节点列表 */}
       <Card>
@@ -842,10 +932,10 @@ export function UserSub() {
               <Activity className="h-3.5 w-3.5" /> {pinging ? '探测中…' : '测延迟'}
             </Button>
             <Button variant="outline" size="sm" disabled={nodeUpdating || !nodes.length} onClick={() => bulkToggleNodes(true)}>
-              全部启用
+              <CircleCheck aria-hidden="true" className="size-4" /> 全部启用
             </Button>
             <Button variant="outline" size="sm" disabled={nodeUpdating || !nodes.length} onClick={() => bulkToggleNodes(false)}>
-              全部停用
+              <CircleMinus aria-hidden="true" className="size-4" /> 全部停用
             </Button>
           </div>
         </CardHeader>
@@ -856,16 +946,16 @@ export function UserSub() {
             <div className="space-y-3">
               {checkedNodes.length > 0 && <div className="flex flex-wrap items-center gap-2 rounded-md bg-muted p-2 text-xs">
                 <span>已选 {checkedNodes.length} 个节点</span>
-                <Button size="sm" variant="outline" disabled={nodeUpdating} onClick={()=>setNodeSubset(checkedNodes,true)}>启用已选</Button>
-                <Button size="sm" variant="outline" disabled={nodeUpdating} onClick={()=>setNodeSubset(checkedNodes,false)}>停用已选</Button>
-                <Button size="sm" variant="ghost" onClick={()=>setCheckedNodes([])}>清除选择</Button>
+                <Button size="sm" variant="outline" disabled={nodeUpdating} onClick={()=>setNodeSubset(checkedNodes,true)}><CircleCheck aria-hidden="true" className="size-4" /> 启用已选</Button>
+                <Button size="sm" variant="outline" disabled={nodeUpdating} onClick={()=>setNodeSubset(checkedNodes,false)}><CircleMinus aria-hidden="true" className="size-4" /> 停用已选</Button>
+                <Button size="sm" variant="ghost" onClick={()=>setCheckedNodes([])}><X aria-hidden="true" className="size-4" /> 清除选择</Button>
               </div>}
               {nodeGroups.map(([groupKey,group])=><section key={groupKey} aria-label={group.name+'节点'} className="min-w-0 rounded-md border border-border px-3">
                 <header className="flex flex-wrap items-center justify-between gap-2 py-2">
                   <h3 className="min-w-0 break-words text-sm font-semibold">{group.name} <small className="text-muted-foreground">（{group.rows.length}）</small></h3>
                   <div className="flex flex-wrap items-center gap-1">
-                    <Button size="sm" variant="ghost" disabled={nodeUpdating} onClick={()=>setNodeSubset(group.rows.map(n=>n.key),true)}>启用组内显示节点</Button>
-                    <Button size="sm" variant="ghost" disabled={nodeUpdating} onClick={()=>setNodeSubset(group.rows.map(n=>n.key),false)}>停用组内显示节点</Button>
+                    <Button size="sm" variant="ghost" disabled={nodeUpdating} onClick={()=>setNodeSubset(group.rows.map(n=>n.key),true)}><CircleCheck aria-hidden="true" className="size-4" /> 启用组内显示节点</Button>
+                    <Button size="sm" variant="ghost" disabled={nodeUpdating} onClick={()=>setNodeSubset(group.rows.map(n=>n.key),false)}><CircleMinus aria-hidden="true" className="size-4" /> 停用组内显示节点</Button>
                   </div>
                 </header>
                 <div className="divide-y divide-border">{group.rows.map((n) => (
@@ -886,7 +976,7 @@ export function UserSub() {
                         {n.protocol && <Badge variant="outline">{n.protocol}</Badge>}
                         {n.group && <Badge variant="default">{n.group}</Badge>}
                         {n.server && (
-                          <span className="text-xs text-muted-foreground tabular-nums">
+                          <span className="min-w-0 break-all text-xs text-muted-foreground tabular-nums">
                             {n.server}{n.port ? `:${n.port}` : ''}
                           </span>
                         )}
@@ -906,7 +996,7 @@ export function UserSub() {
                         {n.latency} ms
                       </Badge>
                     )}
-                    {n.topo?.hops?.length ? <Button variant="ghost" size="sm" onClick={()=>setNodePath(n)}>查看链路</Button> : null}
+                    {n.topo?.hops?.length ? <Button variant="ghost" size="sm" onClick={()=>setNodePath(n)}><Workflow aria-hidden="true" className="size-4" /> 查看链路</Button> : null}
                   </div>
                 </div>
               ))}</div></section>)}
@@ -930,8 +1020,11 @@ export function UserSub() {
 
       <Dialog open={!!nodePath} onOpenChange={open=>{if(!open)setNodePath(null)}}>
         <DialogContent className="max-w-sm">
-          <DialogHeader><DialogTitle>{nodePath?.name} · 链路方向</DialogTitle><DialogDescription>只显示入口和出口的名称，不公开落地地址。</DialogDescription></DialogHeader>
-          <ol className="space-y-2">{nodePath?.topo?.hops?.map((hop,i)=><li key={i} className="rounded-md bg-muted px-3 py-2 text-sm">{i>0?'→ ':''}{hop.name}{hop.location?` · ${hop.location}`:''}</li>)}</ol>
+          <DialogHeader><DialogTitle>{nodePath?.name} · 链路方向</DialogTitle><DialogDescription>按流量经过的顺序显示链路名称，不公开落地地址。</DialogDescription></DialogHeader>
+          <ol className="flex flex-wrap items-center gap-2" aria-label="链路顺序">{nodePath?.topo?.hops?.map((hop,i)=><li key={i} className="inline-flex min-w-0 items-center gap-2">
+            {i > 0 && <ArrowRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />}
+            <div className="break-words rounded-md bg-muted px-3 py-2 text-sm">{hop.name}{hop.location ? ` · ${hop.location}` : ''}</div>
+          </li>)}</ol>
           {nodePath?.topo?.warn&&<p className="text-sm text-[var(--status-warn)]">原定{nodePath.topo.warn==='landing'?'落地':'出口'}不可用，实际出口可能不同。</p>}
           <DialogFooter><Button variant="outline" onClick={()=>setNodePath(null)}>返回节点列表</Button></DialogFooter>
         </DialogContent>
@@ -965,15 +1058,15 @@ export function UserSub() {
         </SheetContent>
       </Sheet>
 
-      <Dialog open={!!qrUrl} onOpenChange={(o) => !o && setQrUrl('')}>
+      <Dialog open={!!selectedUrl && qrDialogUrl === selectedUrl && !!currentQr?.data} onOpenChange={open => { if (!open) setQrDialogUrl('') }}>
         <DialogContent className="max-w-xs text-center">
           <DialogHeader>
             <DialogTitle>订阅二维码</DialogTitle>
             <DialogDescription>使用客户端扫码导入订阅</DialogDescription>
           </DialogHeader>
-          {qrDataUrl && (
+          {currentQr?.data && (
             <img
-              src={qrDataUrl}
+              src={currentQr.data}
               alt="订阅二维码"
               className="mx-auto rounded-lg border border-border bg-white p-2"
             />

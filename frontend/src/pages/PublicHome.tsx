@@ -1,3 +1,4 @@
+import { DisclosureSummary } from '@/components/shared/DisclosureSummary'
 import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
@@ -151,7 +152,7 @@ function PublicMachineCard({ server: s }: { server: PublicServer }) {
     </div>}
     <footer className="mt-auto grid gap-1.5 border-t border-border pt-2">
       {details.length > 0 && <details>
-        <summary className="w-fit cursor-pointer font-medium">监控详情</summary>
+        <DisclosureSummary className="w-fit cursor-pointer font-medium">监控详情</DisclosureSummary>
         <dl className="mt-2 grid grid-cols-2 gap-2">
           {details.map(([label, value]) => <div className="min-w-0" key={label}><dt className="text-muted-foreground">{label}</dt><dd className="break-words tabular-nums">{value}</dd></div>)}
         </dl>

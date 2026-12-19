@@ -1,3 +1,4 @@
+import { ArrowUpRight } from 'lucide-react'
 import { normalizeTelegramCommands, TELEGRAM_COMMANDS, TelegramSettingsForms, type TelegramTemplate } from './TelegramSettingsForms'
 import React, { useEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
@@ -368,8 +369,8 @@ export function AdminSettings() {
                 )
               })}
               <div className="sys88-category"><h3 className="sys88-group-title">部署与版本</h3><div className="sys88-group-items">
-                <Link className="px-2.5 py-1.5 text-xs" to="/admin/setup">部署检查与向导 ↗</Link>
-                <Link className="px-2.5 py-1.5 text-xs" to="/admin/update">版本更新与回滚 ↗</Link>
+                <Link className="px-2.5 py-1.5 text-xs inline-flex items-center gap-1" to="/admin/setup">部署检查与向导 <ArrowUpRight aria-hidden className="size-3" /></Link>
+                <Link className="px-2.5 py-1.5 text-xs inline-flex items-center gap-1" to="/admin/update">版本更新与回滚 <ArrowUpRight aria-hidden className="size-3" /></Link>
               </div></div>
             </div>
           </nav>

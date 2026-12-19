@@ -1,3 +1,4 @@
+import { DisclosureSummary } from '@/components/shared/DisclosureSummary'
 import { useEffect, useState } from 'react'
 import { ArrowUp, Download, ExternalLink, RefreshCw, RotateCcw } from 'lucide-react'
 import { apiDownload, apiGet, apiPost } from '@/api'
@@ -227,7 +228,7 @@ export function AdminUpdate() {
                     const date = rel.published_at ? new Date(rel.published_at) : null
                     return (
                       <details key={rel.tag} open={index === 0} className="rounded-md bg-muted/50">
-                        <summary className="cursor-pointer rounded-md px-3 py-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                        <DisclosureSummary className="cursor-pointer rounded-md px-3 py-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                           <span className="ml-1 font-semibold">{rel.tag}</span>
                           {isCurrent && <Badge className="ml-2" variant="info">当前版本</Badge>}
                           {date && Number.isFinite(date.getTime()) && (
@@ -235,7 +236,7 @@ export function AdminUpdate() {
                               {date.toLocaleDateString('zh-CN')}
                             </time>
                           )}
-                        </summary>
+                        </DisclosureSummary>
                         {notes ? (
                           <div className="space-y-2 overflow-x-auto break-words px-3 pb-3 text-xs leading-relaxed"
                             dangerouslySetInnerHTML={{ __html: mdToHtml(notes) }}

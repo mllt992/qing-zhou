@@ -47,7 +47,7 @@ export function UserTrafficTrend({ id, range }: { id: number; range: OverviewRan
       {data.map(d=><div key={d.date} className="grid grid-cols-[6rem_minmax(3rem,1fr)_minmax(5rem,8rem)] items-center gap-2 border-b py-1">
         <time dateTime={d.date}>{d.date}</time>
         <span className="flex h-2 rounded bg-muted" aria-hidden><i className="bg-blue-600" style={{width:widthPct(d.up,max)+'%'}}/><i className="bg-emerald-600" style={{width:widthPct(d.down,max)+'%'}}/></span>
-        <span className="text-right tabular-nums">↑ {fmtBytes(d.up)} · ↓ {fmtBytes(d.down)}</span>
+        <span className="text-right tabular-nums">上传 {fmtBytes(d.up)} · 下载 {fmtBytes(d.down)}</span>
       </div>)}
     </div>
   </div>

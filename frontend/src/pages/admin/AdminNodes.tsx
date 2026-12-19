@@ -1,5 +1,6 @@
+import { DisclosureSummary } from '@/components/shared/DisclosureSummary'
 import { useEffect, useState } from 'react'
-import { ArrowDown, ArrowRight, ArrowUp, ChevronDown, DownloadCloud, Edit3, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowRight, ArrowUp, DownloadCloud, Edit3, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { apiDelete, apiGet, apiList, apiPost, apiPut } from '@/api'
 import { useToast } from '@/contexts/ToastContext'
 import { Card } from '@/components/ui/card'
@@ -256,11 +257,10 @@ export function AdminNodes() {
                 <div className="space-y-3">
                   {displayGroups.map(group => (
                     <details key={group.key} open className="group rounded-md border border-border">
-                      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-md bg-muted/50 px-3 py-2 text-sm font-medium [&::-webkit-details-marker]:hidden">
-                        <ChevronDown aria-hidden className="h-4 w-4 shrink-0 transition-transform group-not-open:-rotate-90" />
+                      <DisclosureSummary className="rounded-md bg-muted/50 px-3 py-2 text-sm font-medium">
                         <span className="min-w-0 break-words">{group.name}</span>
                         <Badge variant="outline" className="ml-auto shrink-0 tabular-nums">{group.items.length} 个</Badge>
-                      </summary>
+                      </DisclosureSummary>
                       <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,230px),1fr))] gap-2 p-2">
                         {group.items.map(n => (
                           <article key={n.id} aria-label={n.name} className="flex min-w-0 flex-col justify-between gap-2 rounded-md border border-border bg-card p-2.5 text-xs">

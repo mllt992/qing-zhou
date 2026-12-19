@@ -1,3 +1,4 @@
+import { DisclosureSummary } from '@/components/shared/DisclosureSummary'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
@@ -6,7 +7,6 @@ import {
   ArrowRight,
   ArrowUp,
   ArrowDown,
-  ChevronDown,
   AlertTriangle,
   BellOff,
   CheckCircle2,
@@ -58,7 +58,7 @@ function UpgradeChip({ description }: { description: string }) {
 type PushState = { state?: 'pending'|'running'|'failed'|'ok'; error?: string; at?: number; revision?: number; recovery?: 'restored' }
 function MachineFailure({ title, reason, recovered, at, onRetry, disabled }: { title: string; reason: string; recovered?: boolean; at?: number; onRetry?:()=>void; disabled?:boolean }) {
   return <details className="rounded border border-amber-500/25 bg-amber-500/5 px-2 py-1 text-xs">
-    <summary className="cursor-pointer font-medium text-amber-800 dark:text-amber-300">{title}</summary>
+    <DisclosureSummary className="cursor-pointer font-medium text-amber-800 dark:text-amber-300">{title}</DisclosureSummary>
     <p className="mt-1">{reason}</p>
     {recovered && <p className="mt-1">已恢复原配置，并确认服务进程运行。</p>}
     {!!at && <p className="mt-1 text-muted-foreground">记录于 {fmtDateTime(at)}</p>}
@@ -664,14 +664,14 @@ export function AdminServers() {
               <Button size="sm" className="shrink-0 sm:ml-auto" disabled={updateBusy||!componentTarget||!eligibleUpdates.length} onClick={()=>setUpdateConfirm({kind:updateKind,rows:eligibleUpdates})}>{updateBusy?'升级中…':'一键升级'}</Button>
             </div>
             {updateRun && <details className="border-t border-border pt-2 text-xs">
-              <summary className="cursor-pointer" aria-live="polite">
+              <DisclosureSummary className="cursor-pointer" aria-live="polite">
                 {updateTypeLabel[updateRun.kind]}{updateBusy?'升级进度':'升级结果'}：{(['completed','failed','unknown','running','queued','skipped'] as const).map(state=>({state,count:Object.values(updateRun.states).filter(value=>value===state).length})).filter(item=>item.count).map(({state,count})=>`${updateStatusLabel[state]} ${count} 台`).join(' · ')}
-              </summary>
+              </DisclosureSummary>
               <ul className="mt-1 max-h-48 space-y-1 overflow-auto">{updateRun.rows.map(row=><li key={row.id}>{row.name}：{updateStatusLabel[updateRun.states[row.id]]}</li>)}</ul>
             </details>}
           </section>
           <details className="sv88-disclosure">
-            <summary><ChevronDown size={14}/><strong>中转链路计量</strong><small>{relay && typeof relay.per_user_enabled === 'boolean' ? relay.per_user_enabled ? '逐用户统计已启用' : '逐用户统计未启用' : '状态暂不可用'}</small></summary>
+            <DisclosureSummary><strong>中转链路计量</strong><small>{relay && typeof relay.per_user_enabled === 'boolean' ? relay.per_user_enabled ? '逐用户统计已启用' : '逐用户统计未启用' : '状态暂不可用'}</small></DisclosureSummary>
             <div className="sv88-disclosed"><p>逐用户统计仅适用于支持的中转协议。机器流量和用户扣量仍分开，不重复计入。{relay && !relay.enabled && ' 启用中转链路计量后可设置逐用户统计。'}</p>
               {typeof relay?.per_user_enabled === 'boolean' && <Switch aria-label="逐用户中转统计" disabled={!relay.enabled} checked={relay.per_user_enabled} onCheckedChange={setRelayConfirm} />}
             </div>
@@ -681,7 +681,7 @@ export function AdminServers() {
             <Button size="sm" variant="outline" onClick={() => void refreshVersions()}>重新检测内核</Button>
           </div></header>
           <details className="sv88-disclosure">
-            <summary><ChevronDown size={14}/><strong>状态检测说明</strong></summary>
+            <DisclosureSummary><strong>状态检测说明</strong></DisclosureSummary>
             <div className="sv88-disclosed"><p>TCP 只从面板验证各已启用服务器的一条已配置入站，不验证 SSH、内核或实际用户链路。未取得结果不等于阻断，探针状态单独显示。</p></div>
           </details>
           {versions?.current_release_version && <div className="mb-2 text-xs text-muted-foreground">当前发布内核 {versions.current_release_version}</div>}

@@ -492,7 +492,7 @@ export function AdminOverview() {
                 {fmtBytes(periodTraffic)}
               </div>
               <div className="mt-1.5 text-xs text-muted-foreground tabular-nums">
-                累计 {fmtBytes(overview?.total_traffic ?? 0)}（↑{fmtBytes(sumUp)} / ↓{fmtBytes(sumDown)}）
+                累计 {fmtBytes(overview?.total_traffic ?? 0)}（上传 {fmtBytes(sumUp)} / 下载 {fmtBytes(sumDown)}）
               </div>
             </Card>
 
