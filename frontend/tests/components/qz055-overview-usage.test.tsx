@@ -8,22 +8,34 @@ vi.setConfig({ testTimeout: 20000 })
 const realDay = { date: '2026-12-17', up: 1024 ** 2, down: 2 * 1024 ** 2 }
 const json = (data: unknown, status = 200) => new Response(JSON.stringify({ code: 0, data, msg: '没有权限读取' }), { status })
 
-function setup(options: { deny?: boolean } = {}) {
+function setup(options: { deny?: boolean; defaultMachines?: boolean } = {}) {
+  let running=0, maxRunning=0
   const fetchMock = vi.fn(async (input: string) => {
     const url = new URL(String(input), 'http://localhost')
     if (url.pathname === '/api/admin/stats/overview') return json({})
     if (url.pathname === '/api/admin/stats/usage/users') return json([{ id: 7, username: '林溪' }, { id: 8, username: '周舟' }])
     if (url.pathname === '/api/admin/stats/usage/packages') return json([{ id: 2, name: '标准版' }, { id: 3, name: '进阶版' }])
-    if (url.pathname === '/api/admin/servers') return json([{ id: 9, name: '东京机房' }])
+    if (url.pathname === '/api/admin/servers') return json(options.defaultMachines
+      ? Array.from({length:10}, (_,i)=>({id:i+1,name:`机器 ${i+1}`}))
+      : [{ id: 9, name: '东京机房' }])
     if (url.pathname === '/api/admin/stats/usage/nodes') return json({
       from: '2026-12-16', to: '2026-12-18', retention_days: 90, truncated: false,
       report: { nodes: [{ id: 28, name: '香港入口', up: realDay.up, down: realDay.down }], days: [realDay],
         coverage_first: '2026-12-17', coverage_last: '2026-12-17', unmapped_samples: 3 },
     })
-    if (url.pathname === '/api/admin/stats/usage/machine') return json({
-      report: { coverage_start: 1765990800, coverage_end: 1766077200, up: realDay.up, down: realDay.down, days: [realDay] },
-      from: 1765990800, to: 1766077200, retention_days: 35,
-    })
+    if (url.pathname === '/api/admin/stats/usage/machine') {
+      const machine = url.searchParams.get('server')
+      if (options.defaultMachines) {
+        maxRunning=Math.max(maxRunning, ++running)
+        await new Promise(resolve=>setTimeout(resolve, 8))
+        running--
+        if(machine==='10') return json(null,503)
+      }
+      return json({
+        report: { coverage_start: options.defaultMachines && machine==='9' ? 0 : 1765990800, coverage_end: 1766077200, up: realDay.up, down: realDay.down, days: [realDay] },
+        from: 1765990800, to: 1766077200, retention_days: 35,
+      })
+    }
     if (url.pathname === '/api/admin/stats/usage') {
       if (options.deny) return json(null, 403)
       const { up, down } = realDay
@@ -44,7 +56,7 @@ function setup(options: { deny?: boolean } = {}) {
   render(<MemoryRouter><AdminOverview /></MemoryRouter>)
   const ui = userEvent.setup()
   const requests = () => fetchMock.mock.calls.map(([url]) => new URL(url, 'http://localhost'))
-  return { ui, requests }
+  return { ui, requests, maxParallel:()=>maxRunning }
 }
 afterEach(() => vi.unstubAllGlobals())
 
@@ -95,6 +107,22 @@ describe('AdminOverview uses actual reporting contracts', () => {
     expect(screen.getByText(/节点采样不支持机器或套餐交叉筛选/)).toBeVisible()
     expect(requests().some(url => url.pathname.endsWith('/usage/nodes'))).toBe(false)
     expect(screen.getByRole('button', { name: '移除 东京机房' })).toBeVisible()
+  })
+
+  it('queries all machines by default with limited concurrency and omits failed or unobserved rows', async () => {
+    const { ui, requests, maxParallel }=setup({ defaultMachines:true })
+    await ui.click(await screen.findByRole('tab',{name:'用量分析'}))
+    await screen.findByRole('table')
+    await ui.click(screen.getByRole('button',{name:'按机器'}))
+    const note=await screen.findByText(/已查询全部 10 台机器/)
+    expect(note).toHaveTextContent('1 台读取失败')
+    expect(note).toHaveTextContent('1 台无采样')
+    const table=await screen.findByRole('table')
+    expect(within(table).getByText('机器 8')).toBeVisible()
+    expect(within(table).queryByText('机器 9')).not.toBeInTheDocument()
+    expect(within(table).queryByText('机器 10')).not.toBeInTheDocument()
+    expect(new Set(requests().filter(url=>url.pathname.endsWith('/usage/machine')).map(url=>url.searchParams.get('server'))).size).toBe(10)
+    expect(maxParallel()).toBeLessThanOrEqual(4)
   })
 
   it('uses from/to for custom periods and explicitly labels the observed node subset', async () => {

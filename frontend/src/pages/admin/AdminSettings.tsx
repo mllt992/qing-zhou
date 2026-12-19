@@ -79,6 +79,12 @@ const SETTING_GROUPS: { title: string; items: { key: SectionKey; label: string }
   },
 ]
 
+const TOKEN_SCOPES = ['mcp:read', 'mcp:nodes', 'mcp:servers', 'mcp:users', 'mcp:settings', 'stats:read', 'users:read', 'nodes:read', 'servers:read', 'backup:write']
+const TOKEN_PRESETS = [
+  { label: '只读监控', scopes: TOKEN_SCOPES.slice(0, 1) },
+  { label: '日常运维', scopes: TOKEN_SCOPES.slice(0, 4) },
+  { label: '全量运维', scopes: TOKEN_SCOPES.slice(0, 5) },
+]
 function isOn(v: any): boolean {
   return v === true || v === 'true' || v === '1' || v === 1
 }
@@ -104,6 +110,25 @@ export function AdminSettings() {
   const [tokens, setTokens] = useState<any[]>([])
   const [newTokenName, setNewTokenName] = useState('')
   const [createdToken, setCreatedToken] = useState('')
+  const [mcpConfig, setMcpConfig] = useState('')
+  const [tokenScopes, setTokenScopes] = useState<string[]>(['mcp:read'])
+  const [tokenDays, setTokenDays] = useState('30')
+  const [tokenBusy, setTokenBusy] = useState(false)
+  const [revokeToken, setRevokeToken] = useState<{ id: number; name: string } | null>(null)
+  const [auditItems, setAuditItems] = useState<Array<{ id: number; tool_name: string; status?: string; created_at: number }>>([])
+  const [auditError, setAuditError] = useState(false)
+  useEffect(() => {
+    if (section !== 'tokens') return
+    const ctrl = new AbortController()
+    setAuditError(false)
+    apiGet<{ rows?: typeof auditItems }>('/api/admin/mcp/audit-logs?limit=50', { signal: ctrl.signal })
+      .then(result => { if (!ctrl.signal.aborted) setAuditItems(result?.rows || []) })
+      .catch(() => { if (!ctrl.signal.aborted) setAuditError(true) })
+    return () => ctrl.abort()
+  }, [section])
+  const [smtpRecipient, setSmtpRecipient] = useState('')
+  const [deleteBackup, setDeleteBackup] = useState<{ id: string; file_name?: string } | null>(null)
+  const [testingIntegration, setTestingIntegration] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const iconFileRef = useRef<HTMLInputElement>(null)
@@ -115,24 +140,27 @@ export function AdminSettings() {
       apiList<any>('/api/admin/tokens'),
       apiGet<Record<string, any>>('/api/admin/oauth2'),
       apiGet<{ clash?: string; singbox?: string }>('/api/admin/settings/default-templates'),
-      apiGet<Record<string, any>>('/api/admin/backups/config'),
+      apiGet<{ config: Record<string, any> }>('/api/admin/backups/config'),
       apiGet<Record<string, any>>('/api/admin/backups/schedule'),
-      apiList<any>('/api/admin/backups'),
-      apiList<any>('/api/admin/ops-recipients'),
+      apiGet<{ items?: any[] }>('/api/admin/backups'),
+      apiGet<{ candidates?: any[] }>('/api/admin/ops-recipients'),
     ])
     if (sRes.status === 'fulfilled' && sRes.value) { setSettings(sRes.value); setOriginal(sRes.value); setSettingsLoadError(false) }
     else setSettingsLoadError(true)
     setAccessFailures([
       ...(oRes.status === 'rejected' ? ['oauth'] : []),
       ...(bcRes.status === 'rejected' || bsRes.status === 'rejected' ? ['backup'] : []),
+      ...(blRes.status === 'rejected' ? ['backup-list'] : []),
+      ...(opsRes.status === 'rejected' ? ['intervals'] : []),
+      ...(tRes.status === 'rejected' ? ['tokens'] : []),
     ])
     if (tRes.status === 'fulfilled') setTokens(tRes.value)
     if (oRes.status === 'fulfilled' && oRes.value) setOauth(oRes.value)
     if (dRes.status === 'fulfilled' && dRes.value) setDefaultTpls(dRes.value)
-    if (bcRes.status === 'fulfilled' && bcRes.value) setBackupCfg(bcRes.value)
+    if (bcRes.status === 'fulfilled' && bcRes.value) setBackupCfg(bcRes.value.config || {})
     if (bsRes.status === 'fulfilled' && bsRes.value) setBackupSchedule(bsRes.value)
-    if (blRes.status === 'fulfilled') setRemoteBackups(blRes.value)
-    if (opsRes.status === 'fulfilled') setOpsRecipients(opsRes.value)
+    if (blRes.status === 'fulfilled') setRemoteBackups(blRes.value?.items || [])
+    if (opsRes.status === 'fulfilled') setOpsRecipients(opsRes.value?.candidates || [])
     setLoading(false)
   }
 
@@ -166,6 +194,9 @@ export function AdminSettings() {
       ['notify_traffic_percent', '流量不足阈值', 1, 50, true],
       ['alert_restart_window_min', '重启统计窗口', 5, 360, true],
       ['alert_restart_count', '重启告警次数', 2, 50, true],
+      ['monitor_probe_interval_seconds', '探针采集间隔', 30, 3600, true],
+      ['singbox_stats_interval_minutes', '流量统计间隔', 1, 60, true],
+      ['singbox_reconcile_interval_minutes', '完整健康检查间隔', 10, 1440, true],
       ['points_per_cny', '积分汇率', 1, undefined, true],
       ['signup_bonus_points', '注册赠送积分', 0, undefined, true],
       ['default_expiry_days', '新用户默认天数', 0, undefined, true],
@@ -207,14 +238,29 @@ export function AdminSettings() {
   const saveBackupConfig = async () => {
     setSaving(true)
     try {
-      await apiPut('/api/admin/backups/config', backupCfg)
-      await apiPut('/api/admin/backups/schedule', backupSchedule)
+      const savedConfig = await apiPut<Record<string, any>>('/api/admin/backups/config', backupCfg)
+      setBackupCfg(savedConfig)
+      try {
+        const savedSchedule = await apiPut<Record<string, any>>('/api/admin/backups/schedule', backupSchedule)
+        setBackupSchedule(savedSchedule)
+      } catch (e: any) {
+        toast.error('远程存储已保存，但自动备份计划保存失败：' + (e?.message || '请检查计划'))
+        return
+      }
       toast.success('远程备份配置与计划已保存')
     } catch (e: any) {
       toast.error(e?.message || '保存备份配置失败')
     } finally {
       setSaving(false)
     }
+  }
+
+  const testIntegration = async (kind: string, run: () => Promise<void>) => {
+    if (testingIntegration) return
+    setTestingIntegration(kind)
+    try { await run() }
+    catch (e: any) { toast.error(e?.message || '测试失败') }
+    finally { setTestingIntegration('') }
   }
 
   const handleIconUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -245,9 +291,9 @@ export function AdminSettings() {
           <h1>系统管理</h1>
           <p>管理站点资料、首页开关、外观主题、订阅模板、外部集成、备份与 API / MCP 凭据</p>
         </div>
-        <Button variant="outline" size="sm" disabled={loading || saving || changed.length > 0} title={changed.length ? '请先保存或放弃改动' : undefined} onClick={load}>
+        <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" asChild><Link to="/admin/upstreams">上游管理</Link></Button><Button variant="outline" size="sm" disabled={loading || saving || changed.length > 0} title={changed.length ? '请先保存或放弃改动' : undefined} onClick={load}>
           <RefreshCw className="h-3.5 w-3.5" /> 刷新
-        </Button>
+        </Button></div>
       </div>
 
       <div className="sys87-layout">
@@ -452,16 +498,17 @@ export function AdminSettings() {
                 </div>
                 <div className="sys87-fields">
                   <div className="sys87-field">
-                    <Label>首页模式</Label>
-                    <Select value={settings.homepage_mode || 'monitor'} onChange={(e) => setField('homepage_mode', e.target.value)}>
+                    <Label htmlFor="st-homepage-mode">首页模式</Label>
+                    <Select id="st-homepage-mode" disabled={lockedKeys.has('homepage_mode')} value={settings.homepage_mode || 'monitor'} onChange={(e) => setField('homepage_mode', e.target.value)}>
                       <option value="monitor">内置访客首页</option>
-                      <option value="url">自定义外部首页地址</option>
+                      <option value="custom">自定义页面（内嵌）</option>
+                      <option value="url">外部首页链接</option>
                     </Select>
                   </div>
-                  {settings.homepage_mode === 'url' && (
+                  {['custom', 'url'].includes(settings.homepage_mode) && (
                     <div className="sys87-field">
-                      <Label>自定义首页 URL</Label>
-                      <Input value={settings.homepage_url || ''} onChange={(e) => setField('homepage_url', e.target.value)} />
+                      <Label htmlFor="st-homepage-url">自定义首页 URL</Label>
+                      <Input id="st-homepage-url" type="url" disabled={lockedKeys.has('homepage_url')} value={settings.homepage_url || ''} onChange={(e) => setField('homepage_url', e.target.value)} />
                     </div>
                   )}
                 </div>
@@ -592,16 +639,21 @@ export function AdminSettings() {
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() =>
-                      apiPost('/api/admin/settings/test-smtp', {})
-                        .then(() => toast.success('测试邮件已发送'))
-                        .catch((e) => toast.error(e?.message || '测试失败'))
-                    }
+                    disabled={Boolean(testingIntegration) || !smtpRecipient.trim() || changed.some(([key]) => key.startsWith('smtp_'))}
+                    onClick={() => void testIntegration('smtp', async () => {
+                      await apiPost('/api/admin/settings/test-smtp', { to: smtpRecipient.trim() })
+                      toast.success('测试邮件已发送')
+                    })}
                   >
                     测试发信
                   </Button>
                 </div>
                 <div className="sys87-fields">
+                  <div className="sys87-field sys87-full">
+                    <Label htmlFor="st-smtp-to">测试收件邮箱</Label>
+                    <Input id="st-smtp-to" type="email" value={smtpRecipient} onChange={e => setSmtpRecipient(e.target.value)} placeholder="name@example.com" />
+                    <small>测试使用已保存的 SMTP 配置；已修改时请先保存。</small>
+                  </div>
                   <div className="sys87-field">
                     <Label>服务器</Label>
                     <Input value={settings.smtp_host || ''} disabled={lockedKeys.has('smtp_host')} onChange={(e) => setField('smtp_host', e.target.value)} />
@@ -646,11 +698,11 @@ export function AdminSettings() {
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() =>
-                      apiPost('/api/admin/settings/test-telegram', {})
-                        .then(() => toast.success('测试成功'))
-                        .catch((e) => toast.error(e?.message || '测试失败'))
-                    }
+                    disabled={Boolean(testingIntegration)}
+                    onClick={() => void testIntegration('telegram', async () => {
+                      const result = await apiPost<{ username?: string; sent?: boolean }>('/api/admin/settings/test-telegram', { token: settings.telegram_bot_token || '' })
+                      toast.success(`${result.username ? '@' + result.username + ' ' : ''}连接正常${result.sent ? '，已发送测试消息' : '；账号未绑定，未发送消息'}`)
+                    })}
                   >
                     测试连通
                   </Button>
@@ -680,44 +732,39 @@ export function AdminSettings() {
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() =>
-                      apiPost('/api/admin/ops-recipients/test', {})
-                        .then(() => toast.success('已向启用的接收人发送测试告警'))
-                        .catch((e) => toast.error(e?.message || '测试失败'))
-                    }
+                    disabled={Boolean(testingIntegration) || accessFailures.includes('intervals')}
+                    onClick={() => void testIntegration('ops', async () => {
+                      const result = await apiPost<{ sent?: number; failed?: string[] }>('/api/admin/ops-recipients/test', {})
+                      const summary = `测试告警：成功 ${result.sent ?? 0} 个`
+                      if (result.failed?.length) toast.error(`${summary}，失败或未测试：${result.failed.join('；')}`)
+                      else toast.success(summary)
+                    })}
                   >
                     测试运维告警
                   </Button>
                 </div>
                 <div className="sys87-fields">
-                  <div className="sys87-field">
-                    <Label>探针采集间隔（秒）</Label>
-                    <Input type="number" value={settings.probe_interval_seconds ?? '15'} disabled={lockedKeys.has('probe_interval_seconds')} onChange={(e) => setField('probe_interval_seconds', e.target.value)} />
-                  </div>
-                  <div className="sys87-field">
-                    <Label>流量统计间隔（分钟）</Label>
-                    <Input type="number" value={settings.stats_interval_minutes ?? '5'} disabled={lockedKeys.has('stats_interval_minutes')} onChange={(e) => setField('stats_interval_minutes', e.target.value)} />
-                  </div>
-                  <div className="sys87-field">
-                    <Label>完整健康检查间隔（分钟）</Label>
-                    <Input type="number" value={settings.reconcile_interval_minutes ?? '15'} disabled={lockedKeys.has('reconcile_interval_minutes')} onChange={(e) => setField('reconcile_interval_minutes', e.target.value)} />
-                  </div>
+                  {numberField('monitor_probe_interval_seconds', '探针采集间隔（秒）', '60', 30, 3600)}
+                  {numberField('singbox_stats_interval_minutes', '流量统计间隔（分钟）', '10', 1, 60)}
+                  {numberField('singbox_reconcile_interval_minutes', '完整健康检查间隔（分钟）', '60', 10, 1440)}
                 </div>
                 {opsRecipients.length > 0 && (
                   <div className="sys87-rows pt-2">
                     {opsRecipients.map((rec: any) => (
-                      <div key={rec.id}>
+                      <div key={rec.user_id}>
                         <div>
-                          <strong className="text-sm">{rec.username || `管理员 #${rec.id}`}</strong>
-                          <small>{rec.email || '无邮箱'}</small>
+                          <strong className="text-sm">{rec.username || `账号 #${rec.user_id}`}</strong>
+                          <small>{rec.tg_name ? '@' + rec.tg_name : '已绑定 Telegram'}</small>
                         </div>
                         <Switch
-                          checked={Boolean(rec.enabled)}
-                          onCheckedChange={async (v) => {
-                            await apiPut(`/api/admin/ops-recipients/${rec.id}`, { enabled: v })
+                          aria-label={`接收告警：${rec.username}`}
+                          checked={Boolean(rec.on)}
+                          disabled={Boolean(testingIntegration)}
+                          onCheckedChange={(v) => void testIntegration('ops-recipient', async () => {
+                            const result = await apiPut<{ on: boolean }>(`/api/admin/ops-recipients/${rec.user_id}`, { on: v })
+                            setOpsRecipients(items => items.map(item => item.user_id === rec.user_id ? { ...item, on: result.on } : item))
                             toast.success('已更新告警接收人')
-                            load()
-                          }}
+                          })}
                         />
                       </div>
                     ))}
@@ -810,31 +857,34 @@ export function AdminSettings() {
                     <Input value={backupCfg.bucket || ''} onChange={(e) => setBackupCfg((p) => ({ ...p, bucket: e.target.value }))} />
                   </div>
                   <div className="sys87-field">
-                    <Label>Access Key</Label>
-                    <Input value={backupCfg.access_key || ''} onChange={(e) => setBackupCfg((p) => ({ ...p, access_key: e.target.value }))} />
+                    <Label htmlFor="st-backup-access">Access Key ID</Label>
+                    <Input id="st-backup-access" value={backupCfg.access_key_id || ''} onChange={(e) => setBackupCfg((p) => ({ ...p, access_key_id: e.target.value }))} />
                   </div>
                   <div className="sys87-field">
-                    <Label>Secret Key</Label>
-                    <SecretInput value={backupCfg.secret_key || ''} onChange={(e) => setBackupCfg((p) => ({ ...p, secret_key: e.target.value }))} />
+                    <Label htmlFor="st-backup-secret">Secret Access Key</Label>
+                    <SecretInput id="st-backup-secret" placeholder="留空保留已保存的密钥" value={backupCfg.secret_access_key || ''} onChange={(e) => setBackupCfg((p) => ({ ...p, secret_access_key: e.target.value }))} />
                   </div>
                   <div className="sys87-field sys87-switch">
                     <span>启用定时自动备份</span>
                     <Switch checked={Boolean(backupSchedule.enabled)} onCheckedChange={(v) => setBackupSchedule((p) => ({ ...p, enabled: v }))} />
                   </div>
-                  <div className="sys87-field">
-                    <Label>备份间隔（小时）</Label>
-                    <Input type="number" value={backupSchedule.interval_hours ?? 24} onChange={(e) => setBackupSchedule((p) => ({ ...p, interval_hours: Number(e.target.value) }))} />
-                  </div>
+                  <div className="sys87-field"><Label htmlFor="st-backup-region">Region</Label><Input id="st-backup-region" value={backupCfg.region || ''} placeholder="auto" onChange={e => setBackupCfg(p => ({ ...p, region: e.target.value }))} /></div>
+                  <div className="sys87-field"><Label htmlFor="st-backup-prefix">对象前缀</Label><Input id="st-backup-prefix" value={backupCfg.prefix || ''} onChange={e => setBackupCfg(p => ({ ...p, prefix: e.target.value }))} /></div>
+                  <div className="sys87-field sys87-switch"><Label htmlFor="st-backup-path-style">路径风格</Label><Switch id="st-backup-path-style" checked={Boolean(backupCfg.force_path_style)} onCheckedChange={v => setBackupCfg(p => ({ ...p, force_path_style: v }))} /></div>
+                  <div className="sys87-field"><Label htmlFor="st-backup-cron">Cron 表达式（UTC）</Label><Input id="st-backup-cron" value={backupSchedule.cron_expr ?? '0 3 * * *'} onChange={e => setBackupSchedule(p => ({ ...p, cron_expr: e.target.value }))} /></div>
+                  <div className="sys87-field"><Label htmlFor="st-backup-days">保留天数</Label><Input id="st-backup-days" type="number" min={0} max={3650} value={backupSchedule.retain_days ?? 14} onChange={e => setBackupSchedule(p => ({ ...p, retain_days: Number(e.target.value) }))} /></div>
+                  <div className="sys87-field"><Label htmlFor="st-backup-count">保留份数</Label><Input id="st-backup-count" type="number" min={0} max={100} value={backupSchedule.retain_count ?? 10} onChange={e => setBackupSchedule(p => ({ ...p, retain_count: Number(e.target.value) }))} /></div>
                 </div>
                 <div className="flex gap-2">
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() =>
-                      apiPost('/api/admin/backups/config/test', backupCfg)
-                        .then(() => toast.success('远程存储连接正常'))
-                        .catch((e) => toast.error(e?.message || '连接测试失败'))
-                    }
+                    disabled={Boolean(testingIntegration) || accessFailures.includes('backup')}
+                    onClick={() => void testIntegration('backup', async () => {
+                      const result = await apiPost<{ ok: boolean; message?: string }>('/api/admin/backups/config/test', backupCfg)
+                      if (!result?.ok) throw new Error(result?.message || '连接测试失败')
+                      toast.success('远程存储连接正常')
+                    })}
                   >
                     测试连接
                   </Button>
@@ -842,21 +892,22 @@ export function AdminSettings() {
                     <Save className="h-3.5 w-3.5" /> 保存备份设置
                   </Button>
                 </div>
+                {accessFailures.includes('backup-list') && <p role="alert">无法读取远程备份记录。</p>}
                 {remoteBackups.length > 0 && (
                   <div className="sys87-rows">
                     {remoteBackups.map((bk: any) => (
                       <div key={bk.id}>
                         <div>
-                          <strong className="text-sm">{bk.name || bk.key || `备份 #${bk.id}`}</strong>
-                          <small>{bk.size ? fmtBytes(bk.size) : ''} · {fmtDateTime(bk.created_at)}</small>
+                          <strong className="text-sm">{bk.file_name || bk.object_key || `备份 #${bk.id}`}</strong>
+                          <small>{bk.size_bytes ? fmtBytes(bk.size_bytes) : ''} · {fmtDateTime(bk.finished_at || bk.started_at)} · {bk.status}{bk.error ? ' · ' + bk.error : ''}</small>
                         </div>
                         <div className="flex gap-1">
                           <Button
                             variant="outline"
                             size="sm"
                             onClick={() =>
-                              apiGet<{ url?: string }>(`/api/admin/backups/${bk.id}/download-url`)
-                                .then((r) => r?.url && window.open(r.url, '_blank'))
+                              apiGet<{ url?: string }>(`/api/admin/backups/${encodeURIComponent(bk.id)}/download-url`)
+                                .then((r) => r?.url && window.open(r.url, '_blank', 'noopener,noreferrer'))
                                 .catch((e) => toast.error(e?.message || '获取下载链接失败'))
                             }
                           >
@@ -866,11 +917,7 @@ export function AdminSettings() {
                             variant="ghost"
                             size="icon"
                             aria-label="删除备份"
-                            onClick={async () => {
-                              await apiDelete(`/api/admin/backups/${bk.id}`)
-                              toast.success('已删除远程备份')
-                              load()
-                            }}
+                            onClick={() => setDeleteBackup(bk)}
                           >
                             <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
                           </Button>
@@ -896,28 +943,39 @@ export function AdminSettings() {
                   <Input
                     value={newTokenName}
                     onChange={(e) => setNewTokenName(e.target.value)}
-                    placeholder="输入 Token 名称…"
+                    aria-label="令牌名称" placeholder="输入 Token 名称…"
                   />
+                  <label className="grid gap-1 text-xs">有效期<Select value={tokenDays} onChange={e => setTokenDays(e.target.value)}>{[7, 30, 90, 365, 0].map(days => <option key={days} value={days}>{days ? days + ' 天' : '永不过期'}</option>)}</Select></label>
                   <Button
                     size="sm"
+                    disabled={!newTokenName.trim() || !tokenScopes.length || tokenBusy || accessFailures.includes('tokens')}
                     onClick={async () => {
-                      if (!newTokenName.trim()) return
+                      if (!newTokenName.trim() || !tokenScopes.length || tokenBusy) return
+                      setTokenBusy(true)
+                      setCreatedToken('')
+                      setMcpConfig('')
                       try {
-                        const res = await apiPost<{ token?: string }>('/api/admin/tokens', {
-                          name: newTokenName.trim(),
+                        const res = await apiPost<{ token?: string; mcp_config?: object }>('/api/admin/tokens', {
+                          name: newTokenName.trim(), scopes: tokenScopes, expires_in: Number(tokenDays) * 86400,
                         })
                         setCreatedToken(res?.token || '')
+                        setMcpConfig(res?.mcp_config ? JSON.stringify(res.mcp_config, null, 2) : '')
                         setNewTokenName('')
-                        toast.success('已创建 Token')
-                        load()
+                        toast.success('已创建 Token，明文仅展示一次')
+                        setTokens(await apiList('/api/admin/tokens'))
                       } catch (e: any) {
                         toast.error(e?.message || '创建失败')
-                      }
+                      } finally { setTokenBusy(false) }
                     }}
                   >
                     <Plus className="h-3.5 w-3.5" /> 创建
                   </Button>
                 </div>
+                <div className="flex flex-wrap gap-2">{TOKEN_PRESETS.map(preset => <Button key={preset.label} size="sm" variant="outline" onClick={() => setTokenScopes(preset.scopes)}>{preset.label}</Button>)}</div>
+                <fieldset className="grid gap-2 sm:grid-cols-2">
+                  <legend className="text-sm">权限范围</legend>
+                  {TOKEN_SCOPES.map(scope => <label key={scope} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={tokenScopes.includes(scope)} onChange={e => setTokenScopes(current => e.target.checked ? [...current, scope] : current.filter(item => item !== scope))} /><code>{scope}</code>{['backup:write', 'mcp:settings'].includes(scope) && <small>高权限</small>}</label>)}
+                </fieldset>
                 {createdToken && (
                   <div className="sys87-code flex items-center justify-between gap-2">
                     <code className="break-all font-mono">{createdToken}</code>
@@ -933,7 +991,8 @@ export function AdminSettings() {
                     </Button>
                   </div>
                 )}
-                {tokens.length === 0 ? (
+                {mcpConfig && <div className="sys87-code space-y-2"><div className="flex flex-wrap items-center justify-between gap-2"><strong className="text-xs">MCP 客户端配置（含令牌）</strong><Button size="sm" variant="outline" onClick={() => void copyText(mcpConfig).then(() => toast.success('已复制 MCP 配置')).catch(() => toast.error('复制失败'))}>复制配置</Button></div><pre className="overflow-auto text-xs">{mcpConfig}</pre></div>}
+                {tokens.length === 0 && !accessFailures.includes('tokens') ? (
                   <EmptyState title="暂无已签发的 API Token" />
                 ) : (
                   <div className="sys87-rows">
@@ -942,22 +1001,16 @@ export function AdminSettings() {
                         <div>
                           <strong className="text-sm">{tk.name}</strong>
                           <small>
-                            {tk.prefix ? `${tk.prefix}•••• · ` : ''}创建于 {fmtDateTime(tk.created_at)}
+                            {tk.prefix ? `${tk.prefix}•••• · ` : ''}创建于 {fmtDateTime(tk.created_at)} · {tk.revoked_at ? '已吊销' : tk.expires_at ? '到期 ' + fmtDateTime(tk.expires_at) : '长期有效'}
+                            <br />{(tk.scopes || []).join('、')}
                           </small>
                         </div>
                         <Button
                           variant="ghost"
                           size="icon"
                           aria-label={`吊销 ${tk.name}`}
-                          onClick={async () => {
-                            try {
-                              await apiDelete(`/api/admin/tokens/${tk.id}`)
-                              toast.success('已吊销 Token')
-                              load()
-                            } catch (e: any) {
-                              toast.error(e?.message || '吊销失败')
-                            }
-                          }}
+                          disabled={tokenBusy || Boolean(tk.revoked_at)}
+                          onClick={() => setRevokeToken({ id: tk.id, name: tk.name })}
                         >
                           <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
                         </Button>
@@ -965,6 +1018,9 @@ export function AdminSettings() {
                     ))}
                   </div>
                 )}
+                <div className="space-y-2"><h3 className="font-semibold">近期 MCP 操作</h3>
+                  {auditError ? <p role="alert">无法读取 MCP 审计记录。</p> : auditItems.length ? <ul className="space-y-1 text-xs">{auditItems.map(item => <li key={item.id} className="flex flex-wrap items-center justify-between gap-2"><code>{item.tool_name}</code><span>{fmtDateTime(item.created_at)}{item.status ? ' · ' + item.status : ''}</span></li>)}</ul> : <EmptyState title="暂无近期 MCP 操作" />}
+                </div>
               </section>
             )}
 
@@ -984,6 +1040,30 @@ export function AdminSettings() {
       </div>
 
 
+      <ConfirmDialog open={Boolean(revokeToken)} onOpenChange={open => { if (!open && !tokenBusy) setRevokeToken(null) }} title={`吊销 ${revokeToken?.name || ''}？`} description="该令牌将立即失效，依赖它的客户端需要新令牌。" confirmText="确认吊销" destructive loading={tokenBusy} onConfirm={async () => {
+        if (!revokeToken || tokenBusy) return
+        setTokenBusy(true)
+        try {
+          await apiDelete(`/api/admin/tokens/${revokeToken.id}`)
+          setTokens(items => items.map(item => item.id === revokeToken.id ? { ...item, revoked_at: Math.floor(Date.now() / 1000) } : item))
+          setCreatedToken('')
+          setMcpConfig('')
+          setRevokeToken(null)
+          toast.success('已吊销 Token')
+        } catch (e: any) { toast.error(e?.message || '吊销失败') }
+        finally { setTokenBusy(false) }
+      }} />
+      <ConfirmDialog open={Boolean(deleteBackup)} onOpenChange={open => { if (!open && !saving) setDeleteBackup(null) }} title={`删除远程备份 ${deleteBackup?.file_name || deleteBackup?.id || ''}？`} description="删除后将无法从此记录下载备份。" confirmText="确认删除" destructive loading={saving} onConfirm={async () => {
+        if (!deleteBackup || saving) return
+        setSaving(true)
+        try {
+          await apiDelete(`/api/admin/backups/${encodeURIComponent(deleteBackup.id)}`)
+          setRemoteBackups(items => items.filter(item => item.id !== deleteBackup.id))
+          setDeleteBackup(null)
+          toast.success('已删除远程备份')
+        } catch (e: any) { toast.error(e?.message || '删除备份失败') }
+        finally { setSaving(false) }
+      }} />
     </div>
   )
 }

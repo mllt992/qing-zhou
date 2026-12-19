@@ -13,6 +13,7 @@ interface DashboardPlan {
   id: number
   name: string
   status: string
+  periodic?: boolean
   used: number
   traffic_limit: number
   expiry_at: number
@@ -23,6 +24,7 @@ interface DashboardPlan {
 interface DashboardData {
   username?: string
   points?: number
+  status?: string
   traffic?: { used?: number; total?: number; remaining?: number }
   plans?: DashboardPlan[]
   final_expiry_at?: number
@@ -99,11 +101,17 @@ export function UserDashboard() {
   const used = dash?.traffic?.used ?? 0
   const total = dash?.traffic?.total ?? 0
   const remaining = dash?.traffic?.remaining ?? Math.max(0, total - used)
-  const usedPct = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0
+  const usedPct = total > 0 ? Math.max(0, Math.min(100, (used / total) * 100)) : 0
   const plans = dash?.plans || []
-  const livePlans = plans.filter((p) => p.status === 'active' || p.status === 'queued')
-  const primaryPlan = livePlans[0]
-  const maxDay = Math.max(1, ...trend.map((d) => (d.up || 0) + (d.down || 0)))
+  const activePlans = plans.filter(p => p.status === 'active')
+  const pausedPlans = plans.filter(p => p.periodic && p.status === 'exhausted')
+  const queuedCount = dash?.queued_count ?? plans.filter(p => p.status === 'queued').length
+  const primaryPlan = activePlans[0]
+  const nearestExpiry = Math.min(...activePlans.map(p => p.line_end_at || p.expiry_at).filter(t => t > 0))
+  const expiresSoon = nearestExpiry < Infinity && nearestExpiry <= Date.now() / 1000 + 7 * 86400
+  const trendUp = trend.reduce((sum, d) => sum + (d.up || 0), 0)
+  const trendDown = trend.reduce((sum, d) => sum + (d.down || 0), 0)
+  const maxDay = Math.max(0, ...trend.map((d) => (d.up || 0) + (d.down || 0)))
 
   return (
     <div className="stack">
@@ -117,6 +125,19 @@ export function UserDashboard() {
           <RefreshCw className="h-3.5 w-3.5" /> 刷新
         </Button>
       </div>
+
+      {dash?.status === 'banned' ? <p role="alert" className="rounded border border-border p-3 text-sm">账号已被封禁，请联系管理员。</p>
+        : (!activePlans.length && pausedPlans.length > 0) || (total > 0 && used >= total) ? (
+        <div role="status" className="flex flex-wrap items-center gap-2 rounded border border-border p-3 text-sm">
+          <span>{pausedPlans.length > 0 && dash?.next_reset_at ? `本期流量已用完，${fmtDate(dash.next_reset_at)} 自动恢复。` : '流量已用完。'}</span>
+          <Button size="sm" variant="outline" onClick={() => navigate('/shop')}>购买流量包</Button>
+        </div>
+      ) : (expiresSoon || (!activePlans.length && plans.length > 0 && !queuedCount)) ? (
+        <div role="status" className="flex flex-wrap items-center gap-2 rounded border border-border p-3 text-sm">
+          <span>{expiresSoon ? `最近一份套餐将于 ${fmtDate(nearestExpiry)} 到期。` : '套餐已全部到期或用尽。'}</span>
+          <Button size="sm" variant="outline" onClick={() => navigate('/shop')}>去续费</Button>
+        </div>
+      ) : null}
 
       {/* 最新公告条 */}
       {notices.length > 0 && (
@@ -156,13 +177,16 @@ export function UserDashboard() {
               </span>
             </div>
             <p className="metric-value tabular-nums">{fmtBytes(remaining)}</p>
-            <div className="track h-1.5 w-full overflow-hidden rounded-full bg-muted">
-              <i className="block h-full rounded-full bg-primary" style={{ width: `${100 - usedPct}%` }} />
-            </div>
+            {total > 0 && <div className="track h-1.5 w-full overflow-hidden rounded-full bg-muted"
+              role="progressbar" aria-label="本期流量已用比例" aria-valuemin={0} aria-valuemax={100}
+              aria-valuenow={Math.round(usedPct * 100) / 100} aria-valuetext={`已用 ${fmtBytes(used)}，总额 ${fmtBytes(total)}`}>
+              <i className="block h-full rounded-full bg-primary" style={{ width: `${usedPct}%` }} />
+            </div>}
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs opacity-85">
               <span className="tabular-nums">
                 已用 {fmtBytes(used)}
                 {dash?.next_reset_at ? ` · ${fmtDate(dash.next_reset_at)} 重置` : ''}
+                {dash?.advanced ? ` · 已预支下期 ${fmtBytes(dash.advanced)}` : ''}
               </span>
               <Button size="sm" variant="secondary" onClick={() => navigate('/sub')}>
                 订阅管理
@@ -175,11 +199,13 @@ export function UserDashboard() {
           <div className="space-y-1.5">
             <span className="text-xs text-muted-foreground">当前套餐</span>
             <h2 className="text-base font-semibold leading-snug">
-              {primaryPlan?.name || '暂无有效套餐'}
+              {activePlans.length > 1 ? `${activePlans.length} 份套餐在用` : primaryPlan?.name || (pausedPlans.length ? '本期流量已用完' : '暂无在用套餐')}
             </h2>
             <p className="text-xs text-muted-foreground tabular-nums">
               最终到期：{dash?.final_expiry_at ? fmtDate(dash.final_expiry_at) : '—'}
             </p>
+            {!!dash?.current_expiry_at && dash.current_expiry_at !== dash.final_expiry_at && <p className="text-xs text-muted-foreground">当前到期：{fmtDate(dash.current_expiry_at)}</p>}
+            {queuedCount > 0 && <p className="text-xs text-muted-foreground">排队续期：{queuedCount} 份</p>}
             {dash?.next_reset_at ? (
               <p className="text-xs text-muted-foreground tabular-nums">
                 下次重置：{fmtDate(dash.next_reset_at)}
@@ -232,7 +258,7 @@ export function UserDashboard() {
               <div className="flex h-32 items-end gap-1 pt-2">
                 {trend.map((d, idx) => {
                   const val = (d.up || 0) + (d.down || 0)
-                  const h = Math.max(4, Math.round((val / maxDay) * 100))
+                  const h = Math.max(4, Math.round((val / Math.max(1, maxDay)) * 100))
                   return (
                     <div
                       key={d.date || idx}
@@ -246,6 +272,10 @@ export function UserDashboard() {
                     </div>
                   )
                 })}
+              </div>
+              <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                <span>上传 {fmtBytes(trendUp)}</span><span>下载 {fmtBytes(trendDown)}</span>
+                <span>合计 {fmtBytes(trendUp + trendDown)}</span>
               </div>
               <div className="flex justify-between text-[11px] text-muted-foreground tabular-nums">
                 <span>{trend[0]?.date || ''}</span>

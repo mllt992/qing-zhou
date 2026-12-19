@@ -40,6 +40,9 @@ interface RegCode {
   uses?: Array<{ user_id: number; username: string; email: string; used_at: number }>
 }
 interface CodeGroup { id: number; name: string }
+type RegStatus = 'all' | 'available' | 'exhausted' | 'disabled'
+const regStatusOf = (r: RegCode): Exclude<RegStatus, 'all'> => r.enabled === false ? 'disabled' : (r.max_uses ?? 0) > 0 && (r.used ?? 0) >= r.max_uses! ? 'exhausted' : 'available'
+const regLabels = { disabled: '已停用', exhausted: '已用尽', available: '可用' }
 type PointStatus = 'all' | 'unused' | 'used' | 'disabled' | 'expired'
 const pointLabels: Record<string, string> = { unused: '未使用', used: '已核销', disabled: '已停用', expired: '已过期', active: '未使用' }
 const pointBatchSize = 100
@@ -79,6 +82,9 @@ export function AdminCodes() {
   const pointHistory = useRef<AbortController | undefined>(undefined)
   const [pointPage, setPointPage] = useState(1)
   const [regCodes, setRegCodes] = useState<RegCode[]>([])
+  const [regStatus, setRegStatus] = useState<RegStatus>('all')
+  const [regQuery, setRegQuery] = useState('')
+  const [issuedRegs, setIssuedRegs] = useState<string[]>([])
   const [regError, setRegError] = useState('')
   const [regLoading, setRegLoading] = useState(true)
   const [regRefresh, setRegRefresh] = useState(0)
@@ -142,7 +148,10 @@ export function AdminCodes() {
     return () => request.abort()
   }, [regRefresh])
 
-  useEffect(() => setRegPage((n) => Math.min(n, Math.max(1, Math.ceil(regCodes.length / pageSize)))), [regCodes.length, pageSize])
+  const regTerm = regQuery.trim().toLowerCase()
+  const filteredRegs = regCodes.filter(r => (regStatus === 'all' || regStatusOf(r) === regStatus) &&
+    (!regTerm || [r.code, r.note, ...((r.uses || []).flatMap(u => [u.username, u.email]))].some(v => v?.toLowerCase().includes(regTerm))))
+  useEffect(() => setRegPage((n) => Math.min(n, Math.max(1, Math.ceil(filteredRegs.length / pageSize)))), [filteredRegs.length, pageSize])
 
   useEffect(() => {
     if (tab !== 'reg') return
@@ -239,8 +248,12 @@ export function AdminCodes() {
       const res = await apiPost<{ codes?: string[] }>('/api/admin/reg-codes/generate', {
         count, max_uses: maxUses, note: genNote.trim(), group_ids: grantGroups,
       })
-      if (Array.isArray(res?.codes)) toast.success(`已签发 ${res.codes.length} 条注册码`)
+      const issued = Array.isArray(res?.codes) ? res.codes.filter(code => typeof code === 'string' && code.length > 0) : []
+      setIssuedRegs(issued)
+      if (issued.length) toast.success(`已签发 ${issued.length} 条注册码`)
       else toast.error('签发结果未确认，请先查看列表')
+      setRegStatus('all')
+      setRegQuery('')
       setRegPage(1)
       reloadRegs()
     } catch (e: unknown) {
@@ -255,7 +268,7 @@ export function AdminCodes() {
 
   const pointMatchesList = pointCodes.filter((row) => pointMatches(row, pointQuery))
   const pagedPoints = pointMatchesList.slice((pointPage - 1) * pageSize, pointPage * pageSize)
-  const pagedRegs = regCodes.slice((regPage - 1) * pageSize, regPage * pageSize)
+  const pagedRegs = filteredRegs.slice((regPage - 1) * pageSize, regPage * pageSize)
   const pointCanNext = pointPage * pageSize < pointMatchesList.length || pointHasMore
   const pointCountLabel = pointMoreLoading
     ? `第 ${pointPage} 页 · 读取较早记录中…`
@@ -459,8 +472,18 @@ export function AdminCodes() {
             {groupsError && <Button size="sm" variant="outline" className="mt-2" onClick={() => setGroupsRefresh((n) => n + 1)}>重试读取用户组</Button>}
           </div>
 
-          {regLoading ? <LoadingState text="加载注册码…" /> : regError ? <ErrorState message={regError} onRetry={reloadRegs} /> : regCodes.length === 0 ? (
-            <EmptyState title="暂无注册码" />
+          {issuedRegs.length > 0 && <div className="g87-panel flex flex-wrap items-center gap-2">
+            <span>本次签发 {issuedRegs.length} 个注册码</span>
+            <Button size="sm" variant="outline" onClick={() => void copy(issuedRegs.join('\n'))}><Copy size={14} />复制全部新注册码</Button>
+          </div>}
+          <div className="g87-toolbar">
+            <Select aria-label="注册码状态" value={regStatus} onChange={e => { setRegStatus(e.target.value as RegStatus); setRegPage(1) }}>
+              <option value="all">全部状态</option><option value="available">可用</option><option value="exhausted">已用尽</option><option value="disabled">已停用</option>
+            </Select>
+            <Input aria-label="搜索注册码" className="max-w-xs" placeholder="搜索注册码、备注或核销用户" value={regQuery} onChange={e => {setRegQuery(e.target.value); setRegPage(1)}} />
+          </div>
+          {regLoading ? <LoadingState text="加载注册码…" /> : regError ? <ErrorState message={regError} onRetry={reloadRegs} /> : filteredRegs.length === 0 ? (
+            <EmptyState title={regCodes.length ? '没有匹配的注册码' : '暂无注册码'} />
           ) : (
             <>
               <div className="g87-panel g87-table">
@@ -479,6 +502,7 @@ export function AdminCodes() {
                     {pagedRegs.map((rc) => {
                       const key = `r-${rc.id}`
                       const shown = Boolean(revealed[key])
+                      const state = regStatusOf(rc)
                       return (
                         <tr key={rc.id}>
                           <td>
@@ -509,10 +533,10 @@ export function AdminCodes() {
                           <td className="tabular-nums">
                             {rc.used ?? 0} / {rc.max_uses ? rc.max_uses : '不限'}
                           </td>
-                          <td>{rc.note || '—'}</td>
+                          <td>{rc.note || '—'}{Boolean(rc.group_ids?.length) && <div className="text-xs text-muted-foreground">用户组：{rc.group_ids?.map(id => codeGroups.find(g => g.id === id)?.name || `#${id}`).join('、')}</div>}</td>
                           <td className="g88-status-cell">
-                            <Badge variant={rc.enabled !== false ? 'ok' : 'default'}>
-                              {rc.enabled !== false ? '启用' : '停用'}
+                            <Badge variant={state === 'available' ? 'ok' : state === 'exhausted' ? 'warn' : 'default'}>
+                              {regLabels[state]}
                             </Badge>
                           </td>
                           <td className="tabular-nums">{fmtDateTime(rc.created_at)}</td>
@@ -545,7 +569,7 @@ export function AdminCodes() {
                   </tbody>
                 </table>
               </div>
-              <Pagination page={regPage} pageSize={pageSize} total={regCodes.length} onPageChange={setRegPage} onPageSizeChange={(size) => { setPageSize(size); setPointPage(1); setRegPage(1) }} />
+              <Pagination page={regPage} pageSize={pageSize} total={filteredRegs.length} onPageChange={setRegPage} onPageSizeChange={(size) => { setPageSize(size); setPointPage(1); setRegPage(1) }} />
             </>
           )}
         </TabsContent>

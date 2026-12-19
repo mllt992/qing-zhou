@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Activity,
@@ -56,10 +56,27 @@ const FAQ: [string, string][] = [
   ['忘记密码或更换邮箱怎么办？', '可在登录弹窗点击「找回密码」通过已绑定邮箱重置；已登录用户可在「个人中心」修改。'],
 ]
 
+// The URL fragment belongs to HashRouter; a bare "#section" would navigate
+// away from the home route instead of scrolling inside it.
+function followSection(event: MouseEvent<HTMLAnchorElement>) {
+  const target = document.getElementById(event.currentTarget.hash.slice(1))
+  if (!target) return
+  event.preventDefault()
+  target.focus({ preventScroll: true })
+  target.scrollIntoView?.({ block: 'start' })
+}
+
 export function PublicHome() {
   const { isLoggedIn, isAdmin } = useAuth()
   const { config } = useConfig()
   const navigate = useNavigate()
+  const customHomepage = (() => {
+    if (config.homepage_mode !== 'custom') return ''
+    try {
+      const url = new URL(config.homepage_url)
+      return /^https?:$/.test(url.protocol) && !url.username && !url.password ? url.href : ''
+    } catch { return '' }
+  })()
   const [searchParams, setSearchParams] = useSearchParams()
 
   const [authOpen, setAuthOpen] = useState(false)
@@ -101,6 +118,7 @@ export function PublicHome() {
 
   useEffect(() => {
     let active = true
+    if (customHomepage) return
     setStatusLoading(true)
     setStatusError(false)
     apiGet<{ servers?: PublicServer[] } | PublicServer[]>('/api/monitor/public')
@@ -117,7 +135,7 @@ export function PublicHome() {
     return () => {
       active = false
     }
-  }, [statusRevision])
+  }, [statusRevision, customHomepage])
 
   const isOnline = (s: PublicServer) => s.status === 'online' || s.online === true
   const onlineCount = publicServers.filter(isOnline).length
@@ -126,7 +144,7 @@ export function PublicHome() {
   const showCards = Boolean(config.homepage_server_cards)
   useEffect(() => {
     setTimelineError(false)
-    if (!showNet) { setTimeline(undefined); setTimelineBusy(false); return }
+    if (!showNet || customHomepage) { setTimeline(undefined); setTimelineBusy(false); return }
     setTimelineBusy(true)
     let active = true
     const end = Math.floor(Date.now() / 1000)
@@ -135,7 +153,7 @@ export function PublicHome() {
       .catch(() => { if (active) { setTimeline(undefined); setTimelineError(true) } })
       .finally(() => { if (active) setTimelineBusy(false) })
     return () => { active = false }
-  }, [showNet, networkRange, statusRevision])
+  }, [showNet, networkRange, statusRevision, customHomepage])
   const statusBadge = statusLoading ? '正在获取状态…' : statusError ? '状态暂不可用' : totalCount === 0 ? '暂无公开节点' : `${onlineCount} / ${totalCount} 公开节点在线`
   const canRegister = config.registration_open !== false && config.register_mode !== 'closed'
 
@@ -144,7 +162,7 @@ export function PublicHome() {
       data-custom-width={config.site_layout?.layout.width === 'narrow' ? 'reading' : config.site_layout?.layout.width}
       data-custom-density={config.site_layout?.layout.density}
       data-custom-cards={config.site_layout ? ({ '1':'single', '2':'double', '3':'triple', auto:undefined } as const)[config.site_layout.layout.cards] : undefined}>
-      <a className="qzpublic-skip" href="#qzpublic-main">
+      <a className="qzpublic-skip" href="#qzpublic-main" onClick={followSection}>
         跳到正文
       </a>
 
@@ -157,11 +175,11 @@ export function PublicHome() {
             <span>{config.site_name || '轻舟'}</span>
           </Link>
 
-          <nav aria-label="首页导航">
-            <a href="#qzpublic-status">服务状态</a>
-            <a href="#qzpublic-start">使用指引</a>
-            <a href="#qzpublic-faq">帮助</a>
-          </nav>
+          {!customHomepage && <nav aria-label="首页导航">
+            <a href="#qzpublic-status" onClick={followSection}>服务状态</a>
+            <a href="#qzpublic-start" onClick={followSection}>使用指引</a>
+            <a href="#qzpublic-faq" onClick={followSection}>帮助</a>
+          </nav>}
 
           <div className="qzpublic-entry">
             {isLoggedIn ? (
@@ -204,7 +222,11 @@ export function PublicHome() {
         </div>
       </header>
 
-      <main className="qzpublic-shell" id="qzpublic-main">
+      {customHomepage ? <main id="qzpublic-main" tabIndex={-1} className="qzpublic-shell">
+        <iframe title="站点首页" src={customHomepage} sandbox="allow-scripts allow-popups"
+          referrerPolicy="no-referrer" className="min-h-[calc(100dvh-5rem)] w-full border-0" />
+        <a href={customHomepage} target="_blank" rel="noopener noreferrer" className="inline-block py-2 text-sm text-primary">在新窗口打开首页</a>
+      </main> : <main className="qzpublic-shell" id="qzpublic-main" tabIndex={-1}>
         <section className="qzpublic-hero">
           <div className="qzpublic-intro">
             <p className="qzpublic-kicker">
@@ -235,7 +257,7 @@ export function PublicHome() {
                 </Button>
               )}
               <Button variant="outline" asChild>
-                <a href="#qzpublic-status">
+                <a href="#qzpublic-status" onClick={followSection}>
                   查看服务状态 <ArrowDown size={16} />
                 </a>
               </Button>
@@ -310,7 +332,7 @@ export function PublicHome() {
           </div>
         </section>
 
-        <section id="qzpublic-status" className="qzpublic-section">
+        <section id="qzpublic-status" tabIndex={-1} className="qzpublic-section">
           <div className="qzpublic-section-head">
             <div>
               <span className="qzpublic-kicker">SERVICE STATUS</span>
@@ -376,7 +398,7 @@ export function PublicHome() {
           )}
         </section>
 
-        <section id="qzpublic-start" className="qzpublic-section">
+        <section id="qzpublic-start" tabIndex={-1} className="qzpublic-section">
           <div className="qzpublic-section-head">
             <div>
               <span className="qzpublic-kicker">GETTING STARTED</span>
@@ -398,7 +420,7 @@ export function PublicHome() {
           </ol>
         </section>
 
-        <section id="qzpublic-faq" className="qzpublic-section qzpublic-help">
+        <section id="qzpublic-faq" tabIndex={-1} className="qzpublic-section qzpublic-help">
           <div>
             <span className="qzpublic-kicker">HELP CENTER</span>
             <h2>需要一点帮助？</h2>
@@ -427,7 +449,7 @@ export function PublicHome() {
             ))}
           </div>
         </section>
-      </main>
+      </main>}
 
       <footer className="qzpublic-footer">
         <div className="qzpublic-shell">

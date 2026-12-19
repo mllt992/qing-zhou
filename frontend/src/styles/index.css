@@ -205,3 +205,11 @@
 @media (max-width: 620px) {
   .ops88-filters .ops88-keyword { flex-basis: calc(100% - 76px); }
 }
+
+/* V8.8.1 storefront: a selected term has one price and a single checkout action. */
+.tiles.products.qz-shop-cards { display: grid; grid-template-columns: minmax(0, 1fr); align-items: stretch; gap: 12px; }
+@media (min-width: 768px) { .tiles.products.qz-shop-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 1240px) { .tiles.products.qz-shop-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.qz-shop-product { display: flex; flex-direction: column; min-width: 0; padding: 12px; }
+.qz-shop-product .qz-shop-intro { min-height: 118px; }
+.qz-shop-product .terms82 { grid-template-columns: repeat(auto-fit, minmax(min(76px, 100%), 1fr)); }

@@ -606,6 +606,11 @@ type AdminOrderGroup struct {
 
 // ListOrdersAdminPage looks across all history without loading it in the browser.
 func (s *Store) ListOrdersAdminPage(q, groupBy, groupKey string, filterGroup bool, limit, offset int) ([]*Order, int, []AdminOrderGroup, error) {
+	return s.ListOrdersAdminPageFiltered(q, groupBy, groupKey, filterGroup, "", "", "", limit, offset)
+}
+
+// ListOrdersAdminPageFiltered applies verified status/sort terms before paging.
+func (s *Store) ListOrdersAdminPageFiltered(q, groupBy, groupKey string, filterGroup bool, status, sort, direction string, limit, offset int) ([]*Order, int, []AdminOrderGroup, error) {
 	const table = ` FROM orders o LEFT JOIN users u ON u.id=o.user_id`
 	const name = `COALESCE(NULLIF(CASE WHEN json_valid(o.package_snapshot) THEN json_extract(o.package_snapshot,'$.name') END,''),'未分类')`
 	group := ""
@@ -617,6 +622,24 @@ func (s *Store) ListOrdersAdminPage(q, groupBy, groupKey string, filterGroup boo
 	}
 	where := ` WHERE 1=1`
 	args := []any{}
+	if status == "success" || status == "refunded" {
+		where += " AND o.status=?"
+		args = append(args, status)
+	}
+	orderBy := "o.id DESC"
+	sortCol := ""
+	if sort == "created_at" {
+		sortCol = "o.created_at"
+	} else if sort == "price_points" {
+		sortCol = "o.price_points"
+	}
+	if sortCol != "" {
+		dir := "DESC"
+		if direction == "asc" {
+			dir = "ASC"
+		}
+		orderBy = sortCol + " " + dir + ", o.id " + dir
+	}
 	if q = strings.TrimSpace(q); q != "" {
 		where += ` AND (instr(lower(COALESCE(u.username,'')),lower(?))>0 OR instr(lower(` + name + `),lower(?))>0 OR instr(CAST(o.id AS TEXT),?)>0)`
 		args = append(args, q, q, strings.TrimPrefix(q, "#"))
@@ -656,7 +679,7 @@ func (s *Store) ListOrdersAdminPage(q, groupBy, groupKey string, filterGroup boo
 		return nil, 0, nil, err
 	}
 	rows, err := s.db.Query(`SELECT o.id, o.user_id, COALESCE(u.username,''), o.package_id, o.package_snapshot, o.price_points, o.status, o.created_at,
-   o.refunded_points, o.refunded_at, o.refund_ratio, o.refunded_traffic`+table+where+` ORDER BY o.id DESC LIMIT ? OFFSET ?`,
+   o.refunded_points, o.refunded_at, o.refund_ratio, o.refunded_traffic`+table+where+` ORDER BY `+orderBy+` LIMIT ? OFFSET ?`,
 		append(args, limit, offset)...)
 	if err != nil {
 		return nil, 0, nil, err

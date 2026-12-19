@@ -360,7 +360,14 @@ func (a *API) handleAdminListOrders(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusBadRequest, "分页参数不正确")
 			return
 		}
-		orders, total, groups, err := a.st.ListOrdersAdminPage(query.Get("q"), query.Get("group_by"), query.Get("group"), query.Has("group"), int(limit), int((page-1)*limit))
+		status, sort, direction := query.Get("status"), query.Get("sort"), query.Get("direction")
+		if (status != "" && status != "success" && status != "refunded") ||
+			(sort != "" && sort != "created_at" && sort != "price_points") ||
+			(direction != "" && direction != "asc" && direction != "desc") {
+			fail(w, http.StatusBadRequest, "无效的订单状态或排序")
+			return
+		}
+		orders, total, groups, err := a.st.ListOrdersAdminPageFiltered(query.Get("q"), query.Get("group_by"), query.Get("group"), query.Has("group"), status, sort, direction, int(limit), int((page-1)*limit))
 		if err != nil {
 			fail(w, http.StatusInternalServerError, "读取订单失败")
 			return
@@ -379,6 +386,10 @@ func (a *API) handleAdminListOrders(w http.ResponseWriter, r *http.Request) {
 // GET /api/admin/users/{id}/orders — one user's consumption records.
 func (a *API) handleAdminUserOrders(w http.ResponseWriter, r *http.Request) {
 	id := atoi(chi.URLParam(r, "id"))
+	if id <= 0 {
+		fail(w, http.StatusBadRequest, "无效的用户 id")
+		return
+	}
 	orders, err := a.st.ListOrders(id, 200)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "读取订单失败")

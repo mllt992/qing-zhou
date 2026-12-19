@@ -60,6 +60,11 @@ export function AdminUpdate() {
   const [rollbackOpen, setRollbackOpen] = useState(false)
   const [checkError, setCheckError] = useState('')
   const [watching, setWatching] = useState(false)
+  const [starting, setStarting] = useState(false)
+  const [rollbackError, setRollbackError] = useState('')
+  const [snapshotsError, setSnapshotsError] = useState('')
+  const [releasesError, setReleasesError] = useState('')
+  const [releaseCurrent, setReleaseCurrent] = useState('')
 
   const load = async () => {
     setCheckError('')
@@ -78,13 +83,17 @@ export function AdminUpdate() {
       setCheckError(cRes.status === 'rejected' ? cRes.reason?.message || '版本检查失败' : '暂时无法确认当前版本')
     }
     if (sRes.status === 'fulfilled') setStatusInfo(sRes.value)
-    if (rRes.status === 'fulfilled' && rRes.value) setRollbackState(rRes.value)
+    if (rRes.status === 'fulfilled' && rRes.value) { setRollbackState(rRes.value); setRollbackError('') }
+    else { setRollbackState(null); setRollbackError('无法读取回滚状态，请重新检查。') }
     if (snRes.status === 'fulfilled' && snRes.value) {
       setSnapshots(Array.isArray(snRes.value) ? snRes.value : snRes.value.snapshots || [])
-    }
+      setSnapshotsError('')
+    } else { setSnapshots([]); setSnapshotsError('无法读取升级快照，请重新检查。') }
     if (relRes.status === 'fulfilled' && relRes.value) {
       setReleases(relRes.value.releases || [])
-    }
+      setReleaseCurrent(relRes.value.current || '')
+      setReleasesError('')
+    } else { setReleases([]); setReleaseCurrent(''); setReleasesError('无法读取历史版本，请重新检查。') }
     setLoading(false)
   }
 
@@ -172,7 +181,7 @@ export function AdminUpdate() {
                   {hasUpdate && (
                     <Button
                       size="sm"
-                      disabled={!checkInfo?.downloadable || busy || watching || !!checkError}
+                      disabled={!checkInfo?.downloadable || busy || watching || starting || loading || !!checkError}
                       onClick={() => setApplyTarget(checkInfo?.latest || '')}
                     >
                       <ArrowUp className="h-3.5 w-3.5" /> 立即更新
@@ -216,13 +225,13 @@ export function AdminUpdate() {
                     ? `本机保留上一版本：${rollbackState.version || '未知'}${
                         rollbackState.saved_at ? `（保存于 ${fmtDate(rollbackState.saved_at)}）` : ''
                       }`
-                    : rollbackState?.reason || '本机暂无可回滚的旧版二进制备份'}
+                    : rollbackError || rollbackState?.reason || '本机暂无可回滚的旧版二进制备份'}
                 </p>
               </div>
               <Button
                 variant="outline"
                 size="sm"
-                disabled={!rollbackState?.available || busy || watching}
+                disabled={!rollbackState?.available || busy || watching || starting || loading}
                 onClick={() => setRollbackOpen(true)}
               >
                 <RotateCcw className="h-3.5 w-3.5" />
@@ -231,6 +240,7 @@ export function AdminUpdate() {
             </div>
           </Card>
 
+          {releasesError && <p role="alert">{releasesError}</p>}
           {releases.length > 0 && (
             <Card className="p-4 space-y-3">
               <div className="text-sm font-semibold">安装指定版本 ({releases.length})</div>
@@ -246,10 +256,10 @@ export function AdminUpdate() {
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={rel.tag === checkInfo?.current || rel.downloadable !== true || busy || watching}
+                      disabled={rel.tag === (releaseCurrent || checkInfo?.current) || rel.downloadable !== true || busy || watching || starting || loading}
                       onClick={() => setApplyTarget(rel.tag)}
                     >
-                      {rel.tag === checkInfo?.current ? '当前版本' : rel.downloadable ? '安装此版本' : '无可用安装包'}
+                      {rel.tag === (releaseCurrent || checkInfo?.current) ? '当前版本' : rel.downloadable ? '安装此版本' : '无可用安装包'}
                     </Button>
                   </div>
                 ))}
@@ -259,7 +269,7 @@ export function AdminUpdate() {
 
           <Card className="p-4 space-y-3">
             <div className="text-sm font-semibold">升级前数据库快照 ({snapshots.length})</div>
-            {snapshots.length === 0 ? (
+            {snapshotsError ? <p role="alert">{snapshotsError}</p> : snapshots.length === 0 ? (
               <EmptyState title="暂无升级快照" />
             ) : (
               <div className="divide-y divide-border text-xs">
@@ -299,11 +309,14 @@ export function AdminUpdate() {
 
       <ConfirmDialog
         open={applyTarget !== null}
-        onOpenChange={(o) => !o && setApplyTarget(null)}
+        onOpenChange={(o) => { if (!o && !starting) setApplyTarget(null) }}
         title={`确认安装版本 ${applyTarget || checkInfo?.latest}？`}
         description="更新过程会自动保存升级前快照并重启面板服务。"
         confirmText="确认安装"
+        loading={starting}
         onConfirm={async () => {
+          if (starting || busy || watching || loading) return
+          setStarting(true)
           try {
             await apiPost('/api/admin/update/apply', applyTarget ? { version: applyTarget } : undefined)
             toast.success('已启动在线更新任务')
@@ -311,18 +324,21 @@ export function AdminUpdate() {
             setWatching(true)
           } catch (e: any) {
             toast.error(e?.message || '启动更新失败')
-          }
+          } finally { setStarting(false) }
         }}
       />
 
       <ConfirmDialog
         open={rollbackOpen}
-        onOpenChange={setRollbackOpen}
+        onOpenChange={(o) => { if (!starting) setRollbackOpen(o) }}
         title="确认回滚到上一版本？"
         description="二进制回滚不等于数据库降级；请先确认已下载对应快照。"
         confirmText="确认回滚"
         destructive
+        loading={starting}
         onConfirm={async () => {
+          if (starting || busy || watching || loading) return
+          setStarting(true)
           try {
             await apiPost('/api/admin/update/rollback')
             toast.success('已发起版本回滚')
@@ -330,7 +346,7 @@ export function AdminUpdate() {
             setWatching(true)
           } catch (e: any) {
             toast.error(e?.message || '回滚失败')
-          }
+          } finally { setStarting(false) }
         }}
       />
     </div>

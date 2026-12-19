@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
-import { Edit3, Mail, MessageSquare, Pin, Plus, RefreshCw, Save, Send, Trash2 } from 'lucide-react'
+import { ArrowRight, Edit3, Mail, MessageSquare, Pin, Plus, RefreshCw, Save, Send, Trash2 } from 'lucide-react'
 import { apiDelete, apiGet, apiList, apiPost, apiPut } from '@/api'
 import { fmtDateTime } from '@/utils/format'
 import { mdToHtml } from '@/utils/markdown'
@@ -24,6 +24,28 @@ import {
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { EmptyState, LoadingState } from '@/components/shared/EmptyState'
 import { cn } from '@/lib/utils'
+
+interface AnnouncementItem {
+  id: number
+  title: string
+  content: string
+  pinned: boolean
+  enabled: boolean
+  start_at?: number
+  end_at?: number
+  created_at?: number
+}
+
+function announcementSummary(raw: string) {
+  const normalized = raw.slice(0, 4096)
+    .replace(/!?\[([^\]\n]+)\]\([^\s)]*(?:\)|$)/g, '$1')
+    .replace(/https?:\/\/[^\s)]+/g, '链接')
+    .replace(/^\s{0,3}(?:#{1,6}|>|[-*+])\s+/gm, '')
+    .replace(/\*\*([^*]+)\*\*|`([^`]+)`/g, '$1$2')
+    .replace(/\s+/g, ' ').trim()
+  if (!normalized) return '暂无正文'
+  return normalized.length > 210 ? normalized.slice(0, 210).trimEnd() + '…' : normalized
+}
 
 interface TicketItem {
   id: number
@@ -136,17 +158,21 @@ export function AdminContent() {
           ? 'tickets'
           : 'announcements',
   )
-  const [announcements, setAnnouncements] = useState<any[]>([])
+  const [announcements, setAnnouncements] = useState<AnnouncementItem[]>([])
+  const [detailAnnouncement, setDetailAnnouncement] = useState<AnnouncementItem | null>(null)
+  const detailOpener = useRef<HTMLButtonElement | null>(null)
   const [notifications, setNotifications] = useState<any[]>([])
   const [helpDocs, setHelpDocs] = useState<any[]>([])
   const [tickets, setTickets] = useState<TicketItem[]>([])
   const [ticketCounts, setTicketCounts] = useState<Record<string, number>>({})
   const [emailTpls, setEmailTpls] = useState<EmailTpl[]>([])
   const [emailSettings, setEmailSettings] = useState<Record<string, string>>({})
+  const [emailBaseline, setEmailBaseline] = useState<Record<string, string>>({})
+  const [contentFailures, setContentFailures] = useState<string[]>([])
   const [selectedDocId, setSelectedDocId] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
 
-  const [drawerMode, setDrawerMode] = useState<null | 'announcement' | 'notify' | 'help' | 'ticket' | 'delivery'>(null)
+  const [drawerMode, setDrawerMode] = useState<null | 'announcement' | 'announcement-detail' | 'notify' | 'help' | 'ticket' | 'delivery'>(null)
   const [editId, setEditId] = useState<number | null>(null)
   const [title, setTitle] = useState('')
   const [content, setContent] = useState('')
@@ -179,11 +205,22 @@ export function AdminContent() {
   const [ticketUser, setTicketUser] = useState<any>(null)
   const [ticketReply, setTicketReply] = useState('')
   const [ticketFilter, setTicketFilter] = useState('')
+  const [ticketDetailPending, setTicketDetailPending] = useState(false)
+  const [ticketDetailError, setTicketDetailError] = useState('')
+  const ticketRequest = useRef<AbortController | null>(null)
+  const ticketID = useRef<number | null>(null)
+  useEffect(() => () => ticketRequest.current?.abort(), [])
+
+  const closeTicket = () => {
+    ticketID.current = null
+    ticketRequest.current?.abort()
+    setDrawerMode(null)
+  }
 
   const load = async () => {
     setLoading(true)
     const [aRes, nRes, hRes, tRes, dRes, sRes] = await Promise.allSettled([
-      apiList<any>('/api/admin/announcements'),
+      apiList<AnnouncementItem>('/api/admin/announcements'),
       apiList<any>('/api/admin/manual-notifications'),
       apiList<any>('/api/admin/help'),
       apiGet<{ items?: TicketItem[]; counts?: Record<string, number> }>(
@@ -191,6 +228,13 @@ export function AdminContent() {
       ),
       apiGet<{ email?: EmailTpl[] }>('/api/admin/settings/default-templates'),
       apiGet<Record<string, string>>('/api/admin/settings'),
+    ])
+    setContentFailures([
+      ...(aRes.status === 'rejected' ? ['announcements'] : []),
+      ...(nRes.status === 'rejected' ? ['notify'] : []),
+      ...(hRes.status === 'rejected' ? ['help'] : []),
+      ...(tRes.status === 'rejected' ? ['tickets'] : []),
+      ...(dRes.status === 'rejected' || sRes.status === 'rejected' ? ['email'] : []),
     ])
     if (aRes.status === 'fulfilled') setAnnouncements(aRes.value)
     if (nRes.status === 'fulfilled') setNotifications(nRes.value)
@@ -207,6 +251,7 @@ export function AdminContent() {
     }
     if (sRes.status === 'fulfilled' && sRes.value) {
       setEmailSettings(sRes.value)
+      setEmailBaseline(sRes.value)
     }
     setLoading(false)
   }
@@ -215,7 +260,7 @@ export function AdminContent() {
     load()
   }, [ticketFilter]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const openAnn = (item?: any) => {
+  const openAnn = (item?: AnnouncementItem) => {
     setEditId(item?.id ?? null)
     setTitle(item?.title || '')
     setContent(item?.content || '')
@@ -258,18 +303,30 @@ export function AdminContent() {
   }
 
   const openTicket = async (t: TicketItem) => {
+    ticketRequest.current?.abort()
+    const ctrl = new AbortController()
+    ticketRequest.current = ctrl
+    ticketID.current = t.id
     setActiveTicket(t)
     setTicketReply('')
+    setTicketMsgs([])
+    setTicketUser(null)
+    setTicketDetailError('')
+    setTicketDetailPending(true)
     setDrawerMode('ticket')
     try {
       const res = await apiGet<{ ticket: TicketItem; messages: TicketMsg[]; user?: any }>(
-        `/api/admin/tickets/${t.id}`,
+        `/api/admin/tickets/${t.id}`, { signal: ctrl.signal },
       )
+      if (ctrl.signal.aborted) return
+      if (res?.ticket?.id !== t.id) throw new Error('返回的工单与所选工单不一致')
       setActiveTicket(res.ticket)
       setTicketMsgs(res.messages || [])
       setTicketUser(res.user || null)
     } catch (e: any) {
-      toast.error(e?.message || '读取工单详情失败')
+      if (!ctrl.signal.aborted) setTicketDetailError(e?.message || '读取工单详情失败')
+    } finally {
+      if (!ctrl.signal.aborted) setTicketDetailPending(false)
     }
   }
 
@@ -365,16 +422,16 @@ export function AdminContent() {
   }
 
   const sendAdminTicketReply = async (nextStatus = 'replied') => {
-    if (!activeTicket || !ticketReply.trim()) return
+    if (!activeTicket || ticketDetailPending || ticketDetailError || saving || !ticketReply.trim()) return
+    const target = activeTicket
     setSaving(true)
     try {
-      await apiPost(`/api/admin/tickets/${activeTicket.id}/reply`, {
+      await apiPost(`/api/admin/tickets/${target.id}/reply`, {
         body: ticketReply.trim(),
         status: nextStatus,
       })
-      toast.success('回复已发送并推送站内通知')
-      setTicketReply('')
-      await openTicket(activeTicket)
+      toast.success('回复已发送')
+      if (ticketID.current === target.id) await openTicket(target)
       load()
     } catch (e: any) {
       toast.error(e?.message || '发送失败')
@@ -387,22 +444,23 @@ export function AdminContent() {
     try {
       await apiPut(`/api/admin/tickets/${id}/status`, { status })
       toast.success('工单状态已更新')
-      if (activeTicket?.id === id) setActiveTicket((p) => (p ? { ...p, status } : null))
+      if (ticketID.current === id) setActiveTicket((p) => (p?.id === id ? { ...p, status } : p))
       load()
     } catch (e: any) {
       toast.error(e?.message || '更新状态失败')
     }
   }
 
+  const lockedTemplateKeys = new Set((emailBaseline._env_keys || '').split(','))
+  const changedTemplates = Object.fromEntries(emailTpls.flatMap(t => [`${t.key}_subject`, `${t.key}_body`])
+    .filter(key => !lockedTemplateKeys.has(key) && (emailSettings[key] ?? '') !== (emailBaseline[key] ?? ''))
+    .map(key => [key, emailSettings[key] ?? '']))
   const saveEmailTemplates = async () => {
+    if (saving || loading || contentFailures.includes('email') || !Object.keys(changedTemplates).length) return
     setSaving(true)
     try {
-      const payload: Record<string, string> = {}
-      for (const t of emailTpls) {
-        payload[`${t.key}_subject`] = emailSettings[`${t.key}_subject`] ?? ''
-        payload[`${t.key}_body`] = emailSettings[`${t.key}_body`] ?? ''
-      }
-      await apiPut('/api/admin/settings', payload)
+      await apiPut('/api/admin/settings', changedTemplates)
+      setEmailBaseline(previous => ({ ...previous, ...changedTemplates }))
       toast.success('邮件提醒模板已保存（留空则使用内置默认模板）')
     } catch (e: any) {
       toast.error(e?.message || '保存模板失败')
@@ -425,8 +483,8 @@ export function AdminContent() {
 
 
   return (
-    <div className="stack">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="stack min-w-0 max-w-full max-sm:px-0.5">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">内容通知</h1>
           <p className="text-xs text-muted-foreground">公告、站内通知、工单处理、帮助文档与邮件提醒模板</p>
@@ -436,7 +494,8 @@ export function AdminContent() {
         </Button>
       </div>
 
-      <Tabs value={tab} onValueChange={(v) => setTab(v as any)}>
+      {contentFailures.includes(tab) && <p role="alert">无法读取当前分类的数据。请重新刷新；失败不代表没有数据。</p>}
+      <Tabs className="min-w-0 max-w-full" value={tab} onValueChange={(v) => setTab(v as typeof tab)}>
         <TabsList>
           <TabsTrigger value="announcements">公告 ({announcements.length})</TabsTrigger>
           <TabsTrigger value="notify">站内通知 ({notifications.length})</TabsTrigger>
@@ -445,57 +504,64 @@ export function AdminContent() {
           <TabsTrigger value="email">邮件提醒</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="announcements" className="stack">
-          <div className="flex justify-end">
+        <TabsContent value="announcements" className="stack min-w-0 max-w-full">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold">公告列表</h2>
             <Button size="sm" onClick={() => openAnn()}>
               <Plus className="h-3.5 w-3.5" /> 新建公告
             </Button>
           </div>
-          {announcements.length === 0 ? (
+          {contentFailures.includes('announcements') ? null : announcements.length === 0 ? (
             <EmptyState title="暂无公告" />
           ) : (
-            <div className="panel divide-y divide-border bg-card">
+            <div className="grid min-w-0 max-w-full grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-3">
               {announcements.map((a) => (
-                <div key={a.id} className="qz881-content-row">
-                  <div className="min-w-0 flex-1">
-                    <div className="qz881-content-head">
-                      <strong className="text-sm">{a.title}</strong>
-                      {a.pinned && <Badge variant="info">已置顶</Badge>}
-                      {a.enabled === false && <Badge variant="default">已停用</Badge>}
+                <article key={a.id} aria-labelledby={`admin-announcement-title-${a.id}`} className="relative flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-3 shadow-xs transition-colors hover:border-primary/40 sm:p-4">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    {a.pinned && <Badge variant="info">已置顶</Badge>}
+                    {a.enabled === false && <Badge variant="default">已停用</Badge>}
+                    {!!a.created_at && <time dateTime={new Date(a.created_at * 1000).toISOString()} className="text-xs text-muted-foreground">{fmtDateTime(a.created_at)}</time>}
+                  </div>
+                  <h3 id={`admin-announcement-title-${a.id}`} className="line-clamp-2 min-w-0 text-sm font-semibold leading-snug [overflow-wrap:anywhere]">{a.title}</h3>
+                  <p className="line-clamp-3 min-w-0 text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{announcementSummary(a.content)}</p>
+                  {((a.start_at || 0) > 0 || (a.end_at || 0) > 0) && <p className="text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">展示时间：{a.start_at ? fmtDateTime(a.start_at) : '不限开始'} 至 {a.end_at ? fmtDateTime(a.end_at) : '不限结束'}</p>}
+                  <footer className="mt-auto flex min-w-0 flex-wrap items-center justify-between gap-1 border-t border-border pt-2">
+                    <Button size="sm" variant="ghost" className="after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring" aria-label={`查看详情：${a.title}`} onClick={(e) => {
+                      detailOpener.current = e.currentTarget
+                      setDetailAnnouncement(a)
+                      setDrawerMode('announcement-detail')
+                    }}>查看详情 <ArrowRight className="size-3.5" /></Button>
+                    <div className="relative z-10 ml-auto flex flex-wrap items-center justify-end gap-0.5">
+                      <Button
+                        variant={a.pinned ? 'secondary' : 'ghost'}
+                        size="icon"
+                        aria-pressed={Boolean(a.pinned)}
+                        aria-label={(a.pinned ? '取消置顶 ' : '置顶公告 ') + a.title}
+                        title={a.pinned ? '取消置顶' : '置顶公告'}
+                        onClick={async () => {
+                          try {
+                            await apiPut(`/api/admin/announcements/${a.id}`, { ...a, pinned: !a.pinned })
+                            load()
+                          } catch (e: any) { toast.error(e?.message || '更新置顶状态失败') }
+                        }}
+                      >
+                        <Pin className={cn('h-3.5 w-3.5', a.pinned && 'fill-current')} />
+                      </Button>
+                      <Button variant="ghost" size="icon" aria-label={'编辑公告 ' + a.title} title="编辑公告" onClick={() => openAnn(a)}>
+                        <Edit3 className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`删除公告 ${a.title}`}
+                        title="删除公告"
+                        onClick={() => setDeleteAction({ path: `/api/admin/announcements/${a.id}`, label: '公告「' + a.title + '」' })}
+                      >
+                        <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
+                      </Button>
                     </div>
-                    <p className="truncate text-xs text-muted-foreground">
-                      {a.content} · {fmtDateTime(a.created_at)}
-                    </p>
-                    {(a.start_at > 0 || a.end_at > 0) && <p className="text-xs text-muted-foreground">{a.start_at > 0 ? fmtDateTime(a.start_at) : '不限开始'} 至 {a.end_at > 0 ? fmtDateTime(a.end_at) : '不限结束'}</p>}
-                  </div>
-                  <div className="qz881-content-actions">
-                    <Button
-                      variant={a.pinned ? 'secondary' : 'ghost'}
-                      size="icon"
-                      aria-pressed={Boolean(a.pinned)}
-                      aria-label={(a.pinned ? '取消置顶 ' : '置顶公告 ') + a.title}
-                      onClick={async () => {
-                        try {
-                          await apiPut(`/api/admin/announcements/${a.id}`, { ...a, pinned: !a.pinned })
-                          load()
-                        } catch (e: any) { toast.error(e?.message || '更新置顶状态失败') }
-                      }}
-                    >
-                      <Pin className={cn('h-3.5 w-3.5', a.pinned && 'fill-current')} />
-                    </Button>
-                    <Button variant="ghost" size="icon" aria-label={'编辑公告 ' + a.title} title="编辑公告" onClick={() => openAnn(a)}>
-                      <Edit3 className="h-3.5 w-3.5" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      aria-label={`删除公告 ${a.title}`}
-                      onClick={() => setDeleteAction({ path: `/api/admin/announcements/${a.id}`, label: '公告「' + a.title + '」' })}
-                    >
-                      <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
-                    </Button>
-                  </div>
-                </div>
+                  </footer>
+                </article>
               ))}
             </div>
           )}
@@ -507,7 +573,7 @@ export function AdminContent() {
               <Send className="h-3.5 w-3.5" /> 新建通知
             </Button>
           </div>
-          {notifications.length === 0 ? (
+          {contentFailures.includes('notify') ? null : notifications.length === 0 ? (
             <EmptyState title="暂无发送记录" />
           ) : (
             <div className="panel divide-y divide-border bg-card text-xs">
@@ -555,7 +621,7 @@ export function AdminContent() {
               ))}
             </div>
           </div>
-          {tickets.length === 0 ? (
+          {contentFailures.includes('tickets') ? null : tickets.length === 0 ? (
             <EmptyState title="暂无工单" description="用户提交的支持工单将在此展示。" />
           ) : (
             <div className="panel divide-y divide-border bg-card">
@@ -601,7 +667,7 @@ export function AdminContent() {
               <Plus className="h-3.5 w-3.5" /> 新建文档
             </Button>
           </div>
-          {helpDocs.length === 0 && !editingHelp ? (
+          {contentFailures.includes('help') ? null : helpDocs.length === 0 && !editingHelp ? (
             <EmptyState title="暂无帮助文档" />
           ) : (
             <div className="wiki">
@@ -688,7 +754,7 @@ export function AdminContent() {
                   <p className="text-xs text-muted-foreground">支持变量：&#123;&#123;plan&#125;&#125;、&#123;&#123;expiry&#125;&#125;、&#123;&#123;remaining&#125;&#125;、&#123;&#123;remain_pct&#125;&#125;；留空使用内置默认。SMTP 服务由系统管理维护。</p>
                 </div>
               </div>
-              <Button size="sm" disabled={saving} onClick={saveEmailTemplates}>
+              <Button size="sm" disabled={saving || loading || contentFailures.includes('email') || !Object.keys(changedTemplates).length} onClick={saveEmailTemplates}>
                 <Save className="h-3.5 w-3.5" /> {saving ? '保存中…' : '保存模板'}
               </Button>
             </div>
@@ -700,6 +766,7 @@ export function AdminContent() {
                     <Label htmlFor={`${t.key}-sub`}>邮件标题</Label>
                     <Input
                       id={`${t.key}-sub`}
+                      disabled={contentFailures.includes('email') || lockedTemplateKeys.has(`${t.key}_subject`)}
                       value={emailSettings[`${t.key}_subject`] ?? ''}
                       onChange={(e) =>
                         setEmailSettings((p) => ({ ...p, [`${t.key}_subject`]: e.target.value }))
@@ -711,6 +778,7 @@ export function AdminContent() {
                     <Label htmlFor={`${t.key}-body`}>邮件正文</Label>
                     <Textarea
                       id={`${t.key}-body`}
+                      disabled={contentFailures.includes('email') || lockedTemplateKeys.has(`${t.key}_body`)}
                       rows={3}
                       value={emailSettings[`${t.key}_body`] ?? ''}
                       onChange={(e) =>
@@ -727,8 +795,34 @@ export function AdminContent() {
       </Tabs>
 
       {/* 公告 / 通知右侧抽屉 */}
-      <Sheet open={drawerMode === 'announcement' || drawerMode === 'notify'} onOpenChange={(o) => !o && setDrawerMode(null)}>
-        <SheetContent size="md">
+      <Sheet open={drawerMode === 'announcement' || drawerMode === 'announcement-detail' || drawerMode === 'notify'} onOpenChange={(o) => !o && setDrawerMode(null)}>
+        <SheetContent size={drawerMode === 'announcement-detail' ? 'lg' : 'md'} onCloseAutoFocus={(event) => {
+          const opener = detailOpener.current
+          detailOpener.current = null
+          if (opener?.isConnected) {
+            event.preventDefault()
+            opener.focus({ preventScroll: true })
+          }
+        }}>
+          {drawerMode === 'announcement-detail' && detailAnnouncement ? <>
+            <SheetHeader>
+              <SheetTitle className="overflow-visible whitespace-normal [overflow-wrap:anywhere]">{detailAnnouncement.title}</SheetTitle>
+              <SheetDescription>公告详情{detailAnnouncement.created_at ? ` · ${fmtDateTime(detailAnnouncement.created_at)}` : ''}</SheetDescription>
+            </SheetHeader>
+            <SheetBody className="min-w-0 space-y-3">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                {detailAnnouncement.pinned && <Badge variant="info">已置顶</Badge>}
+                {detailAnnouncement.enabled === false && <Badge variant="default">已停用</Badge>}
+                {((detailAnnouncement.start_at || 0) > 0 || (detailAnnouncement.end_at || 0) > 0) && <span>展示时间：{detailAnnouncement.start_at ? fmtDateTime(detailAnnouncement.start_at) : '不限开始'} 至 {detailAnnouncement.end_at ? fmtDateTime(detailAnnouncement.end_at) : '不限结束'}</span>}
+              </div>
+              <div className="md-body min-w-0 max-w-full text-sm leading-relaxed [overflow-wrap:anywhere] [&_img]:h-auto [&_img]:max-w-full [&_pre]:max-w-full"
+                dangerouslySetInnerHTML={{ __html: mdToHtml(detailAnnouncement.content || '暂无正文') }} />
+            </SheetBody>
+            <SheetFooter>
+              <Button variant="outline" onClick={() => setDrawerMode(null)}>返回列表</Button>
+              <Button onClick={() => openAnn(detailAnnouncement)}><Edit3 className="size-3.5" /> 编辑公告</Button>
+            </SheetFooter>
+          </> : <>
           <SheetHeader>
             <SheetTitle>
               {drawerMode === 'announcement'
@@ -791,7 +885,7 @@ export function AdminContent() {
               </div>
               {previewInDrawer ? (
                 <div
-                  className="md-body min-h-[200px] rounded-md border border-border p-3 text-sm"
+                  className="md-body min-h-[200px] min-w-0 max-w-full rounded-md border border-border p-3 text-sm [overflow-wrap:anywhere] [&_img]:h-auto [&_img]:max-w-full"
                   dangerouslySetInnerHTML={{ __html: mdToHtml(content) }}
                 />
               ) : (
@@ -819,6 +913,7 @@ export function AdminContent() {
               {saving ? '提交中…' : drawerMode === 'notify' ? (confirmSend ? (sendMode === 'scheduled' ? '确认排期' : '确认发送') : '核对接收范围') : '保存'}
             </Button>
           </SheetFooter>
+          </>}
         </SheetContent>
       </Sheet>
 
@@ -832,7 +927,7 @@ export function AdminContent() {
       <ConfirmDialog open={!!deleteAction} title={'删除' + (deleteAction?.label || '记录')} description="此操作不可恢复。" destructive loading={saving} onOpenChange={(open) => { if (!open && !saving) setDeleteAction(null) }} onConfirm={confirmDelete} />
 
       {/* 工单处理抽屉 */}
-      <Sheet open={drawerMode === 'ticket'} onOpenChange={(o) => !o && setDrawerMode(null)}>
+      <Sheet open={drawerMode === 'ticket'} onOpenChange={(o) => { if (!o) closeTicket() }}>
         <SheetContent size="md">
           <SheetHeader>
             <SheetTitle>
@@ -846,6 +941,8 @@ export function AdminContent() {
           </SheetHeader>
           <SheetBody className="flex h-full flex-col gap-3">
             <div className="flex-1 space-y-2.5 overflow-y-auto">
+              {ticketDetailPending && <LoadingState text="读取工单详情…" />}
+              {ticketDetailError && <p role="alert">{ticketDetailError} {activeTicket && <Button variant="outline" size="sm" onClick={() => openTicket(activeTicket)}>重试</Button>}</p>}
               {ticketMsgs.map((m) => (
                 <div
                   key={m.id}
@@ -869,6 +966,7 @@ export function AdminContent() {
             <div className="space-y-2 border-t border-border pt-3">
               <Textarea
                 rows={4}
+                disabled={ticketDetailPending || Boolean(ticketDetailError) || saving}
                 value={ticketReply}
                 onChange={(e) => setTicketReply(e.target.value)}
                 placeholder="输入管理员回复（将自动推送站内通知给用户）"
@@ -876,21 +974,21 @@ export function AdminContent() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex gap-1.5">
                   {activeTicket && activeTicket.status !== 'closed' && (
-                    <Button variant="outline" size="sm" onClick={() => setTicketStatus(activeTicket.id, 'closed')}>
+                    <Button variant="outline" size="sm" disabled={saving || ticketDetailPending || Boolean(ticketDetailError)} onClick={() => setTicketStatus(activeTicket.id, 'closed')}>
                       关闭工单
                     </Button>
                   )}
                   {activeTicket && activeTicket.status === 'closed' && (
-                    <Button variant="outline" size="sm" onClick={() => setTicketStatus(activeTicket.id, 'open')}>
+                    <Button variant="outline" size="sm" disabled={saving || ticketDetailPending || Boolean(ticketDetailError)} onClick={() => setTicketStatus(activeTicket.id, 'open')}>
                       重新打开
                     </Button>
                   )}
                 </div>
                 <div className="flex gap-1.5">
-                  <Button size="sm" disabled={saving || !ticketReply.trim()} onClick={() => sendAdminTicketReply('replied')}>
+                  <Button size="sm" disabled={saving || ticketDetailPending || Boolean(ticketDetailError) || !ticketReply.trim()} onClick={() => sendAdminTicketReply('replied')}>
                     <Send className="h-3.5 w-3.5" /> 回复
                   </Button>
-                  <Button variant="secondary" size="sm" disabled={saving || !ticketReply.trim()} onClick={() => sendAdminTicketReply('closed')}>
+                  <Button variant="secondary" size="sm" disabled={saving || ticketDetailPending || Boolean(ticketDetailError) || !ticketReply.trim()} onClick={() => sendAdminTicketReply('closed')}>
                     回复并关闭
                   </Button>
                 </div>

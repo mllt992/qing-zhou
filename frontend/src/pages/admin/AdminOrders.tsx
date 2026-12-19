@@ -6,6 +6,7 @@ import { useToast } from '@/contexts/ToastContext'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
+import { Select } from '@/components/ui/select'
 import { Input } from '@/components/ui/input'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -47,12 +48,16 @@ export function AdminOrders() {
   const [error, setError] = useState('')
   const [groupTab, setGroupTab] = useState<'list' | 'package' | 'status'>('list')
   const [query, setQuery] = useState('')
+  const [orderStatus, setOrderStatus] = useState('')
+  const [orderSort, setOrderSort] = useState('created_at:desc')
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
 
   const [detailOrder, setDetailOrder] = useState<AdminOrder | null>(null)
-  const [refundPreview, setRefundPreview] = useState<{ orderId: number; points: number } | null>(null)
+  const [refundMode, setRefundMode] = useState<'prorated' | 'full'>('prorated')
+  const [refundPreview, setRefundPreview] = useState<{ orderId: number; mode: 'prorated' | 'full'; points: number } | null>(null)
+  const [quoteRevision, refetchQuote] = useState(0)
   const [quoteError, setQuoteError] = useState('')
   const [confirmRefund, setConfirmRefund] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<AdminOrder | null>(null)
@@ -67,6 +72,10 @@ export function AdminOrders() {
     setError('')
     const timer = window.setTimeout(() => {
       const params = new URLSearchParams({ page: String(page), page_size: String(pageSize), q: query.trim() })
+      const [sort, direction] = orderSort.split(':')
+      params.set('sort', sort)
+      params.set('direction', direction)
+      if (orderStatus) params.set('status', orderStatus)
       if (groupTab !== 'list') params.set('group_by', groupTab)
       if (selectedGroup !== null) params.set('group', selectedGroup)
       apiGet<{ orders: AdminOrder[]; total: number; groups: Array<{ key: string; count: number; points: number }> }>('/api/admin/orders?' + params, { signal: ctrl.signal })
@@ -83,10 +92,11 @@ export function AdminOrders() {
         .finally(() => { if (!ctrl.signal.aborted) setLoading(false) })
     }, query ? 180 : 0)
     return () => { window.clearTimeout(timer); ctrl.abort() }
-  }, [query, page, pageSize, groupTab, selectedGroup, revision])
+  }, [query, page, pageSize, groupTab, selectedGroup, revision, orderStatus, orderSort])
 
   const openDetail = (o: AdminOrder) => {
     setDetailOrder(o)
+    setRefundMode('prorated')
     setRefundPreview(null)
     setQuoteError('')
     setConfirmRefund(false)
@@ -96,23 +106,24 @@ export function AdminOrders() {
     if (!detailOrder || detailOrder.status === 'refunded') return
     const controller = new AbortController()
     const orderId = detailOrder.id
-    apiGet<{ refund_points: number }>(`/api/admin/orders/${orderId}/refund-preview`, { signal: controller.signal })
+    apiGet<{ refund_points: number; already_refunded?: boolean }>(`/api/admin/orders/${orderId}/refund-preview?mode=${refundMode}`, { signal: controller.signal })
       .then((preview) => {
         if (controller.signal.aborted) return
+        if (preview?.already_refunded) throw new Error('该订单已退款，请刷新')
         if (!preview || !Number.isFinite(preview.refund_points)) throw new Error('未收到有效退款测算')
-        setRefundPreview({ orderId, points: preview.refund_points })
+        setRefundPreview({ orderId, mode: refundMode, points: preview.refund_points })
       })
       .catch((e) => {
         if (!controller.signal.aborted) setQuoteError(e?.message || '读取退款测算失败')
       })
     return () => controller.abort()
-  }, [detailOrder])
+  }, [detailOrder, refundMode, quoteRevision])
 
   const handleDirectRefund = async () => {
-    if (!detailOrder || refundPreview?.orderId !== detailOrder.id || !confirmRefund || refunding) return
+    if (!detailOrder || refundPreview?.orderId !== detailOrder.id || refundPreview.mode !== refundMode || !confirmRefund || refunding) return
     setRefunding(true)
     try {
-      await apiPost(`/api/admin/orders/${detailOrder.id}/refund`, {})
+      await apiPost(`/api/admin/orders/${detailOrder.id}/refund`, { mode: refundMode })
       toast.success('订单已直接退款并同步回收对应权益')
       setDetailOrder(null)
       load()
@@ -179,6 +190,13 @@ export function AdminOrders() {
             className="pl-8"
           />
         </div>
+        <Select aria-label="订单状态" className="w-32" value={orderStatus} onChange={e => { setOrderStatus(e.target.value); setPage(1); setSelectedGroup(null); setSelectedIds([]) }}>
+          <option value="">全部状态</option><option value="success">成功</option><option value="refunded">已退款</option>
+        </Select>
+        <Select aria-label="订单排序" className="w-40" value={orderSort} onChange={e => { setOrderSort(e.target.value); setPage(1); setSelectedGroup(null); setSelectedIds([]) }}>
+          <option value="created_at:desc">时间 · 新到旧</option><option value="created_at:asc">时间 · 旧到新</option>
+          <option value="price_points:desc">积分 · 高到低</option><option value="price_points:asc">积分 · 低到高</option>
+        </Select>
         {!loading && !error && selectedIds.length > 0 && (
           <Button variant="destructive" size="sm" onClick={() => setBatchDeleteOpen(true)}>
             <Trash2 className="h-3.5 w-3.5" /> 批量删除 ({selectedIds.length})
@@ -257,14 +275,14 @@ export function AdminOrders() {
                         <td className="px-3 py-2.5 text-center">
                           <Badge
                             variant={
-                              o.status === 'paid' || o.status === 'completed'
+                              o.status === 'success' || o.status === 'paid' || o.status === 'completed'
                                 ? 'ok'
                                 : o.status === 'refunded'
                                   ? 'warn'
                                   : 'default'
                             }
                           >
-                            {o.status}
+                            {o.status === 'success' ? '成功' : o.status === 'refunded' ? '已退款' : o.status}
                           </Badge>
                         </td>
                         <td className="px-3 py-2.5 text-right text-muted-foreground tabular-nums">
@@ -304,7 +322,7 @@ export function AdminOrders() {
       </Tabs>
 
       {/* 订单详情与管理员直接退款抽屉 */}
-      <Sheet open={!!detailOrder} onOpenChange={(o) => !o && setDetailOrder(null)}>
+      <Sheet open={!!detailOrder} onOpenChange={(o) => !o && !refunding && setDetailOrder(null)}>
         <SheetContent size="md">
           <SheetHeader>
             <SheetTitle>订单详情：#{detailOrder?.id}</SheetTitle>
@@ -331,6 +349,7 @@ export function AdminOrders() {
                 </div>
               </dl>
 
+              {detailOrder.status !== 'refunded' && <label className="grid gap-1">退款方式<Select value={refundMode} disabled={refunding} onChange={e => { setRefundMode(e.target.value as typeof refundMode); setRefundPreview(null); setQuoteError(''); setConfirmRefund(false) }}><option value="prorated">按比例退款</option><option value="full">全额退款</option></Select></label>}
               {refundPreview && (
                 <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 space-y-1.5">
                   <div className="font-semibold text-[var(--status-warn)]">退款测算预览</div>
@@ -339,16 +358,16 @@ export function AdminOrders() {
                   </p>
                 </div>
               )}
-              {quoteError && <p role="alert" className="text-[var(--status-danger)]">退款测算失败：{quoteError}</p>}
+              {quoteError && <div><p role="alert" className="text-[var(--status-danger)]">退款测算失败：{quoteError}</p><Button variant="outline" size="sm" onClick={() => { setQuoteError(''); refetchQuote(i => i + 1) }}>重试测算</Button></div>}
               {confirmRefund && refundPreview && <p role="status">确认退还预计 {refundPreview.points} 积分，并回收该订单对应权益？</p>}
             </SheetBody>
           )}
           <SheetFooter>
-            <Button variant="outline" onClick={() => confirmRefund ? setConfirmRefund(false) : setDetailOrder(null)}>
+            <Button variant="outline" disabled={refunding} onClick={() => confirmRefund ? setConfirmRefund(false) : setDetailOrder(null)}>
               {confirmRefund ? '取消退款' : '返回订单列表'}
             </Button>
             {detailOrder && detailOrder.status !== 'refunded' && (
-              <Button variant="destructive" disabled={refunding || refundPreview?.orderId !== detailOrder.id} onClick={() => confirmRefund ? handleDirectRefund() : setConfirmRefund(true)}>
+              <Button variant="destructive" disabled={refunding || refundPreview?.orderId !== detailOrder.id || refundPreview.mode !== refundMode} onClick={() => confirmRefund ? handleDirectRefund() : setConfirmRefund(true)}>
                 <RotateCcw className="h-3.5 w-3.5" /> {refunding ? '退款中…' : confirmRefund ? '确认退款' : '直接退款'}
               </Button>
             )}

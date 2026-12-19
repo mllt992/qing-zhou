@@ -1,12 +1,13 @@
 import { fireEvent, render, screen, waitFor, within, cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
+import { UserDashboard } from '@/pages/user/UserDashboard'
 import { UserShop } from '@/pages/user/UserShop'
 import { UserSub } from '@/pages/user/UserSub'
 import { UserHelp } from '@/pages/user/UserHelp'
 
 const mock=vi.hoisted(()=>({
-  apiGet:vi.fn(),apiPost:vi.fn(),apiPut:vi.fn(),
+  apiGet:vi.fn(),apiList:vi.fn(),apiPost:vi.fn(),apiPut:vi.fn(),
   toast:{success:vi.fn(),error:vi.fn()},fetchMe:vi.fn(),
   config:{help_docs_mode:'builtin',help_docs_url:''}
 }))
@@ -23,6 +24,8 @@ describe('用户页 V8.8.1 API 兼容',()=>{
     mock.apiPost.mockRejectedValueOnce(new Error('网络断开')).mockResolvedValueOnce({order_id:58,points:739}).mockResolvedValueOnce({order_id:59,points:639})
     render(<MemoryRouter><UserShop/></MemoryRouter>)
     fireEvent.click(await screen.findByRole('button',{name:/90 天.*260 积分/}))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.click(screen.getByRole('button',{name:'测试套餐 购买'}))
     const dialog=within(await screen.findByRole('dialog'))
     expect(dialog.getByText(/90 天 ·/)).toBeInTheDocument()
     fireEvent.click(dialog.getByRole('button',{name:'确认支付'}))
@@ -32,6 +35,7 @@ describe('用户页 V8.8.1 API 兼容',()=>{
     await waitFor(()=>expect(mock.toast.success).toHaveBeenCalledWith(expect.stringContaining('#58')))
     await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull())
     fireEvent.click(screen.getByRole('button',{name:/30 天.*100 积分/}))
+    fireEvent.click(screen.getByRole('button',{name:'测试套餐 购买'}))
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button',{name:'确认支付'}))
     await waitFor(()=>expect(mock.apiPost).toHaveBeenCalledTimes(3))
     const [first,retry,distinct]=mock.apiPost.mock.calls
@@ -55,6 +59,37 @@ describe('用户页 V8.8.1 API 兼容',()=>{
     await waitFor(()=>expect(mock.apiPut).toHaveBeenCalledWith('/api/user/plans/17/auto-renew',{enabled:true}))
     await waitFor(()=>expect(renew).toBeChecked())
   },15000)
+  it('把已过期和已用尽的历史套餐收起，保留正在使用的套餐和实际已用进度',async()=>{
+    mock.apiGet.mockImplementation(async (url:string) => {
+      if (url==='/api/user/plans') return [
+        {id:1,name:'历史套餐',status:'expired',used:2,traffic_limit:30,expiry_at:1,auto_renew:true},
+        {id:2,name:'当前套餐',status:'active',used:6,traffic_limit:400,expiry_at:2000000000,auto_renew:true},
+        {id:3,name:'历史流量包',status:'exhausted',used:7,traffic_limit:7,expiry_at:2,auto_renew:true},
+      ]
+      return []
+    })
+    sub()
+    expect(await screen.findByText('当前套餐')).toBeVisible()
+    expect(screen.getByRole('progressbar',{name:'当前套餐已用流量'})).toHaveAttribute('aria-valuenow','1.5')
+    expect(screen.getByText('历史套餐')).not.toBeVisible()
+    const summary=screen.getByText('历史套餐（2）')
+    expect(summary.closest('details')).not.toHaveAttribute('open')
+    summary.closest('details')?.setAttribute('open','')
+    expect(screen.getByText('已过期')).toBeVisible()
+    expect(screen.getByText('已用尽')).toBeVisible()
+    expect(screen.queryByText('expired')).not.toBeInTheDocument()
+    expect(screen.queryByRole('switch',{name:'历史套餐 自动续费'})).not.toBeInTheDocument()
+  })
+  it('总览保留剩余流量数字，但进度条表示已用比例',async()=>{
+    mock.apiList.mockResolvedValue([])
+    mock.apiGet.mockResolvedValue({traffic:{used:6 * 1024 ** 3,total:400 * 1024 ** 3,remaining:394 * 1024 ** 3},plans:[]})
+    render(<MemoryRouter><UserDashboard /></MemoryRouter>)
+    const bar=await screen.findByRole('progressbar',{name:'本期流量已用比例'})
+    expect(bar).toHaveAttribute('aria-valuenow','1.5')
+    expect(bar.firstElementChild).toHaveStyle('width: 1.5%')
+    expect(screen.getByText(/394(\.0+)? GB/)).toBeVisible()
+  })
+
   it('帮助尊重外部模式且不请求内部文档',async()=>{
     mock.config.help_docs_mode='external';mock.config.help_docs_url='https://docs.example.invalid/guide'
     render(<UserHelp/>)

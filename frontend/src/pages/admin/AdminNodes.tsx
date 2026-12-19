@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { ArrowRight, DownloadCloud, Edit3, Plus, RefreshCw, Trash2 } from 'lucide-react'
-import { apiDelete, apiList, apiPost, apiPut } from '@/api'
+import { ArrowDown, ArrowRight, ArrowUp, ChevronDown, DownloadCloud, Edit3, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { apiDelete, apiGet, apiList, apiPost, apiPut } from '@/api'
 import { useToast } from '@/contexts/ToastContext'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -14,6 +14,8 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
 
+type AudienceTarget = { scope: 'node' | 'group'; id: number; name: string }
+type AudienceResult = { users: {user_id: number; username: string}[]; total: number; page_size: number }
 export function AdminNodes() {
   const toast = useToast()
   const [nodes, setNodes] = useState<any[]>([])
@@ -29,11 +31,55 @@ export function AdminNodes() {
   const [editor, setEditor] = useState<'group'|'node'|'source'|'import'|null>(null)
   const [form, setForm] = useState<Record<string,any>>({})
   const [busy, setBusy] = useState(false)
+  const [orderOpen, setOrderOpen] = useState(false)
+  const [draftOrder, setDraftOrder] = useState<number[]>([])
+  const [orderBusy, setOrderBusy] = useState(false)
+  const [audience, setAudience] = useState<AudienceTarget | null>(null)
+  const [audiencePage, setAudiencePage] = useState(1)
+  const [audienceResult, setAudienceResult] = useState<AudienceResult>()
+  const [audienceError, setAudienceError] = useState(false)
+  const [audienceRetry, setAudienceRetry] = useState(0)
+  const [syncingSources, setSyncingSources] = useState<number[]>([])
+  useEffect(() => {
+    if (!audience) return
+    const ctl = new AbortController()
+    setAudienceResult(undefined)
+    setAudienceError(false)
+    apiGet<AudienceResult>(`/api/admin/stats/audience?scope=${audience.scope}&id=${audience.id}&page=${audiencePage}`, { signal: ctl.signal })
+      .then(response => { if (!ctl.signal.aborted) response ? setAudienceResult(response) : setAudienceError(true) })
+      .catch(() => { if (!ctl.signal.aborted) setAudienceError(true) })
+    return () => ctl.abort()
+  }, [audience, audiencePage, audienceRetry])
+  const openAudience = (scope: AudienceTarget['scope'], id: number, name: string) => {
+    setAudiencePage(1)
+    setAudience({scope, id, name})
+  }
   const [deleteTarget, setDeleteTarget] = useState<{name:string,path:string,id:number}|null>(null)
   const show = (type:NonNullable<typeof editor>, data?:any) => {
     setEditor(type)
     const group_ids = selectedGroup === 'all' ? [] : [selectedGroup]
     setForm(data ? {...data, group_ids:data.group_ids||[]} : {name:'', enabled:true, group_ids, type:'self_built',output_v4:true,output_v6:true,sort_order:0})
+  }
+  const openOrder = () => {
+    setDraftOrder(nodes.map(n => n.id))
+    setOrderOpen(true)
+  }
+  const moveNode = (index: number, step: number) => setDraftOrder(ids => {
+    const next = [...ids], to = index + step
+    if (to < 0 || to >= next.length) return ids
+    ;[next[index], next[to]] = [next[to], next[index]]
+    return next
+  })
+  const saveOrder = async () => {
+    if (orderBusy || !draftOrder.length) return
+    setOrderBusy(true)
+    try {
+      await apiPost('/api/admin/nodes/reorder', { ids: draftOrder })
+      setOrderOpen(false)
+      toast.success('已保存节点顺序')
+      await load()
+    } catch (e: any) { toast.error(e?.message || '保存节点排序失败') }
+    finally { setOrderBusy(false) }
   }
   const set = (key:string, value:any) => setForm(f=>({...f,[key]:value}))
   const save = async () => {
@@ -91,9 +137,33 @@ export function AdminNodes() {
     load()
   }, [])
 
+  const groupMatches = (node: any, id: number) => node.group_id === id || (node.group_ids || []).includes(id)
   const visibleNodes = nodes.filter(n =>
-    (selectedGroup === 'all' || n.group_id === selectedGroup || (n.group_ids || []).includes(selectedGroup)) &&
+    (selectedGroup === 'all' || groupMatches(n, selectedGroup)) &&
     (!query.trim() || [n.name,n.protocol,n.remark,n.inbound_tag].some(x=>String(x||'').toLowerCase().includes(query.trim().toLowerCase()))))
+  const selectedGroupName = groups.find(g => g.id === selectedGroup)?.name || '当前分组'
+  const groupsByID = new Map(groups.map(g => [g.id, g]))
+  const groupBuckets = new Map<number, typeof nodes>()
+  const ungrouped: typeof nodes = []
+  const unmapped: typeof nodes = []
+  if (selectedGroup === 'all') {
+    for (const node of visibleNodes) {
+      const membership = Array.from(new Set<number>([node.group_id, ...(node.group_ids || [])])).filter(id => id > 0)
+      const ids = membership.filter(id => groupsByID.has(id))
+      if (ids.length === 0) (membership.length ? unmapped : ungrouped).push(node)
+      for (const id of ids) {
+        const bucket = groupBuckets.get(id) || []
+        bucket.push(node)
+        groupBuckets.set(id, bucket)
+      }
+    }
+  }
+  const displayGroups = selectedGroup === 'all'
+    ? [...groups.filter(g => groupBuckets.has(g.id)).map(g => ({ key: g.id, name: g.name, items: groupBuckets.get(g.id)! })),
+      ...(ungrouped.length ? [{ key: 'ungrouped', name: '未分组', items: ungrouped }] : []),
+      ...(unmapped.length ? [{ key: 'unmapped', name: '分组不可用', items: unmapped }] : [])]
+    : [{ key: selectedGroup, name: selectedGroupName, items: visibleNodes }]
+
   const trace = (n:any) => {
     if (n.type==='external') return ['外部来源','实际链路不可见']
     if (n.enabled===false) return ['节点已停用']
@@ -143,6 +213,7 @@ export function AdminNodes() {
                 <button
                   type="button"
                   onClick={() => setSelectedGroup('all')}
+                  aria-pressed={selectedGroup === 'all'}
                   className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-xs ${
                     selectedGroup === 'all' ? 'bg-accent font-semibold' : 'hover:bg-muted'
                   }`}
@@ -161,9 +232,11 @@ export function AdminNodes() {
                       type="button"
                       className="min-w-0 flex-1 truncate text-left"
                       onClick={() => setSelectedGroup(g.id)}
+                      aria-pressed={selectedGroup === g.id}
                     >
                       {g.name}
                     </button>
+                    <Button variant="ghost" size="sm" aria-label={`分组 ${g.name} 的可用用户`} onClick={()=>openAudience('group',g.id,g.name)}>可用用户</Button>
                     <Button variant="ghost" size="icon" className="h-6 w-6" aria-label={`编辑分组 ${g.name}`} onClick={()=>show('group',g)}><Edit3 className="h-3 w-3"/></Button>
                     <Button variant="ghost" size="icon" className="h-6 w-6" aria-label={`删除分组 ${g.name}`} onClick={()=>setDeleteTarget({name:g.name,path:'/api/admin/node-groups',id:g.id})}><Trash2 className="h-3 w-3 text-[var(--status-danger)]"/></Button>
                   </div>
@@ -174,29 +247,38 @@ export function AdminNodes() {
 
             {/* 右侧节点列表 */}
             <Card className="p-4 lg:col-span-8">
-              <div className="mb-2 flex flex-wrap items-center gap-2"><Input aria-label="搜索节点" placeholder="名称、协议或入口" className="min-w-0 flex-1 sm:max-w-52" value={query} onChange={e=>setQuery(e.target.value)}/><Button size="sm" onClick={()=>show('node')}><Plus size={14}/>添加节点</Button><Button variant="outline" size="sm" onClick={()=>show('import')}>批量导入</Button></div>
+              <div className="mb-2 flex flex-wrap items-center gap-2"><Input aria-label="搜索节点" placeholder="名称、协议或入口" className="min-w-0 flex-1 sm:max-w-52" value={query} onChange={e=>setQuery(e.target.value)}/><Button size="sm" onClick={()=>show('node')}><Plus size={14}/>添加节点</Button><Button variant="outline" size="sm" onClick={()=>show('import')}>批量导入</Button><Button variant="outline" size="sm" disabled={nodes.length < 2} onClick={openOrder}>全局排序</Button></div>
+              <p className="mb-3 text-xs text-muted-foreground">{selectedGroup === 'all' ? '全部节点' : selectedGroupName} · {visibleNodes.length} 个{selectedGroup === 'all' && displayGroups.length > 1 ? ' · 按分组展示' : ''}</p>
               {visibleNodes.length === 0 ? (
-                <EmptyState title="当前分组下暂无节点" />
+                <EmptyState title={query.trim() ? '没有符合条件的节点' : '当前分组下暂无节点'} />
               ) : (
-                <div className="divide-y divide-border text-xs">
-                  {visibleNodes.map((n) => (
-                    <div key={n.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-medium">{n.name}</span>
-                          {n.protocol && <Badge variant="outline">{n.protocol}</Badge>}
-                          <Badge variant={n.enabled !== false ? 'ok' : 'default'}>
-                            {n.enabled !== false ? '启用' : '停用'}
-                          </Badge>
-                        </div>
-                        {n.server && (
-                          <div className="mt-0.5 font-mono text-muted-foreground">
-                            {n.server}:{n.port}
-                          </div>
-                        )}
+                <div className="space-y-3">
+                  {displayGroups.map(group => (
+                    <details key={group.key} open className="group rounded-md border border-border">
+                      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-md bg-muted/50 px-3 py-2 text-sm font-medium [&::-webkit-details-marker]:hidden">
+                        <ChevronDown aria-hidden className="h-4 w-4 shrink-0 transition-transform group-not-open:-rotate-90" />
+                        <span className="min-w-0 break-words">{group.name}</span>
+                        <Badge variant="outline" className="ml-auto shrink-0 tabular-nums">{group.items.length} 个</Badge>
+                      </summary>
+                      <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,230px),1fr))] gap-2 p-2">
+                        {group.items.map(n => (
+                          <article key={n.id} aria-label={n.name} className="flex min-w-0 flex-col justify-between gap-2 rounded-md border border-border bg-card p-2.5 text-xs">
+                            <div className="space-y-1">
+                              <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+                                <h3 className="min-w-0 grow break-all text-sm font-semibold">{n.name}</h3>
+                                {n.protocol && <Badge variant="outline">{n.protocol}</Badge>}
+                                <Badge variant={n.enabled !== false ? 'ok' : 'default'}>{n.enabled !== false ? '启用' : '停用'}</Badge>
+                              </div>
+                              {n.server && <p className="break-all font-mono text-muted-foreground">{n.server}{n.port ? ':' + n.port : ''}</p>}
+                            </div>
+                            <div className="flex items-center justify-end gap-1 border-t border-border pt-1.5">
+                              <Button size="sm" variant="ghost" aria-label={`节点 ${n.name} 的可用用户`} onClick={()=>openAudience('node',n.id,n.name)}>可用用户</Button><Button size="sm" variant="outline" onClick={()=>show('node',n)}>编辑</Button>
+                              <Button variant="ghost" size="icon" aria-label={`删除节点 ${n.name}`} onClick={()=>setDeleteTarget({name:n.name,path:'/api/admin/nodes',id:n.id})}><Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]"/></Button>
+                            </div>
+                          </article>
+                        ))}
                       </div>
-                      <div className="flex items-center gap-1"><Button size="sm" variant="outline" onClick={()=>show('node',n)}>编辑</Button><Button variant="ghost" size="icon" aria-label={`删除节点 ${n.name}`} onClick={()=>setDeleteTarget({name:n.name,path:'/api/admin/nodes',id:n.id})}><Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]"/></Button></div>
-                    </div>
+                    </details>
                   ))}
                 </div>
               )}
@@ -229,17 +311,23 @@ export function AdminNodes() {
                     <Button
                       variant="outline"
                       size="sm"
+                      disabled={syncingSources.includes(s.id)}
                       onClick={async () => {
+                        if (syncingSources.includes(s.id)) return
+                        setSyncingSources(prev=>[...prev,s.id])
                         try {
-                          await apiPost(`/api/admin/node-sources/${s.id}/fetch`)
-                          toast.success(`已同步「${s.name}」`)
-                          load()
-                        } catch (e: any) {
-                          toast.error(e?.message || '同步失败')
+                          const result = await apiPost<{imported:number}>(`/api/admin/node-sources/${s.id}/fetch`)
+                          if (typeof result?.imported !== 'number') toast.error('同步结果未确认，请刷新后核对。')
+                          else toast.success(`「${s.name}」已同步 ${result.imported} 个节点`)
+                        } catch {
+                          toast.error('订阅源同步失败，请检查订阅地址和服务状态。')
+                        } finally {
+                          await load()
+                          setSyncingSources(prev=>prev.filter(id=>id!==s.id))
                         }
                       }}
                     >
-                      <DownloadCloud className="h-3.5 w-3.5" /> 立即同步
+                      <DownloadCloud className="h-3.5 w-3.5" /> {syncingSources.includes(s.id)?'正在同步…':'立即同步'}
                     </Button>
                     <Button size="sm" variant="outline" onClick={()=>show('source',s)}>编辑</Button>
                     <Button variant="ghost" size="icon" aria-label={`删除订阅源 ${s.name}`} onClick={()=>setDeleteTarget({name:s.name,path:'/api/admin/node-sources',id:s.id})}><Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]"/></Button>
@@ -250,6 +338,27 @@ export function AdminNodes() {
           )}
         </TabsContent>
       </Tabs>
+      <Sheet open={audience != null} onOpenChange={open => { if (!open) setAudience(null) }}>
+        <SheetContent size="md">
+          <SheetHeader><SheetTitle>{audience?.name} · 可用用户</SheetTitle><SheetDescription>仅显示当前实际具备访问权限的用户；不代表已产生流量。</SheetDescription></SheetHeader>
+          <SheetBody className="space-y-2">
+            {audienceError ? <div role="status">读取可用用户失败。 <Button size="sm" variant="outline" onClick={()=>setAudienceRetry(r=>r+1)}>重试</Button></div> : !audienceResult ? <p role="status">正在读取权限…</p> : audienceResult.total === 0 ? <p>暂无具备访问权限的用户</p> : <ul className="divide-y">{audienceResult.users.map(user=><li key={user.user_id} className="py-1.5">{user.username || '用户 #' + user.user_id}</li>)}</ul>}
+          </SheetBody>
+          {audienceResult && <SheetFooter><span className="text-sm text-muted-foreground">共 {audienceResult.total} 人 · 第 {audiencePage} 页</span><Button variant="outline" size="sm" disabled={audiencePage<=1} onClick={()=>setAudiencePage(p=>p-1)}>上一页</Button><Button variant="outline" size="sm" disabled={audiencePage*audienceResult.page_size>=audienceResult.total} onClick={()=>setAudiencePage(p=>p+1)}>下一页</Button></SheetFooter>}
+        </SheetContent>
+      </Sheet>
+      <Sheet open={orderOpen} onOpenChange={open => { if (!orderBusy) setOrderOpen(open) }}>
+        <SheetContent size="md">
+          <SheetHeader><SheetTitle>节点全局排序</SheetTitle><SheetDescription>独立于当前分组与搜索，影响订阅中的节点顺序。保存前不会变更。</SheetDescription></SheetHeader>
+          <SheetBody className="space-y-1">
+            {draftOrder.map((id, index) => {
+              const name = nodes.find(n => n.id === id)?.name || '节点 #' + id
+              return <div key={id} className="flex items-center gap-2 border-b py-1"><span className="tabular-nums text-xs text-muted-foreground">{index+1}</span><span className="min-w-0 grow break-words">{name}</span><Button size="icon" variant="ghost" aria-label={'上移 '+name} disabled={orderBusy || index===0} onClick={()=>moveNode(index,-1)}><ArrowUp size={14}/></Button><Button size="icon" variant="ghost" aria-label={'下移 '+name} disabled={orderBusy || index===draftOrder.length-1} onClick={()=>moveNode(index,1)}><ArrowDown size={14}/></Button></div>
+            })}
+          </SheetBody>
+          <SheetFooter><Button variant="outline" disabled={orderBusy} onClick={()=>setOrderOpen(false)}>取消</Button><Button disabled={orderBusy || !draftOrder.length} onClick={saveOrder}>保存全局顺序</Button></SheetFooter>
+        </SheetContent>
+      </Sheet>
       <Sheet open={!!editor} onOpenChange={open=>{if(!open&&!busy)setEditor(null)}}>
         <SheetContent size="md">
           <SheetHeader><SheetTitle>{editor==='import'?'批量导入节点':(form.id?'编辑':'添加')+({node:'节点',group:'分组',source:'订阅源'}[editor as 'node'|'group'|'source']||'')}</SheetTitle><SheetDescription>修改完成后保存，或返回当前列表。</SheetDescription></SheetHeader>

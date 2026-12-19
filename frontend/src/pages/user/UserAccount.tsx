@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { KeyRound, Mail, Monitor, Palette, Send, ShieldCheck, Trash2 } from 'lucide-react'
 import { apiGet, apiPost, apiPut } from '@/api'
+import { copyText } from '@/utils/clipboard'
 import { formatDateTime } from '@/utils/format'
 import { useAuth } from '@/contexts/AuthContext'
 import { useConfig } from '@/contexts/ConfigContext'
@@ -22,6 +23,9 @@ interface SessionItem {
   created_at?: number
 }
 
+type TelegramInfo = { enabled?: boolean; bound?: boolean; username?: string; telegram_id?: number; bound_at?: number; notify_expiry?: boolean; notify_traffic?: boolean }
+type OAuthInfo = { enabled: boolean; name: string; bound: boolean }
+
 export function UserAccount() {
   const { user, fetchMe } = useAuth()
   const { config } = useConfig()
@@ -30,18 +34,34 @@ export function UserAccount() {
   const [oldPassword, setOldPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [newEmail, setNewEmail] = useState(user?.email || '')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [emailPassword, setEmailPassword] = useState('')
+  const [oauthPassword, setOAuthPassword] = useState('')
+  const [oauth, setOAuth] = useState<OAuthInfo | null>(null)
+  const [oauthError, setOAuthError] = useState('')
+  const [sessionsError, setSessionsError] = useState('')
+  const [sessionsLoading, setSessionsLoading] = useState(true)
+  const [tgLink, setTgLink] = useState('')
+  const [tgBusy, setTgBusy] = useState(false)
+  const [emailPrefBusy, setEmailPrefBusy] = useState(false)
   const [sessions, setSessions] = useState<SessionItem[]>([])
   const [emailPrefs, setEmailPrefs] = useState<Record<string, boolean>>({})
-  const [tgInfo, setTgInfo] = useState<{ bound?: boolean; username?: string; bind_url?: string } | null>(null)
+  const [tgInfo, setTgInfo] = useState<TelegramInfo | null>(null)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [busy, setBusy] = useState(false)
 
   const loadExtras = async () => {
-    const [sRes, eRes, tRes] = await Promise.allSettled([
+    setSessionsLoading(true)
+    const [sRes, eRes, tRes, oRes] = await Promise.allSettled([
       apiGet<SessionItem[] | { sessions?: SessionItem[] }>('/api/user/sessions'),
       apiGet<Record<string, boolean>>('/api/user/notifications/email'),
-      config.telegram_enabled ? apiGet<any>('/api/user/telegram') : Promise.resolve(null),
+      config.telegram_enabled ? apiGet<TelegramInfo>('/api/user/telegram') : Promise.resolve(null),
+      config.oauth2_enabled ? apiGet<OAuthInfo>('/api/user/oauth2') : Promise.resolve(null),
     ])
+    setSessionsLoading(false)
+    setSessionsError(sRes.status === 'rejected' ? sRes.reason?.message || '读取登录设备失败' : '')
+    setOAuthError(oRes.status === 'rejected' ? oRes.reason?.message || '读取认证中心失败' : '')
+    if (oRes.status === 'fulfilled') setOAuth(oRes.value)
     if (sRes.status === 'fulfilled' && sRes.value) {
       setSessions(Array.isArray(sRes.value) ? sRes.value : sRes.value.sessions || [])
     }
@@ -52,16 +72,30 @@ export function UserAccount() {
   useEffect(() => {
     setNewEmail(user?.email || '')
     loadExtras()
-  }, [user?.email]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [user?.email, config.telegram_enabled, config.oauth2_enabled]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!tgLink) return
+    let active = true
+    const timer = window.setInterval(() => {
+      apiGet<TelegramInfo>('/api/user/telegram').then(data => {
+        if (active && data?.bound) { setTgInfo(data); setTgLink('') }
+      }).catch(() => {})
+    }, 2500)
+    const stop = window.setTimeout(() => setTgLink(''), 15 * 60_000)
+    return () => { active = false; window.clearInterval(timer); window.clearTimeout(stop) }
+  }, [tgLink])
 
   const handlePassword = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (newPassword !== confirmPassword) { toast.error('两次密码不一致'); return }
     setBusy(true)
     try {
       await apiPost('/api/user/password', { old_password: oldPassword, new_password: newPassword })
       toast.success('密码已修改，其他设备会话已失效')
       setOldPassword('')
       setNewPassword('')
+      setConfirmPassword('')
     } catch (err: any) {
       toast.error(err?.message || '修改密码失败')
     } finally {
@@ -73,8 +107,12 @@ export function UserAccount() {
     e.preventDefault()
     setBusy(true)
     try {
-      await apiPost('/api/user/email', { email: newEmail.trim() })
-      toast.success('已更新邮箱（如启用验证请查收确认邮件）')
+      const res = await apiPost<{ message?: string; authorization_url?: string }>('/api/user/email', {
+        email: newEmail.trim(), ...(user?.email_change_via_oidc ? {} : { password: emailPassword }),
+      })
+      setEmailPassword('')
+      if (res?.authorization_url) { window.location.assign(res.authorization_url); return }
+      toast.success(res?.message || '请查收新邮箱的验证邮件')
       await fetchMe()
     } catch (err: any) {
       toast.error(err?.message || '更新邮箱失败')
@@ -93,25 +131,50 @@ export function UserAccount() {
     }
   }
 
-  const toggleEmailPref = async (key: string, val: boolean) => {
-    const next = { ...emailPrefs, [key]: val }
-    setEmailPrefs(next)
+  const toggleEmailPref = async (enabled: boolean) => {
+    setEmailPrefBusy(true)
     try {
-      await apiPut('/api/user/notifications/email', next)
+      const prefs = await apiPut<Record<string, boolean>>('/api/user/notifications/email', { enabled })
+      setEmailPrefs(prefs)
       toast.success('邮件提醒偏好已保存')
     } catch (err: any) {
       toast.error(err?.message || '保存失败')
-    }
+    } finally { setEmailPrefBusy(false) }
   }
 
   const generateTgBind = async () => {
+    setTgBusy(true)
     try {
-      const res = await apiPost<{ bind_url?: string; token?: string }>('/api/user/telegram/bind-token')
-      setTgInfo((prev) => ({ ...prev, bind_url: res?.bind_url }))
+      const res = await apiPost<{ url?: string }>('/api/user/telegram/bind-token')
+      if (!res?.url) throw new Error('未收到绑定链接')
+      setTgLink(res.url)
       toast.success('已生成 Telegram 绑定链接')
     } catch (err: any) {
       toast.error(err?.message || '生成失败')
-    }
+    } finally { setTgBusy(false) }
+  }
+
+  const saveTgPref = async (key: 'notify_expiry' | 'notify_traffic', enabled: boolean) => {
+    setTgBusy(true)
+    try {
+      const prefs = await apiPut<TelegramInfo>('/api/user/telegram/notify', { [key]: enabled })
+      setTgInfo(prev => ({ ...prev, ...prefs }))
+    } catch (err: any) {
+      toast.error(err?.message || '保存失败')
+    } finally { setTgBusy(false) }
+  }
+
+  const bindOAuth = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setBusy(true)
+    try {
+      const res = await apiPost<{ authorization_url: string }>('/api/user/oauth2/bind', { password: oauthPassword })
+      setOAuthPassword('')
+      if (!res?.authorization_url) throw new Error('认证中心未返回授权地址')
+      window.location.assign(res.authorization_url)
+    } catch (err: any) {
+      toast.error(err?.message || '绑定失败')
+    } finally { setBusy(false) }
   }
 
   return (
@@ -126,6 +189,28 @@ export function UserAccount() {
         </Button>
       </div>
 
+      <Card>
+        <CardHeader><CardTitle>基本信息</CardTitle></CardHeader>
+        <CardContent><dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+          <div><dt>用户名</dt><dd className="break-all">{user?.username}</dd></div>
+          <div><dt>邮箱</dt><dd className="break-all">{user?.email || '未绑定'}</dd></div>
+          <div><dt>积分</dt><dd>{user?.points ?? 0}</dd></div>
+          <div><dt>角色</dt><dd>{user?.is_admin ? '管理员' : '用户'}</dd></div>
+        </dl></CardContent>
+      </Card>
+      {(oauth?.enabled || oauthError) && <Card>
+        <CardHeader><CardTitle>{oauth?.name || config.oauth2_name || '认证中心'}</CardTitle></CardHeader>
+        <CardContent>
+          {oauthError ? <p role="alert">{oauthError}</p> : oauth?.bound
+            ? <Badge variant="ok">已绑定，可使用认证中心登录此账号</Badge>
+            : <form onSubmit={bindOAuth} className="flex flex-wrap items-end gap-3">
+              <div className="space-y-1.5"><Label htmlFor="acc-oauth-pw">绑定所需的当前密码</Label>
+                <SecretInput id="acc-oauth-pw" autoComplete="current-password" value={oauthPassword} onChange={e => setOAuthPassword(e.target.value)} required />
+              </div>
+              <Button type="submit" size="sm" disabled={busy}>前往认证中心绑定</Button>
+            </form>}
+        </CardContent>
+      </Card>}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {/* 修改密码 */}
         <Card>
@@ -151,9 +236,15 @@ export function UserAccount() {
                 <SecretInput
                   id="acc-new-pw"
                   value={newPassword}
+                  minLength={6}
+                  autoComplete="new-password"
                   onChange={(e) => setNewPassword(e.target.value)}
                   required
                 />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="acc-confirm-pw">确认新密码</Label>
+                <SecretInput id="acc-confirm-pw" autoComplete="new-password" value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} required />
               </div>
               <Button type="submit" size="sm" disabled={busy}>
                 保存新密码
@@ -187,11 +278,16 @@ export function UserAccount() {
                   value={newEmail}
                   onChange={(e) => setNewEmail(e.target.value)}
                   placeholder="name@example.com"
+                  required
                 />
               </div>
+              {!user?.email_change_via_oidc && <div className="space-y-1.5">
+                <Label htmlFor="acc-email-pw">验证邮箱所需的当前密码</Label>
+                <SecretInput id="acc-email-pw" autoComplete="current-password" value={emailPassword} onChange={e => setEmailPassword(e.target.value)} required />
+              </div>}
               <div className="flex flex-wrap items-center gap-2">
                 <Button type="submit" size="sm" disabled={busy}>
-                  保存邮箱
+                  {user?.email_change_via_oidc ? '通过认证中心确认邮箱' : '验证新邮箱'}
                 </Button>
                 {user?.email && !user.email_verified && config.email_enabled && (
                   <Button
@@ -215,12 +311,13 @@ export function UserAccount() {
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-muted-foreground">
                     业务提醒邮件（到期/流量不足）
-                    {emailPrefs.available === false && '（站点暂未开启）'}
+                    {emailPrefs.available === false && '（站点暂未开启，仍可保存偏好）'}
                   </span>
                   <Switch
                     checked={Boolean(emailPrefs.enabled)}
-                    disabled={emailPrefs.available === false}
-                    onCheckedChange={(nv) => toggleEmailPref('enabled', nv)}
+                    aria-label="接收业务提醒邮件"
+                    disabled={emailPrefBusy}
+                    onCheckedChange={toggleEmailPref}
                   />
                 </div>
               </div>
@@ -247,9 +344,9 @@ export function UserAccount() {
               ) : (
                 <span className="text-muted-foreground">尚未绑定 Telegram</span>
               )}
-              {tgInfo?.bind_url && (
+              {tgLink && (
                 <a
-                  href={tgInfo.bind_url}
+                  href={tgLink}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="ml-3 text-primary hover:underline"
@@ -257,7 +354,15 @@ export function UserAccount() {
                   打开绑定链接
                 </a>
               )}
+              {tgLink && <Button className="ml-2" variant="outline" size="sm" onClick={async () => {
+                if (await copyText(tgLink)) toast.success('已复制')
+                else toast.error('复制失败，请手动复制')
+              }}>复制链接</Button>}
             </div>
+            {tgInfo?.bound && <div className="flex flex-wrap items-center gap-3">
+              <Label className="flex items-center gap-1.5"><Switch checked={Boolean(tgInfo.notify_expiry)} disabled={tgBusy} onCheckedChange={v => saveTgPref('notify_expiry', v)} />到期提醒</Label>
+              <Label className="flex items-center gap-1.5"><Switch checked={Boolean(tgInfo.notify_traffic)} disabled={tgBusy} onCheckedChange={v => saveTgPref('notify_traffic', v)} />流量不足提醒</Label>
+            </div>}
             <div className="flex items-center gap-2">
               {tgInfo?.bound ? (
                 <Button
@@ -275,7 +380,7 @@ export function UserAccount() {
                   解除绑定
                 </Button>
               ) : (
-                <Button variant="outline" size="sm" onClick={generateTgBind}>
+                <Button variant="outline" size="sm" disabled={tgBusy} onClick={generateTgBind}>
                   生成绑定链接
                 </Button>
               )}
@@ -293,8 +398,10 @@ export function UserAccount() {
           <CardDescription>如发现异常登录，可立即吊销对应设备会话</CardDescription>
         </CardHeader>
         <CardContent>
-          {sessions.length === 0 ? (
-            <p className="text-xs text-muted-foreground">当前仅本设备在线</p>
+          {sessionsLoading ? <p role="status">正在读取登录设备…</p> : sessionsError ? (
+            <div className="flex items-center gap-2"><p role="alert">{sessionsError}</p><Button variant="outline" size="sm" onClick={loadExtras}>重试</Button></div>
+          ) : sessions.length === 0 ? (
+            <p className="text-xs text-muted-foreground">没有可显示的登录设备</p>
           ) : (
             <div className="divide-y divide-border">
               {sessions.map((s) => (

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { AdminUpstreamOverview56 } from "./AdminUpstreamOverview56"
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Activity,
@@ -19,6 +20,7 @@ import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { MultiSelectFilter, type MultiOption } from '@/components/shared/MultiSelectFilter'
+import { UserAnalysis, type OverviewRange } from './UserAnalysis'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
 
 interface OverviewStats {
@@ -40,7 +42,11 @@ interface PackageStat {
   orders?: number
   revenue?: number
   traffic?: number
-  active_users?: number
+  buckets?: number
+  holders?: number
+  active_buckets?: number
+  quota?: number
+  expiring_7d?: number
 }
 
 type Dimension = 'users' | 'packages' | 'nodes' | 'machines'
@@ -135,8 +141,9 @@ function AnalysisChart({ lines }: { lines: Line[] }) {
 }
 export function AdminOverview() {
   const navigate = useNavigate()
-  const [tab, setTab] = useState<'overview' | 'analysis'>('overview')
-  const [ovRange, setOvRange] = useState<'7d' | '30d'>('7d')
+  const [tab, setTab] = useState<'overview' | 'analysis' | 'user'>('overview')
+  const [ovRange, setOvRange] = useState<OverviewRange>('7d')
+  const [overviewRange, setOverviewRange] = useState<OverviewRange>()
   const [overview, setOverview] = useState<OverviewStats | null>(null)
   const [pkgStats, setPkgStats] = useState<PackageStat[]>([])
   const [dist, setDist] = useState<Record<string, number>>({})
@@ -145,6 +152,9 @@ export function AdminOverview() {
   const [alerts, setAlerts] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [userRefresh, setUserRefresh] = useState(0)
+  const [packageError, setPackageError] = useState(false)
+  const loadSequence = useRef(0)
 
   // 用量分析筛选
   const [period, setPeriod] = useState<Period>('30d')
@@ -165,7 +175,8 @@ export function AdminOverview() {
   const [usageSort, setUsageSort] = useState<'total' | 'up' | 'down'>('total')
   const [usageLoading, setUsageLoading] = useState(false)
 
-  const loadOverview = async (r: '7d' | '30d' = ovRange) => {
+  const loadOverview = async (r: OverviewRange = ovRange) => {
+    const seq = ++loadSequence.current
     setLoading(true)
     setError('')
     try {
@@ -180,13 +191,13 @@ export function AdminOverview() {
         apiList<any>('/api/admin/servers'),
         apiList<{ id: number; name: string }>('/api/admin/stats/usage/packages'),
       ])
-      if (ov.status === 'fulfilled') setOverview(ov.value || {})
+      if (seq !== loadSequence.current) return
+      if (ov.status === 'fulfilled') { setOverview(ov.value || {}); setOverviewRange(r) }
       else throw ov.reason
-      if (pkgs.status === 'fulfilled') setPkgStats(pkgs.value)
-      if (distRes.status === 'fulfilled' && distRes.value?.distribution) {
-        setDist(distRes.value.distribution)
-      }
-      if (trRes.status === 'fulfilled') setTrafficSeries(trRes.value)
+      setPackageError(pkgs.status !== 'fulfilled')
+      setPkgStats(pkgs.status === 'fulfilled' ? pkgs.value : [])
+      setDist(distRes.status === 'fulfilled' ? distRes.value?.distribution ?? {} : {})
+      setTrafficSeries(trRes.status === 'fulfilled' ? trRes.value : [])
       if (monSrvs.status === 'fulfilled') {
         const list = monSrvs.value
         setMonitorSummary({
@@ -199,15 +210,18 @@ export function AdminOverview() {
         setUserOpts(usageOptions(us.value))
       }
       if (srvs.status === 'fulfilled') {
-        setMachineOpts(srvs.value.map((s: any) => ({ value: String(s.id), label: s.name })))
+        const machines = srvs.value.map((s: any) => ({ value: String(s.id), label: s.name }))
+        const local = monSrvs.status === 'fulfilled' ? monSrvs.value.find((s: any) => s.id === 0 && s.local) : undefined
+        if (local && !machines.some((m: MultiOption) => m.value === '0')) machines.unshift({ value: '0', label: local.name || '面板本机' })
+        setMachineOpts(machines)
       }
       if (pkgList.status === 'fulfilled') {
         setPackageOpts(usageOptions(pkgList.value))
       }
     } catch (e: any) {
-      setError(e?.message || '加载运营工作台失败')
+      if (seq === loadSequence.current) setError(e?.message || '加载运营工作台失败')
     } finally {
-      setLoading(false)
+      if (seq === loadSequence.current) setLoading(false)
     }
   }
 
@@ -221,9 +235,7 @@ export function AdminOverview() {
         ? '机器逐用户采样目前只支持近 7 天、近 30 天，请切换时间范围。'
         : dimension === 'machines' && (selectedUsers.length || selectedPackages.length)
           ? '机器统计目前不支持与用户或套餐筛选做交集，清除此两项后再查看机器。'
-          : dimension === 'machines' && (selectedMachines.length === 0 || selectedMachines.length > 8)
-            ? '请选择 1 至 8 台机器比较采样。'
-            : dimension !== 'machines' && selectedMachines.length
+          : dimension !== 'machines' && selectedMachines.length
               ? '机器采样不等于业务扣量。清除机器筛选后可查看用户或套餐统计。'
               : selectedUsers.length > 100 || selectedPackages.length > 100
                 ? '一次最多比较 100 个用户或套餐，请缩小选项范围。'
@@ -231,6 +243,7 @@ export function AdminOverview() {
 
   useEffect(() => {
     loadOverview(ovRange)
+    return () => { loadSequence.current++ }
   }, [ovRange]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -258,34 +271,52 @@ export function AdminOverview() {
         }
       }
       if (dimension === 'machines') {
-        const settled = await Promise.allSettled(selectedMachines.map((id) => {
-          const params = new URLSearchParams({ server: id, days: period === '7d' ? '7' : '30' })
-          return apiGet<MachineUsageResponse>(`/api/admin/stats/usage/machine?${params}`, options)
-        }))
+        const all = selectedMachines.length === 0
+        const names = new Map(machineOpts.map(item => [item.value, item.label]))
+        let ids = selectedMachines
+        if (all) {
+          const list = await apiList<{id:number;name:string}>('/api/admin/servers', options)
+          ids = list.filter(s => Number.isSafeInteger(s.id) && s.id >= 0).map(s => {
+            const id = String(s.id)
+            names.set(id, s.name || `#${id}`)
+            return id
+          })
+          if (names.has('0') && !ids.includes('0')) ids.unshift('0')
+          ids = [...new Set(ids)]
+        }
+        if (!ids.length) return { rows: [], lines: [], daily: [], range: period === '7d' ? '近 7 天' : '近 30 天', coverage: '暂无已配置、可供比较的机器。' }
         const rows: UsageRow[] = []
-        const lines: Line[] = []
+        const recordedLines: Line[] = []
         let firstResponse: MachineUsageResponse | undefined
         let failed = 0
         let noSamples = 0
         const dayOf = (value: number) => new Date(value * 1000).toLocaleDateString('sv-SE')
-        settled.forEach((res, i) => {
-          if (res.status !== 'fulfilled' || !res.value?.report) { failed++; return }
-          firstResponse ||= res.value
-          const { report } = res.value
-          if (!report.coverage_start) { noSamples++; return }
-          const id = selectedMachines[i]
-          const name = machineOpts.find((option) => option.value === id)?.label || `#${id}`
-          const up = Number(report.up)
-          const down = Number(report.down)
-          rows.push({ id: Number(id), name, up, down, total: up + down })
-          lines.push({ name, days: report.days || [] })
-        })
-        if (!firstResponse) throw new Error('读取机器用量失败')
+        for (let offset=0; offset<ids.length && !request.signal.aborted; offset+=4) {
+          const batch = ids.slice(offset,offset+4)
+          const settled = await Promise.allSettled(batch.map(id => {
+            const params = new URLSearchParams({ server: id, days: period === '7d' ? '7' : '30' })
+            return apiGet<MachineUsageResponse>(`/api/admin/stats/usage/machine?${params}`, options)
+          }))
+          settled.forEach((res,i) => {
+            if (res.status !== 'fulfilled' || !res.value?.report) { failed++; return }
+            const { report } = res.value
+            firstResponse ||= res.value
+            if (!report.coverage_start) { noSamples++; return }
+            const up = Number(report.up), down = Number(report.down)
+            if (!Number.isFinite(up) || !Number.isFinite(down)) { failed++; return }
+            const id = batch[i], name = names.get(id) || `#${id}`
+            rows.push({ id: Number(id), name, up, down, total: up + down })
+            recordedLines.push({ name, days: report.days || [] })
+          })
+        }
+        if (!firstResponse || failed === ids.length) throw new Error('读取机器用量失败，请重试')
+        const daily = addRecordedDays(recordedLines)
+        const aggregate = recordedLines.length > 6
         return {
-          rows, lines, daily: addRecordedDays(lines),
+          rows, lines: aggregate ? [{ name: '已采样机器合计', days: daily }] : recordedLines, daily,
           range: joinDate(dayOf(firstResponse.from), dayOf(firstResponse.to)),
           coverage: `机器用户归因采样保留 ${firstResponse.retention_days} 天，不是网卡或厂商计费数据。`,
-          note: [failed ? `${failed} 台读取失败` : '', noSamples ? `${noSamples} 台无采样` : ''].filter(Boolean).join('；'),
+          note: [all ? `已查询全部 ${ids.length} 台机器` : '', failed ? `${failed} 台读取失败，未计入合计` : '', noSamples ? `${noSamples} 台无采样，不按零计` : '', aggregate ? '曲线显示已采样机器合计，排行榜保留每台机器' : ''].filter(Boolean).join('；'),
         }
       }
 
@@ -369,20 +400,21 @@ export function AdminOverview() {
         </div>
         <div className="flex items-center gap-2">
           <div className="flex items-center gap-1 rounded-md border border-border bg-muted/60 p-0.5 text-xs">
-            {(['7d', '30d'] as const).map((r) => (
+            {(['7d', '14d', '30d', '90d'] as const).map((r) => (
               <button
                 key={r}
                 type="button"
                 onClick={() => setOvRange(r)}
+                aria-pressed={ovRange === r}
                 className={`rounded px-2 py-1 font-medium ${
                   ovRange === r ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground'
                 }`}
               >
-                {r === '7d' ? '近 7 天' : '近 30 天'}
+                近 {r.slice(0,-1)} 天
               </button>
             ))}
           </div>
-          <Button variant="outline" size="sm" onClick={() => loadOverview(ovRange)}>
+          <Button variant="outline" size="sm" onClick={() => { if (tab === 'user') setUserRefresh(v=>v+1); else loadOverview(ovRange) }}>
             <RefreshCw className="h-3.5 w-3.5" /> 刷新
           </Button>
         </div>
@@ -392,9 +424,12 @@ export function AdminOverview() {
         <TabsList>
           <TabsTrigger value="overview">总览</TabsTrigger>
           <TabsTrigger value="analysis">用量分析</TabsTrigger>
+          <TabsTrigger value="user">用户分析</TabsTrigger>
         </TabsList>
 
         <TabsContent value="overview" className="space-y-4">
+          <AdminUpstreamOverview56 />
+          {error ? <ErrorState message={error} onRetry={()=>loadOverview(ovRange)} /> : overviewRange !== ovRange ? <LoadingState text="加载所选时段数据…" /> : <>
           {alerts.length > 0 && (
             <Card className="border-amber-500/40 bg-amber-500/5 p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -450,7 +485,7 @@ export function AdminOverview() {
 
             <Card className="p-4">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>{ovRange === '7d' ? '近 7 天' : '近 30 天'}流量</span>
+                <span>近 {ovRange.slice(0,-1)} 天流量</span>
                 <Activity className="h-4 w-4" />
               </div>
               <div className="mt-2 text-xl font-semibold tabular-nums">
@@ -463,7 +498,7 @@ export function AdminOverview() {
 
             <Card className="p-4">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>{ovRange === '7d' ? '近 7 天' : '近 30 天'}积分收入</span>
+                <span>近 {ovRange.slice(0,-1)} 天积分收入</span>
                 <CreditCard className="h-4 w-4" />
               </div>
               <div className="mt-2 text-xl font-semibold tabular-nums">
@@ -479,7 +514,7 @@ export function AdminOverview() {
             <Card className="lg:col-span-7">
               <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0">
                 <div>
-                  <CardTitle>上下行流量趋势（{ovRange === '7d' ? '近 7 天' : '近 30 天'}）</CardTitle>
+                  <CardTitle>上下行流量趋势（近 {ovRange.slice(0,-1)} 天）</CardTitle>
                   <CardDescription>按日统计上行与下行真实流量走势</CardDescription>
                 </div>
                 <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
@@ -542,12 +577,12 @@ export function AdminOverview() {
                 <CardDescription>按商品汇总历史订单、积分收入与累计流量</CardDescription>
               </CardHeader>
               <CardContent>
-                {pkgStats.length > 0 ? (() => {
-                  const maxRev = Math.max(1, ...pkgStats.map((p) => p.revenue || 0))
+                {packageError ? <ErrorState message="读取套餐经营统计失败" onRetry={()=>loadOverview(ovRange)} /> : pkgStats.length > 0 ? (() => {
+                  const totalRevenue = pkgStats.reduce((sum,p) => sum + (p.revenue ?? 0), 0)
                   return (
                     <div className="space-y-3 text-xs">
                       {pkgStats.map((p) => {
-                        const pct = Math.round(((p.revenue || 0) / maxRev) * 100)
+                        const pct = totalRevenue > 0 && p.revenue != null ? p.revenue / totalRevenue * 100 : null
                         return (
                           <div key={p.package_id} className="space-y-1">
                             <div className="flex items-center justify-between gap-2">
@@ -559,9 +594,10 @@ export function AdminOverview() {
                                 {p.orders ?? 0} 单 · <strong className="text-foreground">{p.revenue ?? 0}</strong> 积分 · {fmtBytes(p.traffic ?? 0)}
                               </span>
                             </div>
-                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                              <div className="h-full rounded-full bg-foreground/75" style={{ width: `${pct}%` }} />
-                            </div>
+                            <p className="text-muted-foreground">收入占比：{pct == null ? '—' : pct.toLocaleString('zh-CN',{maximumFractionDigits:1}) + '%'} · 份均用量：{p.buckets && p.traffic != null ? fmtBytes(p.traffic / p.buckets) : '—'}</p>
+                            {pct != null && <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted" aria-hidden>
+                              <div className="h-full rounded-full bg-foreground/75" style={{ width: `${Math.min(100,Math.max(0,pct))}%` }} />
+                            </div>}
                           </div>
                         )
                       })}
@@ -600,8 +636,12 @@ export function AdminOverview() {
               ))}
             </CardContent>
           </Card>
+          </>}
         </TabsContent>
 
+        <TabsContent value="user">
+          <UserAnalysis range={ovRange} packages={packageOpts} refresh={userRefresh} />
+        </TabsContent>
         <TabsContent value="analysis" className="space-y-4">
           <Card className="p-4">
             <div className="ops88-filters">

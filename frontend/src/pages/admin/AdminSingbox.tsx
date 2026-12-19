@@ -76,10 +76,10 @@ interface SbTls {
   name: string
   mode: string
   server_name?: string
+  server_id?: number
+  server_json?: string
+  client_json?: string
   cert_id?: number
-  public_key?: string
-  private_key?: string
-  short_id?: string
   ech_enabled?: boolean
   ech_public_name?: string
   insecure?: boolean
@@ -220,18 +220,48 @@ export function AdminSingbox() {
     load()
   }, [])
 
-  const loadPreview = async () => {
-    setPreviewJson('正在生成配置预览…')
-    try {
-      const raw = await apiGetRaw<any>(`/api/admin/sb/preview?server_id=${previewServer}`)
-      setPreviewJson(typeof raw === 'string' ? raw : JSON.stringify(raw, null, 2))
-    } catch (e: any) {
-      setPreviewJson(e?.message || '加载配置预览失败')
-    }
+  const previewEpoch=useRef(0)
+  const [previewCheck,setPreviewCheck]=useState<{ok:boolean;stage?:string;warnings?:string[]}|null>(null)
+  const [previewBusy,setPreviewBusy]=useState(false)
+  const [rebuildConfirm,setRebuildConfirm]=useState(false)
+  const [rebuildBusy,setRebuildBusy]=useState(false)
+  const [removeTls,setRemoveTls]=useState<SbTls|null>(null)
+  const [syncState,setSyncState]=useState<Record<string,{state?:string;at?:number}>>({})
+  const [syncBusy,setSyncBusy]=useState(false)
+  const refreshSync = async () => {
+    setSyncBusy(true)
+    try{setSyncState(await apiGet<Record<string,{state?:string;at?:number}>>('/api/admin/sb/sync-status')||{})}
+    catch{toast.error('无法读取同步状态。')}
+    finally{setSyncBusy(false)}
   }
 
+  const submitLock=useRef(false)
+  const loadPreview = async () => {
+    const request=++previewEpoch.current
+    setPreviewJson('正在生成配置预览…')
+    try {
+      const raw = await apiGetRaw<unknown>(`/api/admin/sb/preview?server_id=${previewServer}`)
+      const data=typeof raw==='string'?JSON.parse(raw):raw
+      const hide = /^(users?|uuid|password|passwd|psk|secret|relaysecret|key|privatekey|keypassword|presharedkey|token|authorization|headers|userpassword|shortid)$/i
+      if(request===previewEpoch.current)setPreviewJson(JSON.stringify(data,(key,val)=>hide.test(key.replace(/[_-]/g,''))?'已隐藏':val,2))
+    } catch {
+      if(request===previewEpoch.current)setPreviewJson('加载配置预览失败')
+    }
+  }
+  const runPreviewCheck = async () => {
+    const request=previewEpoch.current
+    setPreviewBusy(true);setPreviewCheck(null)
+    try {
+      const result=await apiGet<{ok:boolean;stage?:string;warnings?:string[]}>(`/api/admin/sb/check?server_id=${previewServer}`)
+      if(typeof result?.ok!=='boolean')throw new Error()
+      if(request===previewEpoch.current)setPreviewCheck(result)
+    }catch{toast.error('未能读取配置校验结果。')}
+    finally{setPreviewBusy(false)}
+  }
   useEffect(() => {
-    if (tab === 'preview') loadPreview()
+    setPreviewCheck(null)
+    if (tab === 'preview') void loadPreview()
+    return ()=>{previewEpoch.current++}
   }, [tab, previewServer])
 
   const openInboundDrawer = (item?: SbInbound) => {
@@ -256,12 +286,16 @@ export function AdminSingbox() {
     setDrawerType('inbound')
   }
 
+  const tlsSni=(item:SbTls)=>String(readOptions(item.server_json).server_name||item.server_name||'')
+  const tlsEditable=(item:SbTls)=>{
+    if(item.mode!=='tls'||!item.cert_id)return false
+    const srv=readOptions(item.server_json),cli=readOptions(item.client_json)
+    if(srv.enabled!==true||cli.insecure===true||cli.utls?.enabled===false)return false
+    return Object.keys(srv).every(k=>['enabled','server_name','alpn','min_version','max_version','ech'].includes(k)) &&
+      Object.keys(cli).every(k=>['insecure','utls','ech'].includes(k))
+  }
   const openTlsDrawer = (item?: SbTls) => {
-    setTlsForm(
-      item
-        ? { ...item }
-        : { name: '', mode: 'reality', server_name: 'www.microsoft.com', ech_enabled: false },
-    )
+    setTlsForm(item?{...item,server_name:tlsSni(item)}:{name:'',mode:'tls',server_name:'',ech_enabled:false,server_id:0})
     setDrawerType('tls')
   }
 
@@ -313,25 +347,28 @@ export function AdminSingbox() {
     }
   }
   const saveTls = async () => {
-    if (!tlsForm.name?.trim()) {
-      toast.error('请填写 TLS 名称')
-      return
+    if(submitLock.current)return
+    if(tlsForm.id&&!tlsEditable(tlsForm as SbTls)) return
+    if(!tlsForm.name?.trim()||!tlsForm.server_name?.trim()||!tlsForm.cert_id) return toast.error('请填写 TLS 名称、SNI 并选择托管证书。')
+    const selected=certs.find(c=>c.id===tlsForm.cert_id)
+    if(!selected||selected.decrypt_failed||selected.status==='expired')return toast.error('请选择有效且可读取的证书。')
+    const srv=readOptions(tlsForm.server_json),cli=readOptions(tlsForm.client_json)
+    const payload={
+      name:tlsForm.name.trim(),server_name:tlsForm.server_name.trim(),cert_id:tlsForm.cert_id,
+      server_id:tlsForm.server_id||0,insecure:false,ech_enabled:!!tlsForm.ech_enabled,
+      ...(Array.isArray(srv.alpn)?{alpn:srv.alpn}:{}),...(srv.min_version?{min_version:srv.min_version}:{}),
+      ...(srv.max_version?{max_version:srv.max_version}:{}),...(cli.utls?.fingerprint?{fingerprint:cli.utls.fingerprint}:{}),
     }
-    setSaving(true)
+    submitLock.current=true;setSaving(true)
     try {
-      if (tlsForm.id) {
-        await apiPut(`/api/admin/sb/tls/${tlsForm.id}`, tlsForm)
-      } else {
-        await apiPost('/api/admin/sb/tls', tlsForm)
-      }
+      const result=tlsForm.id
+        ? await apiPut<SbTls>(`/api/admin/sb/tls/cert/${tlsForm.id}`,payload)
+        : await apiPost<SbTls>('/api/admin/sb/tls/cert',payload)
+      if(!result?.id||(tlsForm.id&&result.id!==tlsForm.id))return toast.error('未确认保存结果，请刷新 TLS 列表核对。')
       toast.success('TLS 配置已保存')
-      setDrawerType(null)
-      load()
-    } catch (e: any) {
-      toast.error(e?.message || '保存失败')
-    } finally {
-      setSaving(false)
-    }
+      setTlsForm({});setDrawerType(null);await load()
+    }catch{toast.error('保存 TLS 配置失败。请检查证书与 SNI。')}
+    finally{submitLock.current=false;setSaving(false)}
   }
 
   const saveEgress = async () => {
@@ -375,30 +412,12 @@ export function AdminSingbox() {
     }
   }
 
-  const genRealityKeypair = async () => {
-    try {
-      const kp = await apiPost<{ public_key: string; private_key: string; short_id?: string }>(
-        '/api/admin/sb/reality-keypair',
-      )
-      setTlsForm((prev) => ({
-        ...prev,
-        public_key: kp.public_key,
-        private_key: kp.private_key,
-        short_id: kp.short_id || prev.short_id,
-      }))
-      toast.success('已生成 Reality 密钥对')
-    } catch (e: any) {
-      toast.error(e?.message || '生成失败')
-    }
-  }
-
   const triggerRebuild = async () => {
-    try {
-      await apiPost('/api/admin/rebuild')
-      toast.success('已触发全量配置重建与下发')
-    } catch (e: any) {
-      toast.error(e?.message || '下发失败')
-    }
+    if(submitLock.current)return
+    submitLock.current=true;setRebuildBusy(true)
+    try {await apiPost('/api/admin/rebuild');toast.success('已触发配置重建；请核对同步状态。');setRebuildConfirm(false)}
+    catch{toast.error('未能确认配置重建。')}
+    finally{submitLock.current=false;setRebuildBusy(false)}
   }
 
   if (loading && inbounds.length === 0 && tlsList.length === 0) {
@@ -407,10 +426,19 @@ export function AdminSingbox() {
   if (error && inbounds.length === 0) return <ErrorState message={error} onRetry={load} />
 
   const serverMap = new Map(servers.map((s) => [s.id, s.name]))
+  const inboundServerName = (id: number) => id === 0 ? '面板本机' : serverMap.get(id) || `服务器 #${id}（未找到配置）`
   const tlsMap = new Map(tlsList.map((t) => [t.id, t.name]))
   const egressMap = new Map(egresses.map((e) => [e.id, e]))
 
-  const visibleInbounds = inbounds.filter(i => (inboundScope===null || (i.server_id||0)===inboundScope) && (!inboundSearch.trim() || [i.tag,i.type,serverMap.get(i.server_id||0)].some(x=>String(x||'').toLowerCase().includes(inboundSearch.trim().toLowerCase()))))
+  const visibleInbounds = inbounds.filter(i => (inboundScope===null || (i.server_id||0)===inboundScope) && (!inboundSearch.trim() || [i.tag,i.type,inboundServerName(i.server_id||0)].some(x=>String(x||'').toLowerCase().includes(inboundSearch.trim().toLowerCase()))))
+  const inboundByServer = new Map<number, SbInbound[]>()
+  for (const item of visibleInbounds) {
+    const id = item.server_id || 0
+    const bucket = inboundByServer.get(id) || []
+    bucket.push(item)
+    inboundByServer.set(id, bucket)
+  }
+  const visibleServerGroups = [...new Set([0, ...servers.map(s => s.id), ...inboundByServer.keys()])].filter(id => inboundByServer.has(id))
   const trace = (ib: SbInbound) => {
     const labels: string[] = [], seen=new Set<number>()
     let row:SbInbound|undefined=ib
@@ -528,20 +556,7 @@ export function AdminSingbox() {
           >
             <Compass className="h-3.5 w-3.5" /> 配置向导
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={async () => {
-              try {
-                const res = await apiGet<any>('/api/admin/sb/check')
-                toast.success(res?.ok === false ? `配置校验发现问题：${res?.error || '请查看预览'}` : 'sing-box 配置校验通过')
-              } catch (e: any) {
-                toast.error(e?.message || '配置校验失败')
-              }
-            }}
-          >
-            <CheckCircle2 className="h-3.5 w-3.5" /> 校验配置
-          </Button>
+          <Button variant="outline" size="sm" onClick={()=>{setPreviewServer(inboundScope??0);setTab('preview')}}><CheckCircle2 className="h-3.5 w-3.5"/> 校验配置</Button>
           <Button
             variant="outline"
             size="sm"
@@ -556,7 +571,7 @@ export function AdminSingbox() {
           >
             合规检测
           </Button>
-          <Button variant="outline" size="sm" onClick={triggerRebuild}>
+          <Button variant="outline" size="sm" onClick={()=>setRebuildConfirm(true)}>
             <ShieldCheck className="h-3.5 w-3.5" /> 重建下发
           </Button>
           <Button variant="outline" size="icon" onClick={load} aria-label="刷新">
@@ -599,11 +614,17 @@ export function AdminSingbox() {
               }
             />
           ) : (
-            <Card className="divide-y divide-border">
-              {visibleInbounds.map((item) => (
+            <div className="space-y-3">
+              {visibleServerGroups.map(serverId => (
+                <Card role="region" aria-label={inboundServerName(serverId)} key={serverId} className="divide-y divide-border">
+                  <div className="flex flex-wrap items-center gap-2 bg-muted/50 px-3 py-2">
+                    <h2 className="min-w-0 break-words text-sm font-semibold">{inboundServerName(serverId)}</h2>
+                    <Badge variant="outline" className="ml-auto tabular-nums">{inboundByServer.get(serverId)!.length} 个入站</Badge>
+                  </div>
+              {inboundByServer.get(serverId)!.map((item) => (
                 <div
                   key={item.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
                 >
                   <div className="flex min-w-0 items-center gap-3">
                     <Checkbox
@@ -622,13 +643,6 @@ export function AdminSingbox() {
                         <span className="text-sm font-semibold">{item.tag}</span>
                         <Badge variant="outline">{(item.type || 'unknown').toUpperCase()}</Badge>
                         <span className="font-mono text-muted-foreground">:{item.listen_port}</span>
-                        {item.server_id ? (
-                          <Badge variant="default">
-                            {serverMap.get(item.server_id) || `服务器 #${item.server_id}`}
-                          </Badge>
-                        ) : (
-                          <Badge variant="default">面板本机</Badge>
-                        )}
                         {item.tls_id ? (
                           <Badge variant="info">
                             TLS: {tlsMap.get(item.tls_id) || `#${item.tls_id}`}
@@ -661,14 +675,21 @@ export function AdminSingbox() {
                         </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
+                        <DropdownMenuItem onSelect={() => navigate(`/admin/setup?from=singbox&inbound=${item.id}`)}>
+                          <Compass className="h-3.5 w-3.5" /> 打开此入站的配置向导
+                        </DropdownMenuItem>
+                        {!!item.server_id&&servers.some(s=>s.id===item.server_id)&&<DropdownMenuItem onSelect={()=>navigate(`/admin/setup?from=singbox&inbound=${item.id}`)}>向导编辑</DropdownMenuItem>}
                         <DropdownMenuItem onClick={() => cloneInboundDisabled(item)}>
                           <Copy className="h-3.5 w-3.5" /> 克隆（默认停用）
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           onClick={async () => {
                             try {
-                              await apiPost(`/api/admin/sb/inbounds/${item.id}/tls-check`)
-                              toast.success('TLS 探测通过')
+                              const result=await apiPost<{status:string}>(`/api/admin/sb/inbounds/${item.id}/tls-check`,{})
+                              if(result?.status==='ok')toast.success('TLS 探测通过')
+                              else if(result?.status==='skipped')toast.error('此入站不适用 TCP TLS 检测，已跳过。')
+                              else if(result?.status==='warning')toast.error('TLS 探测完成，但证书或连接存在警告。')
+                              else toast.error('TLS 探测未通过。')
                             } catch (e: any) {
                               toast.error(e?.message || 'TLS 探测失败')
                             }
@@ -688,7 +709,9 @@ export function AdminSingbox() {
                   </div>
                 </div>
               ))}
-            </Card>
+                </Card>
+              ))}
+            </div>
           )}
         </TabsContent>
 
@@ -712,26 +735,18 @@ export function AdminSingbox() {
                       {t.ech_enabled && <Badge variant="info">ECH</Badge>}
                     </div>
                     <div className="mt-1 truncate text-muted-foreground">
-                      SNI: {t.server_name || '—'}
+                      SNI: {tlsSni(t) || '—'}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <Button variant="outline" size="sm" onClick={() => openTlsDrawer(t)}>
-                      编辑
+                      {tlsEditable(t)?'编辑':'详情'}
                     </Button>
                     <Button
                       variant="ghost"
                       size="icon"
                       aria-label={`删除 TLS ${t.name}`}
-                      onClick={async () => {
-                        try {
-                          await apiDelete(`/api/admin/sb/tls/${t.id}`)
-                          toast.success('已删除 TLS 配置')
-                          load()
-                        } catch (e: any) {
-                          toast.error(e?.message || '删除失败')
-                        }
-                      }}
+                      onClick={()=>setRemoveTls(t)}
                     >
                       <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
                     </Button>
@@ -769,6 +784,15 @@ export function AdminSingbox() {
             </>}
           </Card>
 
+          <Card className="space-y-2 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-sm font-semibold">配置同步状态</h2><Button size="sm" variant="outline" disabled={syncBusy} onClick={refreshSync}>读取同步状态</Button></div>
+            <ul className="grid gap-2 text-sm sm:grid-cols-2">
+              {[{id:0,name:'面板本机'},...servers].map(server=>{
+                const state=syncState[String(server.id)]?.state
+                return <li key={server.id} className="flex justify-between gap-2 rounded border px-3 py-2"><span>{server.name}</span><span>{state==='pending'?'待下发':state==='running'?'下发中':state==='ok'?'已同步':state==='failed'?'下发失败':'暂无同步记录'}</span></li>
+              })}
+            </ul>
+          </Card>
           {egresses.length>0 && <div className="flex flex-wrap items-center gap-3 text-sm"><label className="flex items-center gap-2"><Checkbox checked={egresses.every(eg=>selectedEgressIds.includes(eg.id))} onCheckedChange={on=>setSelectedEgressIds(on?egresses.map(eg=>eg.id):[])}/>全选出口</label>{selectedEgressIds.length>0&&<><Button size="sm" variant="ghost" onClick={()=>setSelectedEgressIds([])}>清除出口选择</Button><Button size="sm" variant="outline" onClick={()=>askBatch('egress-remove',selectedEgressIds)}>删除所选出口（{selectedEgressIds.length}）</Button></>}</div>}
           {egresses.length > 0 && (
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -815,12 +839,15 @@ export function AdminSingbox() {
         {/* 4. 配置预览 */}
         <TabsContent value="preview">
           <Card className="p-4 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="flex items-center gap-2 text-xs text-muted-foreground">预览服务器<Select aria-label="预览服务器" value={previewServer} onChange={e=>setPreviewServer(Number(e.target.value))}><option value="0">面板本机</option>{servers.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</Select></label>
+              <Button variant="outline" size="sm" disabled={previewBusy} onClick={runPreviewCheck}>校验所选服务器</Button>
               <Button variant="outline" size="sm" onClick={loadPreview}>
                 <RefreshCw className="h-3.5 w-3.5" /> 重新生成
               </Button>
             </div>
+            {previewCheck&&<div role="status" className="space-y-1 text-sm"><p>{previewCheck.stage==='no-binary'?'只完成结构检查，未执行 sing-box 校验。':previewCheck.ok?'所选服务器配置校验通过。':'所选服务器配置未通过校验。'}</p>{previewCheck.warnings?.map((warning,i)=><p key={i}>{warning}</p>)}</div>}
+            <p className="text-xs text-muted-foreground">用于查看配置结构，凭据和密钥字段已隐藏。</p>
             <pre className="max-h-[65dvh] overflow-auto rounded-md bg-muted p-3 font-mono text-xs leading-relaxed">
               {previewJson}
             </pre>
@@ -828,6 +855,14 @@ export function AdminSingbox() {
         </TabsContent>
       </Tabs>
 
+      <ConfirmDialog open={!!removeTls} onOpenChange={o=>{if(!o&&!submitLock.current)setRemoveTls(null)}} title={`确认删除 TLS「${removeTls?.name||''}」？`} description="已被入站引用的 TLS 配置不会删除。" confirmText="确认删除" destructive loading={saving} onConfirm={async()=>{
+        if(!removeTls||submitLock.current)return
+        submitLock.current=true;setSaving(true)
+        try{await apiDelete(`/api/admin/sb/tls/${removeTls.id}`);setRemoveTls(null);toast.success('已删除 TLS 配置');await load()}
+        catch{toast.error('删除失败，请检查是否仍被入站引用。')}
+        finally{submitLock.current=false;setSaving(false)}
+      }}/>
+      <ConfirmDialog open={rebuildConfirm} onOpenChange={open=>{if(!submitLock.current)setRebuildConfirm(open)}} title="确认重建并下发全量配置？" description="此操作影响所有已纳管服务器，可能短暂影响连接。" confirmText="确认重建" loading={rebuildBusy} onConfirm={triggerRebuild}/>
       <ConfirmDialog open={removeIds.length>0} onOpenChange={o=>{if(!o&&!batchLock.current)setRemoveIds([])}} destructive={batchAction.endsWith('remove')} loading={removing}
         title={`确认${batchAction==='enable'?'启用':batchAction==='disable'?'停用':'删除'} ${removeIds.length} 个${batchAction==='egress-remove'?'代理出口':'入站'}？`}
         description={batchAction==='egress-remove'?'正在被入站使用的出口不会删除。':'此操作可能影响所选入站关联的节点或中转，包括其他筛选结果中的选项。'}
@@ -886,84 +921,33 @@ export function AdminSingbox() {
                     <Label htmlFor="tl-name">配置名称</Label>
                     <Input
                       id="tl-name"
+                      readOnly={!!tlsForm.id&&!tlsEditable(tlsForm as SbTls)}
                       value={tlsForm.name || ''}
                       onChange={(e) => setTlsForm({ ...tlsForm, name: e.target.value })}
                     />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="tl-mode">TLS 模式</Label>
-                    <Select
-                      id="tl-mode"
-                      value={tlsForm.mode || 'reality'}
-                      onChange={(e) => setTlsForm({ ...tlsForm, mode: e.target.value })}
-                    >
-                      <option value="reality">Reality</option>
-                      <option value="cert">证书中心引用</option>
-                      <option value="selfsigned">自签证书</option>
-                    </Select>
                   </div>
                   <div className="space-y-1.5 sm:col-span-2">
                     <Label htmlFor="tl-sni">SNI / 目标域名</Label>
                     <Input
                       id="tl-sni"
+                      readOnly={!!tlsForm.id&&!tlsEditable(tlsForm as SbTls)}
                       value={tlsForm.server_name || ''}
                       onChange={(e) => setTlsForm({ ...tlsForm, server_name: e.target.value })}
                     />
                   </div>
                 </div>
 
-                {tlsForm.mode === 'reality' && (
-                  <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold">Reality 密钥对</span>
-                      <Button variant="outline" size="sm" onClick={genRealityKeypair}>
-                        一键生成密钥对
-                      </Button>
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="tl-pub">Public Key</Label>
-                      <Input
-                        id="tl-pub"
-                        className="font-mono text-xs"
-                        value={tlsForm.public_key || ''}
-                        onChange={(e) => setTlsForm({ ...tlsForm, public_key: e.target.value })}
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="tl-priv">Private Key</Label>
-                      <Input
-                        id="tl-priv"
-                        className="font-mono text-xs"
-                        value={tlsForm.private_key || ''}
-                        onChange={(e) => setTlsForm({ ...tlsForm, private_key: e.target.value })}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {tlsForm.mode === 'cert' && (
-                  <div className="space-y-1.5">
-                    <Label htmlFor="tl-cert">选择证书中心证书</Label>
-                    <Select
-                      id="tl-cert"
-                      value={String(tlsForm.cert_id || 0)}
-                      onChange={(e) => setTlsForm({ ...tlsForm, cert_id: Number(e.target.value) })}
-                    >
-                      <option value="0">请选择托管证书…</option>
-                      {certs.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name} ({c.domain})
-                        </option>
-                      ))}
-                    </Select>
-                  </div>
-                )}
+                {tlsForm.id&&!tlsEditable(tlsForm as SbTls)?<p className="text-sm">这是旧版或高级 TLS 配置。此处只读，避免保存时覆盖现有密钥或自定义参数。</p>:<>
+                  <label className="grid gap-1 text-sm">配置归属<Select value={tlsForm.server_id||0} onChange={e=>setTlsForm(x=>({...x,server_id:Number(e.target.value)}))}><option value={0}>全局共享</option>{servers.map(server=><option key={server.id} value={server.id}>{server.name}</option>)}</Select></label>
+                  <label className="grid gap-1 text-sm">选择证书中心证书<Select value={tlsForm.cert_id||0} onChange={e=>setTlsForm(x=>({...x,cert_id:Number(e.target.value)}))}><option value={0}>请选择托管证书</option>{certs.filter(c=>!c.decrypt_failed&&c.status!=='expired').map(c=><option key={c.id} value={c.id}>{c.name} ({c.domain})</option>)}</Select></label>
+                  <p className="text-sm">保留系统证书验证。{tlsForm.ech_enabled?'已启用 ECH；保存时保留现有服务端密钥。':''}</p>
+                </>}
               </SheetBody>
               <SheetFooter>
                 <Button variant="outline" onClick={() => setDrawerType(null)}>
                   取消
                 </Button>
-                <Button onClick={saveTls} disabled={saving}>
+                <Button onClick={saveTls} disabled={saving||!!tlsForm.id&&!tlsEditable(tlsForm as SbTls)}>
                   {saving ? '保存中…' : '保存 TLS'}
                 </Button>
               </SheetFooter>
