@@ -72,7 +72,8 @@ func (a *API) handleAdminListServers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleAdminCreateServer(w http.ResponseWriter, r *http.Request) {
-	var sv store.Server
+	// Preserve the legacy default only when enabled is omitted.
+	sv := store.Server{Enabled: true}
 	if err := json.NewDecoder(r.Body).Decode(&sv); err != nil {
 		fail(w, http.StatusBadRequest, "请求格式错误")
 		return
@@ -97,7 +98,6 @@ func (a *API) handleAdminCreateServer(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	sv.Enabled = true
 	sv.Status = "unknown"
 	id, err := a.st.CreateServer(sv)
 	if err != nil {

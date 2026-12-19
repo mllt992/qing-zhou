@@ -470,6 +470,34 @@ func (a *API) handleAdminSaveSbTls(w http.ResponseWriter, r *http.Request) {
 	ok(w, sbTlsAPIView(saved))
 }
 
+func (a *API) handleAdminRenameSbTls(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	d.DisallowUnknownFields()
+	id := atoi(chi.URLParam(r, "id"))
+	if err := d.Decode(&req); err != nil || id <= 0 {
+		fail(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" || len([]rune(req.Name)) > 120 {
+		fail(w, http.StatusBadRequest, "名称须为 1–120 字")
+		return
+	}
+	found, err := a.st.RenameSbTls(id, req.Name)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "更新名称失败")
+		return
+	}
+	if !found {
+		fail(w, http.StatusNotFound, "配置不存在")
+		return
+	}
+	ok(w, J{"id": id})
+}
+
 // handleAdminReorderSbTls persists a new display order for the TLS list.
 // Body: {"ids":[...]} — TLS ids in the desired global order (the page groups by
 // machine but sort_order is global, so the client submits the whole list).
@@ -1772,6 +1800,34 @@ func (a *API) handleAdminSaveSbInbound(w http.ResponseWriter, r *http.Request) {
 	a.sbScheduleServer(append([]int64{n.ServerID}, a.landingServerIDs(n.UpstreamInboundID, oldUpstream)...)...)
 	saved, _ := a.st.GetSbInbound(newID)
 	ok(w, saved)
+}
+
+// PUT /api/admin/sb/inbounds/{id}/landing attaches a reviewed new landing
+// without replacing a different exit configured in the meantime.
+func (a *API) handleAdminAttachSbInboundLanding(w http.ResponseWriter, r *http.Request) {
+	sourceID := atoi(chi.URLParam(r, "id"))
+	var body struct {
+		LandingID int64 `json:"upstream_inbound_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || sourceID <= 0 || body.LandingID <= 0 || body.LandingID == sourceID {
+		fail(w, http.StatusBadRequest, "入口或落地无效")
+		return
+	}
+	if err := a.st.AttachSbInboundLanding(sourceID, body.LandingID); err != nil {
+		if errors.Is(err, store.ErrInboundLandingChanged) {
+			fail(w, http.StatusConflict, "入口或落地配置已改变，请刷新后重试")
+		} else if !failRelayTopology(w, err) {
+			fail(w, http.StatusInternalServerError, "绑定落地失败")
+		}
+		return
+	}
+	in, err := a.st.GetSbInbound(sourceID)
+	if err != nil || in == nil {
+		fail(w, http.StatusInternalServerError, "已保存但无法读取，请刷新确认")
+		return
+	}
+	a.sbScheduleServer(append([]int64{in.ServerID}, a.landingServerIDs(body.LandingID)...)...)
+	ok(w, J{"id": sourceID, "upstream_inbound_id": body.LandingID})
 }
 
 // landingServerIDs maps landing inbound id(s) to the server(s) hosting them, so

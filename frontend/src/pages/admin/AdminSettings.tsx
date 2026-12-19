@@ -88,6 +88,14 @@ const TOKEN_PRESETS = [
   { label: '日常运维', scopes: TOKEN_SCOPES.slice(0, 4) },
   { label: '全量运维', scopes: TOKEN_SCOPES.slice(0, 5) },
 ]
+interface BackupRecoveryInfo {
+  enabled: boolean
+  format: string
+  encrypted: boolean
+  sources?: { path: string; optional?: boolean }[]
+  error?: string
+}
+
 function isOn(v: any): boolean {
   return v === true || v === 'true' || v === '1' || v === 1
 }
@@ -109,6 +117,7 @@ export function AdminSettings() {
   const [oauth, setOauth] = useState<Record<string, any>>({})
   const [defaultTpls, setDefaultTpls] = useState<{ clash?: string; singbox?: string; telegram?: TelegramTemplate[] }>({})
   const [backupCfg, setBackupCfg] = useState<Record<string, any>>({})
+  const [backupRecovery, setBackupRecovery] = useState<BackupRecoveryInfo | null>(null)
   const [backupSchedule, setBackupSchedule] = useState<Record<string, any>>({})
   const [remoteBackups, setRemoteBackups] = useState<any[]>([])
   const [opsRecipients, setOpsRecipients] = useState<any[]>([])
@@ -148,7 +157,7 @@ export function AdminSettings() {
       apiList<any>('/api/admin/tokens'),
       apiGet<Record<string, any>>('/api/admin/oauth2'),
       apiGet<{ clash?: string; singbox?: string; telegram?: TelegramTemplate[] }>('/api/admin/settings/default-templates'),
-      apiGet<{ config: Record<string, any> }>('/api/admin/backups/config'),
+      apiGet<{ config: Record<string, any>; recovery?: BackupRecoveryInfo }>('/api/admin/backups/config'),
       apiGet<Record<string, any>>('/api/admin/backups/schedule'),
       apiGet<{ items?: any[] }>('/api/admin/backups'),
       apiGet<{ candidates?: any[] }>('/api/admin/ops-recipients'),
@@ -166,7 +175,10 @@ export function AdminSettings() {
     if (tRes.status === 'fulfilled') setTokens(tRes.value)
     if (oRes.status === 'fulfilled' && oRes.value) setOauth(oRes.value)
     if (dRes.status === 'fulfilled' && dRes.value) setDefaultTpls(dRes.value)
-    if (bcRes.status === 'fulfilled' && bcRes.value) setBackupCfg(bcRes.value.config || {})
+    if (bcRes.status === 'fulfilled' && bcRes.value) {
+      setBackupCfg(bcRes.value.config || {})
+      setBackupRecovery(bcRes.value.recovery || null)
+    } else setBackupRecovery(null)
     if (bsRes.status === 'fulfilled' && bsRes.value) setBackupSchedule(bsRes.value)
     if (blRes.status === 'fulfilled') setRemoteBackups(blRes.value?.items || [])
     setNodeGroupsError(ngRes.status === 'rejected')
@@ -918,6 +930,18 @@ export function AdminSettings() {
                     </Button>
                   </div>
                 </div>
+                <aside className="space-y-2 rounded-lg border border-border bg-muted/30 p-3 text-xs leading-relaxed" aria-label="备份恢复指引">
+                  <h3 className="text-sm font-semibold">备份恢复指引</h3>
+                  <p>使用面板下载的 SQLite 一致性快照。数据库使用 WAL，不要直接拷贝正在写入的 qingzhou.db。</p>
+                  {backupRecovery?.error ? <p role="alert">灾备清单不可用：{backupRecovery.error}。请检查成功归档的文件，不能按完整灾备包处理。</p>
+                    : backupRecovery?.enabled ? <>
+                      <p><strong>远端备份：灾备恢复包（{backupRecovery.format || 'tar.gz'}）</strong>。恢复包{backupRecovery.encrypted ? '已标记为加密' : '未额外加密'}，可能含服务配置和密钥；只存私有桶，不分享下载链接。</p>
+                      {backupRecovery.sources?.length ? <ul className="list-disc space-y-1 pl-4">{backupRecovery.sources.map(source => <li key={source.path}><code className="break-all">{source.path}</code>{source.optional ? '（可选，缺失会记入清单）' : '（必需）'}</li>)}</ul> : null}
+                      <p>实际范围以成功归档的 manifest.json 为准；对象存储恢复凭据应在服务器之外独立保管。</p>
+                    </> : backupRecovery ? <p><strong>远端备份：仅数据库</strong>。不含环境文件、证书或节点配置；使用原 QZ_SECRET_KEY 才能读取原有加密字段。灾备包需由服务器运维配置 QZ_BACKUP_MANIFEST。</p>
+                    : <p role="status">暂无法确认远端备份覆盖范围，请刷新或核对归档清单。</p>}
+                  <p><strong>恢复前保护生产数据：</strong>先保留生产当前的一致性快照，在独立环境核验归档校验值、版本和回滚方案。此页只提供指引，不会执行恢复或覆盖数据库。</p>
+                </aside>
                 <div className="sys87-fields">
                   <div className="sys87-field">
                     <Label>S3 / R2 Endpoint</Label>

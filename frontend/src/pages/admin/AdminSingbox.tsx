@@ -198,6 +198,8 @@ export function AdminSingbox() {
   const [tlsNewCert, setTlsNewCert] = useState<{ id:number; sni:string }|null>(null)
   const [replacementShortIds, setReplacementShortIds] = useState('')
   const [echName, setEchName] = useState('')
+  const [tlsImport, setTlsImport] = useState(false)
+  const [tlsPemFiles, setTlsPemFiles] = useState<{ cert?:File; key?:File }>({})
   const [tlsQuery, setTlsQuery] = useState('')
   const [tlsAdvanced, setTlsAdvanced] = useState({ alpn:'', min:'', max:'', fingerprint:'', handshake:'', port:'443' })
   const [egForm, setEgForm] = useState<Partial<SbEgress>>({})
@@ -299,7 +301,22 @@ export function AdminSingbox() {
     return ()=>{previewEpoch.current++}
   }, [tab, previewServer])
 
+  const [chainSource,setChainSource]=useState<SbInbound|null>(null)
+  const [chainLanding,setChainLanding]=useState<SbInbound|null>(null)
+  const [chainReview,setChainReview]=useState(false)
+  const eligibleSource=(item:SbInbound)=>item.enabled&&!item.upstream_inbound_id&&!item.egress_id&&!item.repair_note&&!item.upstream_broken
+  const attachChain=async(source:SbInbound,landing:SbInbound)=>{
+    const latest=await apiList<SbInbound>('/api/admin/sb/inbounds')
+    const from=latest.find(item=>item.id===source.id)
+    const target=latest.find(item=>item.id===landing.id)
+    if(from?.upstream_inbound_id===landing.id&&!from.egress_id)return
+    if(!from||!eligibleSource(from)||!target?.enabled||target.type==='mixed'||target.upstream_inbound_id||target.egress_id||target.repair_note||target.id===from.id)throw new Error()
+    const saved=await apiPut<SbInbound>(`/api/admin/sb/inbounds/${from.id}/landing`,{upstream_inbound_id:target.id})
+    if(saved?.id!==from.id||saved.upstream_inbound_id!==target.id)throw new Error()
+  }
+
   const openInboundDrawer = (item?: SbInbound, groupServer = 0) => {
+    setChainSource(null);setChainLanding(null);setChainReview(false)
     setInOptions(item ? inboundOptions(item.options) : { flow: 'xtls-rprx-vision' })
     setInForm(
       item
@@ -321,6 +338,12 @@ export function AdminSingbox() {
     setDrawerType('inbound')
   }
 
+  const openChain=(item:SbInbound)=>{
+    if(!eligibleSource(item))return
+    openInboundDrawer(undefined,item.server_id||0)
+    setChainSource(item)
+    setInForm(draft=>({...draft,tag:item.tag+'-landing',enabled:false}))
+  }
   const tlsSni=(item:SbTls)=>String(readOptions(item.server_json).server_name||item.server_name||'')
   const tlsEditable=(item:SbTls)=>{
     if(item.mode!=='tls')return false
@@ -338,7 +361,7 @@ export function AdminSingbox() {
       cli.insecure!==true && cli.utls?.enabled!==false && Object.keys(cli.utls||{}).every(k=>k==='enabled'||k==='fingerprint')
   }
   const openTlsDrawer = (item?: SbTls, scope=0, clone=false) => {
-    setTlsCreate('managed');setTlsNewCert(null)
+    setTlsCreate('managed');setTlsNewCert(null);setTlsImport(false);setTlsPemFiles({})
     const srv=readOptions(item?.server_json),cli=readOptions(item?.client_json)
     setReplacementShortIds('')
     setEchName(clone?'':item?.ech_public_name||'')
@@ -412,6 +435,19 @@ export function AdminSingbox() {
   const inboundSaveLock=useRef(false)
   const saveInbound = async () => {
     if(inboundSaveLock.current)return
+    if(chainReview)return
+    if(chainSource&&chainLanding){
+      if(inboundSaveLock.current)return
+      inboundSaveLock.current=true;setSaving(true)
+      try{
+        await attachChain(chainSource,chainLanding)
+        toast.success('落地已串联，等待配置同步。')
+        setChainSource(null);setChainLanding(null);setDrawerType(null);await load()
+      }catch{toast.error('落地已经保存；未确认串联。请核对入站状态后重试。')}
+      finally{inboundSaveLock.current=false;setSaving(false)}
+      return
+    }
+    if(chainSource&&(!inForm.enabled||inForm.type==='mixed'||inForm.upstream_inbound_id||inForm.egress_id))return toast.error('新落地须明确启用、使用支持的协议，且不得绑定其他出口。')
     const tag = inForm.tag?.trim()
     if (!tag || /\s/.test(tag)) return toast.error('入站标识必填，不能包含空格。')
     if (!Number.isInteger(inForm.listen_port) || inForm.listen_port! < 1 || inForm.listen_port! > 65535) return toast.error('监听端口须为 1–65535。')
@@ -432,19 +468,31 @@ export function AdminSingbox() {
     inboundSaveLock.current=true;setSaving(true)
     try {
       const result=inForm.id?await apiPut<SbInbound>(`/api/admin/sb/inbounds/${inForm.id}`,payload):await apiPost<SbInbound>('/api/admin/sb/inbounds',payload)
-      if(!result?.id||(inForm.id&&result.id!==inForm.id))return toast.error('未确认入站保存结果，请刷新列表核对。')
+      if(!result?.id||(inForm.id&&result.id!==inForm.id)){if(chainSource)setChainReview(true);return toast.error('未确认入站保存结果，请刷新列表核对。')}
+      if(chainSource){setChainLanding(result);toast.success('新落地已保存。确认串联后才会修改原入站。');return}
       toast.success(inForm.id ? '入站配置已更新' : '入站配置已创建')
       setDrawerType(null)
       await load()
     } catch (e: any) {
-      toast.error(e?.message || '保存失败')
+      if(chainSource)setChainReview(true)
+      toast.error(chainSource?'创建状态未确认，请回列表核对，避免重复创建。':e?.message||'保存失败')
     } finally {
       inboundSaveLock.current=false;setSaving(false)
     }
   }
   const saveTls = async () => {
     if(submitLock.current)return
-    if(!tlsCanEdit(tlsForm)) return
+    if(!tlsCanEdit(tlsForm)){
+      if(!tlsForm.id||!tlsForm.name?.trim())return toast.error('请填写配置名称。')
+      submitLock.current=true;setSaving(true)
+      try {
+        const result=await apiPut<{id:number}>(`/api/admin/sb/tls/${tlsForm.id}/name`,{name:tlsForm.name.trim()})
+        if(result?.id!==tlsForm.id)throw new Error()
+        setDrawerType(null);await load();toast.success('TLS 配置名称已更新')
+      }catch{toast.error('TLS 配置名称更新失败')}
+      finally{submitLock.current=false;setSaving(false)}
+      return
+    }
     if(!tlsForm.name?.trim()||!tlsForm.server_name?.trim()) return toast.error('请填写 TLS 名称与 SNI。')
     const reality=basicReality(tlsForm)||(!tlsForm.id&&tlsCreate==='reality'), self=!tlsForm.id&&tlsCreate==='selfsigned', port=Number(tlsAdvanced.port)
     const alpn=tlsAdvanced.alpn.split(',').map(x=>x.trim()).filter(Boolean)
@@ -452,14 +500,14 @@ export function AdminSingbox() {
     if(shortIds.length>16||shortIds.some(id=>!/^(?:[0-9a-fA-F]{2}){1,8}$/.test(id))||new Set(shortIds.map(id=>id.toLowerCase())).size!==shortIds.length)return toast.error('Short ID 须为 2–16 位偶数长度的十六进制字符，每项唯一，最多 16 项。')
 
     const inline=!!tlsForm.id&&!tlsForm.cert_id&&tlsForm.mode==='tls'
-    if(inline&&tlsForm.server_name.trim()!==String(readOptions(tlsForm.server_json).server_name||''))return toast.error('保留原内联证书时不能更改 SNI。')
+    if(inline&&!tlsImport&&tlsForm.server_name.trim()!==String(readOptions(tlsForm.server_json).server_name||''))return toast.error('保留原内联证书时不能更改 SNI。')
     const echChanged=echName.trim()!==(tlsForm.ech_public_name||'')
     if(!reality&&tlsForm.ech_enabled&&(tlsAdvanced.max==='1.2'||(!tlsForm.ech_public_name&&!echName.trim())))return toast.error('启用 ECH 需要公开名称及 TLS 1.3。')
 
     if(reality&&((!!tlsForm.id&&!tlsAdvanced.handshake.trim())||!Number.isInteger(port)||port<1||port>65535))return toast.error('请检查握手目标和端口。')
     if(!reality) {
       const selected=certs.find(c=>c.id===tlsForm.cert_id)
-      if(!self&&!inline&&(!selected||selected.decrypt_failed||selected.status==='expired'))return toast.error('请选择有效且可读取的证书。')
+      if(!self&&!inline&&!tlsImport&&(!selected||selected.decrypt_failed||selected.status==='expired'))return toast.error('请选择有效且可读取的证书。')
       if(tlsAdvanced.min&&tlsAdvanced.max&&Number(tlsAdvanced.min)>Number(tlsAdvanced.max))return toast.error('最低 TLS 版本不能高于最高版本。')
     }
     const base={ name:tlsForm.name.trim(),server_name:tlsForm.server_name.trim(),server_id:tlsForm.server_id||0,fingerprint:tlsAdvanced.fingerprint.trim() }
@@ -468,19 +516,29 @@ export function AdminSingbox() {
     }
     submitLock.current=true;setSaving(true)
     let generatedCert=tlsNewCert
+    const importPEM=!reality&&!self&&tlsImport
     try {
+      if(importPEM&&(!generatedCert||generatedCert.sni!==base.server_name)){
+        const {cert,key}=tlsPemFiles
+        if(!cert||!key||cert.size>262144||key.size>262144){toast.error('请选择证书和私钥 PEM 文件（每个不超过 256 KiB）。');return}
+        const [certificate,privateKey]=await Promise.all([cert.text(),key.text()])
+        const imported=await apiPost<{id:number}>('/api/admin/certs/paste',{name:base.name,domain:base.server_name,certificate,key:privateKey})
+        if(!imported?.id)throw new Error()
+        generatedCert={id:imported.id,sni:base.server_name};setTlsNewCert(generatedCert);setTlsPemFiles({})
+      }
       if(self&&(!generatedCert||generatedCert.sni!==base.server_name)){
         const cert=await apiPost<{id:number}>('/api/admin/certs/self-signed',{name:base.name,server_name:base.server_name,days:365})
         if(!cert?.id)throw new Error('未确认自签证书是否创建')
         generatedCert={id:cert.id,sni:base.server_name};setTlsNewCert(generatedCert)
       }
+      const savePayload=(self||importPEM)?{...payload,cert_id:generatedCert!.id}:payload
       const result=tlsForm.id
-        ? await apiPut<SbTls>(`/api/admin/sb/tls/${reality?'reality':'cert'}/${tlsForm.id}`,payload)
-        : await apiPost<SbTls>(`/api/admin/sb/tls/${reality?'reality':'cert'}`,self?{...payload,cert_id:generatedCert!.id}:payload)
+        ? await apiPut<SbTls>(`/api/admin/sb/tls/${reality?'reality':'cert'}/${tlsForm.id}`,savePayload)
+        : await apiPost<SbTls>(`/api/admin/sb/tls/${reality?'reality':'cert'}`,savePayload)
       if(!result?.id||(tlsForm.id&&result.id!==tlsForm.id))return toast.error('未确认保存结果，请刷新 TLS 列表核对。')
       toast.success('TLS 配置已保存')
       setTlsForm({});setDrawerType(null);await load()
-    }catch{toast.error(self&&generatedCert?'证书已保存到证书中心，但 TLS 配置未确认保存，可在这里重试。':'保存 TLS 配置失败。请检查证书与 SNI。')}
+    }catch{toast.error((self||importPEM)&&generatedCert?'证书已保存到证书中心，但 TLS 配置未确认保存，可在这里重试。':'保存 TLS 配置失败。请检查证书与 SNI。')}
     finally{submitLock.current=false;setSaving(false)}
   }
 
@@ -849,6 +907,7 @@ export function AdminSingbox() {
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
                         <DropdownMenuItem onSelect={()=>navigate(`/admin/setup?from=singbox&inbound=${item.id}`)}><Compass className="h-3.5 w-3.5" /> 打开此入站的配置向导</DropdownMenuItem>
+                        {eligibleSource(item)&&<DropdownMenuItem onSelect={()=>openChain(item)}>串联新落地</DropdownMenuItem>}
                         <DropdownMenuItem onClick={() => cloneInboundDisabled(item)}>
                           <Copy className="h-3.5 w-3.5" /> 克隆（默认停用）
                         </DropdownMenuItem>
@@ -1080,14 +1139,15 @@ export function AdminSingbox() {
                 <SheetDescription>按协议条件显示对应传输、TLS、Realm 与出口配置</SheetDescription>
               </SheetHeader>
               <SheetBody className="space-y-4">
-                {renderInboundFields()}
+                {chainSource&&<p className="text-sm">为「{chainSource.tag}」配置新落地。保存新落地后，还需确认串联才会改变源入站的出网路径。</p>}
+                {chainLanding?<p role="status">「{chainLanding.tag}」已保存。点击确认串联；重试不会再建一条落地。</p>:chainReview?<p role="alert">创建状态未确认，请返回列表核对。</p>:renderInboundFields()}
               </SheetBody>
               <SheetFooter>
                 <Button variant="outline" onClick={() => setDrawerType(null)}>
                   取消
                 </Button>
-                <Button onClick={saveInbound} disabled={saving}>
-                  {saving ? '保存中…' : '保存入站'}
+                <Button onClick={saveInbound} disabled={saving||chainReview}>
+                  {saving?'处理中…':chainLanding?'确认串联':chainSource?'保存新落地':'保存入站'}
                 </Button>
               </SheetFooter>
             </>
@@ -1105,7 +1165,7 @@ export function AdminSingbox() {
                     <Label htmlFor="tl-name">配置名称</Label>
                     <Input
                       id="tl-name"
-                      readOnly={!tlsCanEdit(tlsForm)}
+                      maxLength={120}
                       value={tlsForm.name || ''}
                       onChange={(e) => setTlsForm({ ...tlsForm, name: e.target.value })}
                     />
@@ -1114,16 +1174,16 @@ export function AdminSingbox() {
                     <Label htmlFor="tl-sni">SNI / 目标域名</Label>
                     <Input
                       id="tl-sni"
-                      readOnly={!tlsCanEdit(tlsForm)||!!tlsForm.id&&tlsForm.mode==='tls'&&!tlsForm.cert_id}
+                      readOnly={!tlsCanEdit(tlsForm)||!!tlsForm.id&&tlsForm.mode==='tls'&&!tlsForm.cert_id&&!tlsImport}
                       value={tlsForm.server_name || ''}
                       onChange={(e) => setTlsForm({ ...tlsForm, server_name: e.target.value })}
                     />
                   </div>
                 </div>
 
-                {!tlsCanEdit(tlsForm)?<p className="text-sm">这是旧版或高级 TLS 配置。此处只读，避免保存时覆盖现有密钥或自定义参数。</p>:<>
+                {!tlsCanEdit(tlsForm)?<p className="text-sm">这是旧版或高级 TLS 配置。除名称外，此处只读；保存名称不会重写现有密钥或自定义参数。</p>:<>
                   <label className="grid gap-1 text-sm">配置归属<Select value={tlsForm.server_id||0} onChange={e=>setTlsForm(x=>({...x,server_id:Number(e.target.value)}))}><option value={0}>全局共享</option>{servers.filter(server=>server.id>0).map(server=><option key={server.id} value={server.id}>{server.name}</option>)}{!!tlsForm.server_id&&!servers.some(server=>server.id===tlsForm.server_id)&&<option value={tlsForm.server_id}>原服务器 #{tlsForm.server_id}</option>}</Select></label>
-                  {!tlsForm.id&&<label className="grid gap-1 text-sm">创建类型<Select value={tlsCreate} disabled={saving} onChange={e=>setTlsCreate(e.target.value as typeof tlsCreate)}><option value="managed">引用证书中心证书</option><option value="reality">标准 Reality</option><option value="selfsigned">生成受管自签证书</option></Select></label>}
+                  {!tlsForm.id&&<label className="grid gap-1 text-sm">创建类型<Select value={tlsCreate} disabled={saving} onChange={e=>{setTlsCreate(e.target.value as typeof tlsCreate);setTlsImport(false);setTlsNewCert(null);setTlsPemFiles({})}}><option value="managed">引用证书中心证书</option><option value="reality">标准 Reality</option><option value="selfsigned">生成受管自签证书</option></Select></label>}
                   {(basicReality(tlsForm)||(!tlsForm.id&&tlsCreate==='reality'))?<>
                     <label className="grid gap-1 text-sm">握手目标<Input value={tlsAdvanced.handshake} onChange={e=>changeTls('handshake',e.target.value)} /></label>
                     <label className="grid gap-1 text-sm">握手端口<Input type="number" min={1} max={65535} value={tlsAdvanced.port} onChange={e=>changeTls('port',e.target.value)} /></label>
@@ -1133,6 +1193,13 @@ export function AdminSingbox() {
                     {!tlsForm.id&&tlsCreate==='selfsigned'?<p className="text-sm">证书保存到证书中心，客户端须受信任地配置此证书或使用支持证书固定的客户端；不会关闭证书验证。{tlsNewCert?'已生成证书，可重试关联。':''}</p>:<label className="grid gap-1 text-sm">选择证书中心证书<Select value={tlsForm.cert_id||0} onChange={e=>setTlsForm(x=>({...x,cert_id:Number(e.target.value)}))}><option value={0}>{tlsForm.id&&!tlsForm.cert_id?'保留原内联证书':'请选择托管证书'}</option>{certs.filter(c=>!c.decrypt_failed&&c.status!=='expired').map(c=><option key={c.id} value={c.id}>{c.name} ({c.domain})</option>)}{!!tlsForm.cert_id&&!certs.some(c=>c.id===tlsForm.cert_id&&!c.decrypt_failed&&c.status!=='expired')&&<option value={tlsForm.cert_id} disabled>原证书 #{tlsForm.cert_id}（不可用）</option>}</Select></label>}
                     <label className="grid gap-1 text-sm">ALPN（逗号分隔）<Input value={tlsAdvanced.alpn} onChange={e=>changeTls('alpn',e.target.value)} /></label>
                     {(['min','max'] as const).map(k=><label key={k} className="grid gap-1 text-sm">{k==='min'?'最低 TLS 版本':'最高 TLS 版本'}<Select value={tlsAdvanced[k]} onChange={e=>changeTls(k,e.target.value)}><option value="">默认</option><option value="1.2">1.2</option><option value="1.3">1.3</option>{tlsAdvanced[k]&&!['1.2','1.3'].includes(tlsAdvanced[k])&&<option value={tlsAdvanced[k]}>{tlsAdvanced[k]}（现有）</option>}</Select></label>)}
+                    {(!!tlsForm.id||tlsCreate==='managed')&&<fieldset disabled={saving} className="space-y-2 rounded border p-2">
+                      <label className="flex items-center gap-2"><input type="checkbox" checked={tlsImport} onChange={e=>{setTlsImport(e.target.checked);setTlsNewCert(null);setTlsPemFiles({})}} />从本地 PEM 文件导入并关联证书</label>
+                      {tlsImport&&(tlsNewCert?.sni===tlsForm.server_name?.trim()?<p>证书已导入证书中心，可重试关联。</p>:<>
+                        <label className="grid gap-1">证书 PEM<Input type="file" accept=".pem,.crt,.cer" onChange={e=>setTlsPemFiles(x=>({...x,cert:e.target.files?.[0]}))} /></label>
+                        <label className="grid gap-1">配套私钥 PEM<Input type="file" accept=".pem,.key" onChange={e=>setTlsPemFiles(x=>({...x,key:e.target.files?.[0]}))} /></label>
+                      </>)}
+                    </fieldset>}
                     {!!tlsForm.id&&!tlsForm.cert_id&&<p className="text-sm">保留已保存的内联证书与私钥。若要更改 SNI，请先选择与目标名称匹配的托管证书。</p>}
                     <p className="text-sm">保留证书验证。</p>
                     <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!tlsForm.ech_enabled} onChange={e=>setTlsForm(f=>({...f,ech_enabled:e.target.checked}))} />启用 ECH</label>
@@ -1152,8 +1219,8 @@ export function AdminSingbox() {
                 <Button variant="outline" onClick={() => setDrawerType(null)}>
                   取消
                 </Button>
-                <Button onClick={saveTls} disabled={saving||!tlsCanEdit(tlsForm)}>
-                  {saving ? '保存中…' : '保存 TLS'}
+                <Button onClick={saveTls} disabled={saving||!tlsForm.name?.trim()}>
+                  {saving ? '保存中…' : tlsCanEdit(tlsForm) ? '保存 TLS' : '仅保存名称'}
                 </Button>
               </SheetFooter>
             </>
