@@ -9,7 +9,7 @@ import { AdminSettings } from '@/pages/admin/AdminSettings'
 import { AdminThemePackages055 } from '@/pages/admin/AdminThemePackages055'
 
 const ann = { id: 1, title: '维护通知', content: '预计维护', pinned: true, enabled: true, start_at: 1771234567, end_at: 1771234801 }
-const help = { id: 2, title: '帮助页例文', sort_order: 83, published: true, content: '正文' }
+const help = { id: 2, category: '连接指南', title: '帮助页例文', sort_order: 83, published: true, content: '正文' }
 const settings = { site_name: '原站点名称', smtp_host: 'host-locked', _env_keys: 'smtp_host', refund_mode: 'prorated' }
 function fakeFetch({ rejectSettings = false } = {}) {
   const calls: { url: string; method: string; body?: any }[] = []
@@ -21,6 +21,8 @@ function fakeFetch({ rejectSettings = false } = {}) {
     if (url === '/api/admin/settings') return rejectSettings ? reply(null,503) : reply({ ...settings, ...body })
     if (url === '/api/admin/announcements') return reply([ann])
     if (url === '/api/admin/help') return reply([help])
+    if (url === '/api/admin/help/2/revisions') return reply({items:[{ id: 22, title: '历史标题', category: '连接指南', recorded_at: 1771234567, published: false }], next_before: 0})
+    if (url === '/api/admin/help/2/revisions/22') return reply({ id: 22, title: '历史标题', category: '连接指南', recorded_at: 1771234567, published: false, content: '历史正文不可替换现行正文' })
     if (url.startsWith('/api/admin/manual-notifications/users')) return reply([{ id: 7, username: '唯一接收人' }])
     if (url === '/api/admin/manual-notifications/vars') return reply([{ key: 'username', desc: '用户名' }])
     if (url === '/api/admin/themes') return reply({ installed: [{ id: 'ocean', name: '海湾主题', version: '1.0.0', verified: false }] })
@@ -49,8 +51,21 @@ describe('v0.5.5 内容与系统契约', () => {
     wrap(<AdminContent />, '/admin/help')
     fireEvent.click(await screen.findByRole('button', { name: '编辑', exact: true }))
     fireEvent.change(screen.getByLabelText('正文（支持 Markdown）'), { target: { value: '已更新正文' } })
-    fireEvent.click(screen.getByRole('button', { name: '保存', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: '保存并发布', exact: true }))
     await waitFor(() => expect(calls.find((v) => v.method === 'PUT' && v.url === '/api/admin/help/2')?.body?.sort_order).toEqual(83))
+  })
+  it('章节内创建默认草稿，历史可查看且返回后仍显示现行正文', async () => {
+    fakeFetch()
+    wrap(<AdminContent />, '/admin/help')
+    fireEvent.click(await screen.findByRole('button', { name: '在连接指南新建文档' }))
+    expect(screen.getByLabelText('章节')).toHaveValue('连接指南')
+    expect(screen.getByRole('switch', { name: '发布给用户' })).not.toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    fireEvent.click(screen.getByRole('button', { name: '版本历史' }))
+    fireEvent.click(await screen.findByRole('button', { name: /历史标题/ }))
+    expect(await screen.findByText('历史正文不可替换现行正文')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '返回正文' }))
+    expect(screen.getByText('正文', { exact: true })).toBeVisible()
   })
   it('先核对接收范围再发送，指定用户不变成全部用户', async () => {
     const calls = fakeFetch()

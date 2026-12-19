@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { lazy, Suspense } from 'react'
 import { HashRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { AuthProvider, useAuth } from '@/contexts/AuthContext'
 import { ConfigProvider } from '@/contexts/ConfigContext'
@@ -9,31 +9,31 @@ import { LoadingState } from '@/components/shared/EmptyState'
 
 import { PublicHome } from '@/pages/PublicHome'
 import { OAuthCallback } from '@/pages/OAuthCallback'
-import { UserDashboard } from '@/pages/user/UserDashboard'
-import { UserSub } from '@/pages/user/UserSub'
-import { UserRouting } from '@/pages/user/UserRouting'
-import { UserShop } from '@/pages/user/UserShop'
-import { UserOrders } from '@/pages/user/UserOrders'
-import { UserPoints } from '@/pages/user/UserPoints'
-import { UserNotices } from '@/pages/user/UserNotices'
-import { UserHelp } from '@/pages/user/UserHelp'
-import { UserAccount } from '@/pages/user/UserAccount'
+const UserDashboard = lazy(() => import('@/pages/user/UserDashboard').then(page => ({ default: page.UserDashboard })))
+const UserSub = lazy(() => import('@/pages/user/UserSub').then(page => ({ default: page.UserSub })))
+const UserRouting = lazy(() => import('@/pages/user/UserRouting').then(page => ({ default: page.UserRouting })))
+const UserShop = lazy(() => import('@/pages/user/UserShop').then(page => ({ default: page.UserShop })))
+const UserOrders = lazy(() => import('@/pages/user/UserOrders').then(page => ({ default: page.UserOrders })))
+const UserPoints = lazy(() => import('@/pages/user/UserPoints').then(page => ({ default: page.UserPoints })))
+const UserNotices = lazy(() => import('@/pages/user/UserNotices').then(page => ({ default: page.UserNotices })))
+const UserHelp = lazy(() => import('@/pages/user/UserHelp').then(page => ({ default: page.UserHelp })))
+const UserAccount = lazy(() => import('@/pages/user/UserAccount').then(page => ({ default: page.UserAccount })))
 
-import { AdminOverview } from '@/pages/admin/AdminOverview'
-import { AdminUsers } from '@/pages/admin/AdminUsers'
-import { AdminPackages } from '@/pages/admin/AdminPackages'
-import { AdminCodes } from '@/pages/admin/AdminCodes'
-import { AdminOrders } from '@/pages/admin/AdminOrders'
-import { AdminRefunds } from '@/pages/admin/AdminRefunds'
-import { AdminRouting } from '@/pages/admin/AdminRouting'
-import { AdminServers } from '@/pages/admin/AdminServers'
-import { AdminSingbox } from '@/pages/admin/AdminSingbox'
-import { AdminNodes } from '@/pages/admin/AdminNodes'
-import { AdminCerts } from '@/pages/admin/AdminCerts'
-import { AdminSetup } from '@/pages/admin/AdminSetup'
-import { AdminContent } from '@/pages/admin/AdminContent'
-import { AdminSettings } from '@/pages/admin/AdminSettings'
-import { AdminUpdate } from '@/pages/admin/AdminUpdate'
+const AdminOverview = lazy(() => import('@/pages/admin/AdminOverview').then(page => ({ default: page.AdminOverview })))
+const AdminUsers = lazy(() => import('@/pages/admin/AdminUsers').then(page => ({ default: page.AdminUsers })))
+const AdminPackages = lazy(() => import('@/pages/admin/AdminPackages').then(page => ({ default: page.AdminPackages })))
+const AdminCodes = lazy(() => import('@/pages/admin/AdminCodes').then(page => ({ default: page.AdminCodes })))
+const AdminOrders = lazy(() => import('@/pages/admin/AdminOrders').then(page => ({ default: page.AdminOrders })))
+const AdminRefunds = lazy(() => import('@/pages/admin/AdminRefunds').then(page => ({ default: page.AdminRefunds })))
+const AdminRouting = lazy(() => import('@/pages/admin/AdminRouting').then(page => ({ default: page.AdminRouting })))
+const AdminServers = lazy(() => import('@/pages/admin/AdminServers').then(page => ({ default: page.AdminServers })))
+const AdminSingbox = lazy(() => import('@/pages/admin/AdminSingbox').then(page => ({ default: page.AdminSingbox })))
+const AdminNodes = lazy(() => import('@/pages/admin/AdminNodes').then(page => ({ default: page.AdminNodes })))
+const AdminCerts = lazy(() => import('@/pages/admin/AdminCerts').then(page => ({ default: page.AdminCerts })))
+const AdminSetup = lazy(() => import('@/pages/admin/AdminSetup').then(page => ({ default: page.AdminSetup })))
+const AdminContent = lazy(() => import('@/pages/admin/AdminContent').then(page => ({ default: page.AdminContent })))
+const AdminSettings = lazy(() => import('@/pages/admin/AdminSettings').then(page => ({ default: page.AdminSettings })))
+const AdminUpdate = lazy(() => import('@/pages/admin/AdminUpdate').then(page => ({ default: page.AdminUpdate })))
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const { loaded, isLoggedIn } = useAuth()
@@ -69,7 +69,7 @@ function RequireAdmin({ children }: { children: React.ReactNode }) {
 function UserRoute({ element }: { element: React.ReactNode }) {
   return (
     <RequireAuth>
-      <WorkspaceShell mode="user">{element}</WorkspaceShell>
+      <WorkspaceShell mode="user"><Suspense fallback={<LoadingState text="正在加载页面…" />}>{element}</Suspense></WorkspaceShell>
     </RequireAuth>
   )
 }
@@ -77,7 +77,7 @@ function UserRoute({ element }: { element: React.ReactNode }) {
 function AdminRoute({ element }: { element: React.ReactNode }) {
   return (
     <RequireAdmin>
-      <WorkspaceShell mode="admin">{element}</WorkspaceShell>
+      <WorkspaceShell mode="admin"><Suspense fallback={<LoadingState text="正在加载页面…" />}>{element}</Suspense></WorkspaceShell>
     </RequireAdmin>
   )
 }

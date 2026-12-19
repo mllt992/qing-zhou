@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ArrowRight, Bell, RefreshCw } from 'lucide-react'
 import { apiGet, apiList } from '@/api'
@@ -45,35 +45,40 @@ export function UserDashboard() {
   const [range, setRange] = useState<'7d' | '30d'>('7d')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const request = useRef<AbortController | null>(null)
 
-  const load = async (r: '7d' | '30d' = range) => {
+  const load = (r: '7d' | '30d' = range) => {
+    request.current?.abort()
+    const ctrl = new AbortController()
+    request.current = ctrl
+    const options = { signal: ctrl.signal }
     setLoading(true)
     setError('')
-    try {
-      const [dRes, nRes, tRes, ndRes] = await Promise.allSettled([
-        apiGet<DashboardData>('/api/user/dashboard'),
-        apiList<any>('/api/user/announcements'),
-        apiList<any>(`/api/user/stats/traffic?range=${r}`),
-        apiList<any>('/api/user/nodes'),
-      ])
-      if (dRes.status === 'fulfilled') setDash(dRes.value || {})
-      else throw dRes.reason
-      if (nRes.status === 'fulfilled') setNotices(nRes.value)
-      if (tRes.status === 'fulfilled') setTrend(tRes.value)
-      if (ndRes.status === 'fulfilled') setNodes(ndRes.value)
-      setSectionErrors({
-        trend: tRes.status === 'rejected' ? tRes.reason?.message || '流量趋势加载失败' : '',
-        nodes: ndRes.status === 'rejected' ? ndRes.reason?.message || '节点加载失败' : '',
-      })
-    } catch (e: any) {
-      setError(e?.message || '加载总览失败')
-    } finally {
-      setLoading(false)
-    }
+    setSectionErrors({ trend: '', nodes: '' })
+    apiGet<DashboardData>('/api/user/dashboard', options).then(value => {
+      if (!ctrl.signal.aborted) setDash(value)
+    }).catch(e => {
+      if (!ctrl.signal.aborted) setError(e?.message || '加载总览失败')
+    }).finally(() => { if (!ctrl.signal.aborted) setLoading(false) })
+    apiList<any>('/api/user/announcements', options).then(value => {
+      if (!ctrl.signal.aborted) setNotices(value)
+    }).catch(() => {})
+    apiList<any>(`/api/user/stats/traffic?range=${r}`, options).then(value => {
+      if (!ctrl.signal.aborted) setTrend(value)
+    }).catch(e => {
+      if (!ctrl.signal.aborted) setSectionErrors(old => ({ ...old, trend: e?.message || '流量趋势加载失败' }))
+    })
+    apiList<any>('/api/user/nodes', options).then(value => {
+      if (!ctrl.signal.aborted) setNodes(value)
+    }).catch(e => {
+      if (!ctrl.signal.aborted) setSectionErrors(old => ({ ...old, nodes: e?.message || '节点加载失败' }))
+    })
   }
 
   useEffect(() => {
+    setTrend([])
     load(range)
+    return () => request.current?.abort()
   }, [range]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -102,6 +107,7 @@ export function UserDashboard() {
 
   return (
     <div className="stack">
+      {error && <ErrorState message={error} onRetry={() => load(range)} />}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">账户总览</h1>

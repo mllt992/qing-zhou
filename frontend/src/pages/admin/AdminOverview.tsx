@@ -63,6 +63,13 @@ interface MachineUsageResponse {
   to: number
   retention_days: number
 }
+interface LogicalNodeUsageResponse {
+  from: string
+  to: string
+  retention_days: number
+  truncated: boolean
+  report: { nodes: Array<{ id: number; name: string; up: number; down: number }>; days: UsageDay[]; coverage_first: string; coverage_last: string; unmapped_samples: number }
+}
 interface UsageRow { id: number; name: string; up: number; down: number; total: number; unallocated?: boolean }
 interface Line { name: string; days: UsageDay[] }
 interface UsageView { rows: UsageRow[]; lines: Line[]; daily: UsageDay[]; range: string; coverage: string; note?: string }
@@ -206,8 +213,10 @@ export function AdminOverview() {
 
   const usageLimitation = period === 'custom' && (!startDate || !endDate || startDate > endDate)
     ? '请选择有效的起止日期，结束日期不能早于开始日期。'
-    : dimension === 'nodes'
-      ? '现有用量接口未记录逻辑节点的历史扣量，不能用机器流量代替节点流量。'
+    : dimension === 'nodes' && (selectedMachines.length || selectedPackages.length)
+      ? '节点采样不支持机器或套餐交叉筛选。清除机器和套餐筛选后再查看节点。'
+      : dimension === 'nodes' && period === 'all'
+        ? '节点采样只保留最近 90 天，请选择具体时间段。'
       : dimension === 'machines' && (period !== '7d' && period !== '30d')
         ? '机器逐用户采样目前只支持近 7 天、近 30 天，请切换时间范围。'
         : dimension === 'machines' && (selectedUsers.length || selectedPackages.length)
@@ -232,6 +241,22 @@ export function AdminOverview() {
     setUsageView(null)
     setUsageError('')
     const run = async (): Promise<UsageView> => {
+      if (dimension === 'nodes') {
+        const params = new URLSearchParams({ preset: period })
+        if (period === 'custom') { params.set('from', startDate); params.set('to', endDate) }
+        if (selectedUsers.length) params.set('users', selectedUsers.join(','))
+        const response = await apiGet<LogicalNodeUsageResponse>(`/api/admin/stats/usage/nodes?${params}`, options)
+        const report = response?.report
+        if (!Array.isArray(report?.nodes) || !Array.isArray(report.days)) throw new Error('节点接口未返回完整采样数据')
+        return {
+          rows: report.nodes.map((node) => ({ ...node, total: Number(node.up) + Number(node.down) })),
+          lines: [{ name: '已识别节点采样合计', days: report.days }],
+          daily: report.days,
+          range: joinDate(response.from, response.to),
+          coverage: `UTC；原始记录保留 ${response.retention_days} 天。${report.coverage_first ? `有记录的首末日：${joinDate(report.coverage_first, report.coverage_last)}。` : '此范围内暂无已识别节点采样。'}`,
+          note: [response.truncated ? '所选日期已裁到保留范围。' : '', report.unmapped_samples > 0 ? `另有 ${report.unmapped_samples} 条入口采样无法归到节点，未计入。` : ''].filter(Boolean).join(' '),
+        }
+      }
       if (dimension === 'machines') {
         const settled = await Promise.allSettled(selectedMachines.map((id) => {
           const params = new URLSearchParams({ server: id, days: period === '7d' ? '7' : '30' })
@@ -642,7 +667,7 @@ export function AdminOverview() {
                 ))}
               </div>
               <span className="text-[11px] text-muted-foreground">
-                口径说明：用户扣量按业务口径计量，不叠加中转与落地机器逐跳消耗
+                口径说明：{dimension === 'nodes' ? '只统计带逻辑节点标识的入口采样，不含中转或落地重复流量，不等于节点总量或业务扣量。' : '用户扣量按业务口径计量，不叠加中转与落地机器逐跳消耗'}
               </span>
             </div>
           </Card>
@@ -692,7 +717,7 @@ export function AdminOverview() {
                         <th className="px-3 py-2.5 font-medium">对象</th>
                         <th className="px-3 py-2.5 text-right font-medium">上行</th>
                         <th className="px-3 py-2.5 text-right font-medium">下行</th>
-                        <th className="px-3 py-2.5 text-right font-medium">{dimension === 'machines' ? '采样合计' : '业务扣量'}</th>
+                        <th className="px-3 py-2.5 text-right font-medium">{dimension === 'machines' || dimension === 'nodes' ? '采样合计' : '业务扣量'}</th>
                       </tr></thead>
                       <tbody className="divide-y divide-border">
                         {filteredUsage.map((row) => <tr key={row.id} className="hover:bg-muted/30">

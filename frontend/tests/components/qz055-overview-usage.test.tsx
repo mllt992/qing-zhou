@@ -15,6 +15,11 @@ function setup(options: { deny?: boolean } = {}) {
     if (url.pathname === '/api/admin/stats/usage/users') return json([{ id: 7, username: '林溪' }, { id: 8, username: '周舟' }])
     if (url.pathname === '/api/admin/stats/usage/packages') return json([{ id: 2, name: '标准版' }, { id: 3, name: '进阶版' }])
     if (url.pathname === '/api/admin/servers') return json([{ id: 9, name: '东京机房' }])
+    if (url.pathname === '/api/admin/stats/usage/nodes') return json({
+      from: '2026-12-16', to: '2026-12-18', retention_days: 90, truncated: false,
+      report: { nodes: [{ id: 28, name: '香港入口', up: realDay.up, down: realDay.down }], days: [realDay],
+        coverage_first: '2026-12-17', coverage_last: '2026-12-17', unmapped_samples: 3 },
+    })
     if (url.pathname === '/api/admin/stats/usage/machine') return json({
       report: { coverage_start: 1765990800, coverage_end: 1766077200, up: realDay.up, down: realDay.down, days: [realDay] },
       from: 1765990800, to: 1766077200, retention_days: 35,
@@ -87,11 +92,12 @@ describe('AdminOverview uses actual reporting contracts', () => {
     expect(within(machineTable).getByText('东京机房')).toBeVisible()
     expect(requests().some((url) => url.pathname.endsWith('/usage/machine') && url.searchParams.get('server') === '9' && url.searchParams.get('days') === '30')).toBe(true)
     await ui.click(screen.getByRole('button', { name: '按节点' }))
-    expect(screen.getByText(/未记录逻辑节点/)).toBeVisible()
+    expect(screen.getByText(/节点采样不支持机器或套餐交叉筛选/)).toBeVisible()
+    expect(requests().some(url => url.pathname.endsWith('/usage/nodes'))).toBe(false)
     expect(screen.getByRole('button', { name: '移除 东京机房' })).toBeVisible()
   })
 
-  it('uses from/to for custom periods and never invents node numerics', async () => {
+  it('uses from/to for custom periods and explicitly labels the observed node subset', async () => {
     const { ui, requests } = setup()
     await ui.click(await screen.findByRole('tab', { name: '用量分析' }))
     await screen.findByRole('table')
@@ -102,7 +108,11 @@ describe('AdminOverview uses actual reporting contracts', () => {
       && req.searchParams.get('preset') === 'custom' && req.searchParams.get('from') === '2026-12-16'
       && req.searchParams.get('to') === '2026-12-18')).toBe(true))
     await ui.click(screen.getByRole('button', { name: '按节点' }))
-    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+    const table = await screen.findByRole('table')
+    expect(within(table).getByText('香港入口')).toBeVisible()
+    expect(within(table).getByText('采样合计')).toBeVisible()
+    expect(screen.getByText(/3 条入口采样无法归到节点/)).toBeVisible()
+    expect(requests().some((req) => req.pathname.endsWith('/usage/nodes') && req.searchParams.get('from') === '2026-12-16')).toBe(true)
     expect(screen.getByLabelText('开始日期')).toHaveValue('2026-12-16')
     expect(screen.getByLabelText('结束日期')).toHaveValue('2026-12-18')
   })

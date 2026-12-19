@@ -66,10 +66,11 @@ export function UserHelp() {
     return Array.from(map.entries())
   }, [filtered])
 
-  const current = filtered.find((d) => d.id === activeId) || filtered[0] || null
+  const readingOrder = grouped.flatMap(([, docs]) => docs)
+  const current = readingOrder.find((d) => d.id === activeId) || readingOrder[0] || null
 
   if (externalHelp) return <div className="space-y-4"><h1 className="text-xl font-semibold tracking-tight sm:text-2xl">帮助文档</h1><Card className="space-y-3 p-4"><p className="text-sm text-muted-foreground">站点的帮助文档由外部页面提供。</p><Button asChild variant="outline"><a href={externalHelp} target="_blank" rel="noopener noreferrer">打开帮助文档<ArrowUpRight size={14}/></a></Button></Card></div>
-  const currentIndex = filtered.findIndex(d=>d.id===current?.id)
+  const currentIndex = readingOrder.findIndex(d=>d.id===current?.id)
   if (loading && docs.length === 0) return <LoadingState text="加载帮助文档…" />
   if (error && docs.length === 0) return <ErrorState message={error} onRetry={load} />
 
@@ -141,8 +142,8 @@ export function UserHelp() {
                   dangerouslySetInnerHTML={{ __html: renderMarkdown(current.content || '') }}
                 />
                 <nav aria-label="文档切换" className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
-                  <Button variant="outline" size="sm" disabled={currentIndex<=0} onClick={()=>setActiveId(filtered[currentIndex-1].id)}><ArrowLeft size={14}/>上一篇</Button>
-                  <Button variant="outline" size="sm" disabled={currentIndex>=filtered.length-1} onClick={()=>setActiveId(filtered[currentIndex+1].id)}>下一篇<ArrowRight size={14}/></Button>
+                  <Button variant="outline" size="sm" disabled={currentIndex<=0} onClick={()=>setActiveId(readingOrder[currentIndex-1].id)}><ArrowLeft size={14}/>上一篇</Button>
+                  <Button variant="outline" size="sm" disabled={currentIndex>=readingOrder.length-1} onClick={()=>setActiveId(readingOrder[currentIndex+1].id)}>下一篇<ArrowRight size={14}/></Button>
                 </nav>
               </article>
             )}

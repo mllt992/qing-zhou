@@ -264,7 +264,7 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
         <div className="min-w-0 font-semibold leading-tight">
           <span className="block truncate text-sm">{config.site_name || '轻舟'}</span>
           <small className="rail-meta block text-[10px] font-normal tracking-widest">
-            {mode === 'admin' ? '管理工作台' : '个人工作台'}
+            QINGZHOU
           </small>
         </div>
       </div>
@@ -292,7 +292,7 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
                       onClick={onItemClick}
                       aria-current={active ? 'page' : undefined}
                       className={cn(
-                        'flex min-h-8 w-full items-center gap-2 rounded-[5px] px-2.5 py-1.5 text-xs transition-colors',
+                        'flex min-h-7 w-full items-center gap-2 rounded-[5px] px-2.5 py-1 text-xs transition-colors',
                       )}
                     >
                       <span className="truncate">{item.label}</span>
@@ -392,7 +392,7 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
           </div>
         )}
 
-        <header className="topbar flex items-center justify-between gap-2">
+        <header className="topbar qz055-topbar flex items-center justify-between gap-2">
           <Button
             className="mobhead"
             size="icon"
@@ -412,18 +412,18 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
             <Button
               type="button"
               variant="ghost"
-              size="sm"
+              size="icon"
+              className="order-last size-8"
               onClick={() => setPaletteOpen(true)}
               aria-label="外观配色"
               title="外观配色"
             >
               <Palette size={15} />
-              <span className="hidden text-xs sm:inline">配色</span>
             </Button>
 
             <Link
               to="/account"
-              className="inline-flex items-center gap-2 rounded-md px-1.5 py-1 text-xs text-foreground no-underline hover:bg-muted"
+              className="inline-flex items-center gap-2 rounded-md px-1.5 py-0.5 text-xs text-foreground no-underline hover:bg-muted"
               title={user?.username}
             >
               <span className="qz88-account-avatar inline-flex size-7 items-center justify-center rounded-full text-xs font-semibold">

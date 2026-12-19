@@ -1,9 +1,12 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -29,10 +32,11 @@ func (a *API) handleAdminHelpDocs(w http.ResponseWriter, r *http.Request) {
 }
 
 type helpDocReq struct {
-	Title     string `json:"title"`
-	Content   string `json:"content"`
-	SortOrder int    `json:"sort_order"`
-	Published bool   `json:"published"`
+	Title     string  `json:"title"`
+	Category  *string `json:"category"`
+	Content   string  `json:"content"`
+	SortOrder int     `json:"sort_order"`
+	Published bool    `json:"published"`
 }
 
 func (a *API) handleAdminCreateHelpDoc(w http.ResponseWriter, r *http.Request) {
@@ -46,7 +50,15 @@ func (a *API) handleAdminCreateHelpDoc(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "请填写标题")
 		return
 	}
-	id, err := a.st.CreateHelpDoc(req.Title, req.Content, req.SortOrder, req.Published)
+	category := ""
+	if req.Category != nil {
+		category = strings.TrimSpace(*req.Category)
+	}
+	if utf8.RuneCountInString(category) > 80 {
+		fail(w, http.StatusBadRequest, "章节名不能超过 80 个字符")
+		return
+	}
+	id, err := a.st.CreateHelpDoc(req.Title, req.Content, req.SortOrder, req.Published, category)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "保存失败")
 		return
@@ -66,7 +78,19 @@ func (a *API) handleAdminUpdateHelpDoc(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "请填写标题")
 		return
 	}
-	if err := a.st.UpdateHelpDoc(id, req.Title, req.Content, req.SortOrder, req.Published); err != nil {
+	if req.Category != nil {
+		category := strings.TrimSpace(*req.Category)
+		if utf8.RuneCountInString(category) > 80 {
+			fail(w, http.StatusBadRequest, "章节名不能超过 80 个字符")
+			return
+		}
+		req.Category = &category
+	}
+	if err := a.st.UpdateHelpDoc(id, req.Title, req.Content, req.SortOrder, req.Published, req.Category); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			fail(w, http.StatusNotFound, "文档不存在")
+			return
+		}
 		fail(w, http.StatusInternalServerError, "保存失败")
 		return
 	}
@@ -79,4 +103,26 @@ func (a *API) handleAdminDeleteHelpDoc(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ok(w, J{"ok": true})
+}
+
+func (a *API) handleAdminHelpRevisions(w http.ResponseWriter, r *http.Request) {
+	docs, next, err := a.st.ListHelpRevisions(atoi(chi.URLParam(r, "id")), atoi(r.URL.Query().Get("before")))
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "读取版本历史失败")
+		return
+	}
+	ok(w, J{"items": docs, "next_before": next})
+}
+
+func (a *API) handleAdminHelpRevision(w http.ResponseWriter, r *http.Request) {
+	doc, err := a.st.GetHelpRevision(atoi(chi.URLParam(r, "id")), atoi(chi.URLParam(r, "revisionID")))
+	if errors.Is(err, sql.ErrNoRows) {
+		fail(w, http.StatusNotFound, "版本不存在")
+		return
+	}
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "读取版本失败")
+		return
+	}
+	ok(w, doc)
 }

@@ -423,6 +423,8 @@ func (a *API) Router() http.Handler {
 		ar.Post("/api/admin/update/rollback", a.handleUpdateRollback)
 		ar.Post("/api/admin/update/apply", a.handleUpdateApply)
 		ar.Get("/api/admin/help", a.handleAdminHelpDocs)
+		ar.Get("/api/admin/help/{id}/revisions", a.handleAdminHelpRevisions)
+		ar.Get("/api/admin/help/{id}/revisions/{revisionID}", a.handleAdminHelpRevision)
 		ar.Post("/api/admin/help", a.handleAdminCreateHelpDoc)
 		ar.Put("/api/admin/help/{id}", a.handleAdminUpdateHelpDoc)
 		ar.Delete("/api/admin/help/{id}", a.handleAdminDeleteHelpDoc)
@@ -601,6 +603,7 @@ func (a *API) Router() http.Handler {
 		ar.Get("/api/admin/stats/user/{id}/traffic", a.handleAdminUserTraffic)
 		// 用量分析：多选用户 × 任意时间范围 × 套餐维度
 		ar.Get("/api/admin/stats/usage/machine", a.handleAdminMachineUsage)
+		ar.Get("/api/admin/stats/usage/nodes", a.handleAdminLogicalNodeUsage)
 		ar.Get("/api/admin/stats/audience", a.handleAdminAudience)
 		ar.Get("/api/admin/stats/audience/counts", a.handleAdminAudienceCounts)
 		ar.Get("/api/admin/stats/usage", a.handleAdminUsage)

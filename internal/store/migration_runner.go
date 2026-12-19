@@ -101,6 +101,13 @@ func (s *Store) migrations() []migration {
 			_, err := tx.Exec(inAppNotificationsSchema)
 			return err
 		}},
+		{26, "help_chapters_and_revisions", func(tx *sql.Tx) error {
+			if err := execLegacyStatement(tx, `ALTER TABLE help_docs ADD COLUMN category TEXT NOT NULL DEFAULT ''`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(helpRevisionSchema)
+			return err
+		}},
 	}
 }
 

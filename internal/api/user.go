@@ -319,8 +319,16 @@ func (a *API) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u = a.refreshAfterPromotion(u, a.advanceQueueOnRead(u.ID))
-	buckets, _ := a.st.ListBuckets(u.ID)
-	pkgNames, _ := a.st.PackageNames()
+	buckets, err := a.st.ListBuckets(u.ID)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "读取套餐额度失败")
+		return
+	}
+	pkgNames, err := a.st.PackageNames()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "读取套餐名称失败")
+		return
+	}
 	tr := dashboardTraffic(buckets)
 	ok(w, J{
 		"username": u.Username,

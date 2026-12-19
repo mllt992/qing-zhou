@@ -80,7 +80,11 @@ func (a *API) handleUserTrafficStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	days := rangeDays(r.URL.Query().Get("range"))
-	rows, _ := a.st.UserDailyTraffic(u.ID, days)
+	rows, err := a.st.UserDailyTraffic(u.ID, days)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "读取流量趋势失败")
+		return
+	}
 	ok(w, fillDays(rows, days))
 }
 
