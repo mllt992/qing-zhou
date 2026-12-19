@@ -19,17 +19,123 @@ import { BrandMark } from '@/components/shared/BrandMark'
 import { AuthDialog } from '@/components/shared/AuthDialog'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { fmtBytes, fmtDateTime } from '@/utils/format'
+import { fmtBytes, fmtDateTime, fmtUptime } from '@/utils/format'
 import { groupHealthCells, healthCellLabel, rangeSeconds, type PublicHealthTimeline } from '@/utils/monitorTimeline'
+
+interface PublicServerMetrics {
+  cpu_percent?: number
+  mem_used?: number
+  mem_total?: number
+  disk_used?: number
+  disk_total?: number
+  swap_used?: number
+  swap_total?: number
+  net_up?: number
+  net_down?: number
+  load1?: number
+  load5?: number
+  load15?: number
+  uptime?: number
+  tcp_connections?: number
+  process_count?: number
+  platform?: string
+  arch?: string
+}
 
 interface PublicServer {
   id?: number
   name: string
   location?: string
+  provider?: string
+  spec?: string
   online?: boolean
   status?: string
-  traffic?: { used_bytes: number; limit_bytes: number; sample_count: number; calibrated?: boolean }
-  price?: number
+  last_seen?: number
+  days_left?: number | null
+  metrics?: PublicServerMetrics | null
+  traffic?: {
+    used_bytes: number
+    limit_bytes: number
+    sample_count: number
+    calibrated?: boolean
+    next_reset?: number
+    cycle_start?: number
+    coverage_start?: number
+  }
+  price?: number | null
+}
+
+const isMetric = (n: number | null | undefined): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0
+
+function MachineMeter({ label, value, text }: { label: string; value?: number; text?: string }) {
+  const percent = isMetric(value) ? value : undefined
+  const bar = percent == null ? 0 : Math.min(100, percent)
+  return <div className="grid min-w-0 gap-1">
+    <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+      <span className="text-muted-foreground">{label}</span>
+      <strong className="tabular-nums">{text ?? (percent == null ? '暂无数据' : `${Math.round(percent)}%`)}</strong>
+    </div>
+    {percent != null && <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+      <div role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(bar)}
+        className="h-full rounded-full bg-primary" style={{ width: `${bar}%` }} />
+    </div>}
+  </div>
+}
+
+function PublicMachineCard({ server: s }: { server: PublicServer }) {
+  const online = s.status === 'online' || s.online === true
+  const m = s.metrics
+  const t = s.traffic
+  const trafficReady = t && (t.sample_count > 0 || t.calibrated)
+  const usedPct = (used?: number, total?: number) => isMetric(used) && isMetric(total) && total > 0 ? 100 * used / total : undefined
+  const capacity = (used?: number, total?: number) => isMetric(used) && isMetric(total) && total > 0
+    ? `${fmtBytes(used)} / ${fmtBytes(total)}` : undefined
+  const load = [m?.load1, m?.load5, m?.load15]
+  const details: [string, string | undefined][] = [
+    ['上行', isMetric(m?.net_up) ? fmtBytes(m.net_up) + '/s' : undefined],
+    ['下行', isMetric(m?.net_down) ? fmtBytes(m.net_down) + '/s' : undefined],
+    ['负载（1 / 5 / 15 分钟）', load.every(isMetric) ? load.map(n => n!.toFixed(2)).join(' / ') : undefined],
+    ['运行时长', isMetric(m?.uptime) ? fmtUptime(m.uptime) : undefined],
+    ['TCP 连接', isMetric(m?.tcp_connections) ? String(m.tcp_connections) : undefined],
+    ['进程数', isMetric(m?.process_count) ? String(m.process_count) : undefined],
+    ['系统', [m?.platform, m?.arch].filter(Boolean).join(' · ') || undefined],
+    ['交换分区', capacity(m?.swap_used, m?.swap_total)],
+  ].filter((entry): entry is [string, string] => entry[1] !== undefined)
+  const metadata = [s.location, s.provider, s.spec].filter(Boolean)
+  return <article className="flex min-w-0 flex-col gap-3 rounded-[8px] border border-border bg-card p-3.5 text-xs">
+    <header className="flex min-w-0 items-start gap-2.5">
+      <Server size={16} className="mt-0.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <h4 className="min-w-0 flex-1 break-words text-sm font-semibold">{s.name}</h4>
+      <Badge variant={online ? 'ok' : 'danger'} className="shrink-0">{online ? '在线' : '离线'}</Badge>
+    </header>
+    {metadata.length > 0 && <p className="break-words text-muted-foreground">{metadata.join(' · ')}</p>}
+    {(isMetric(s.price) && s.price > 0 || isMetric(s.days_left)) && <div className="flex flex-wrap gap-2">
+      {isMetric(s.price) && s.price > 0 && <Badge variant="outline">¥{s.price.toFixed(2)} / 月</Badge>}
+      {isMetric(s.days_left) && <Badge variant={s.days_left <= 7 ? 'warn' : 'outline'}>{s.days_left === 0 ? '剩余不足 1 天或已到期' : `剩余 ${s.days_left} 天`}</Badge>}
+    </div>}
+    {m ? <div className="grid gap-2.5">
+      {!online && <p className="text-muted-foreground">机器离线，以下为最后一次采样</p>}
+      <MachineMeter label="CPU" value={m.cpu_percent} />
+      <MachineMeter label="内存" value={usedPct(m.mem_used, m.mem_total)} text={capacity(m.mem_used, m.mem_total)} />
+      <MachineMeter label="磁盘" value={usedPct(m.disk_used, m.disk_total)} text={capacity(m.disk_used, m.disk_total)} />
+    </div> : <p className="text-muted-foreground">暂无资源采样</p>}
+    {t && <div className="grid gap-1.5 rounded-md bg-muted/50 p-2">
+      <MachineMeter label="周期流量" value={trafficReady ? usedPct(t.used_bytes, t.limit_bytes) : undefined}
+        text={trafficReady ? `${fmtBytes(t.used_bytes)}${t.limit_bytes > 0 ? ' / ' + fmtBytes(t.limit_bytes) : ''}` : '暂无流量采样'} />
+      {t.next_reset != null && t.next_reset > 0 && <small>下次重置 {fmtDateTime(t.next_reset)}</small>}
+      {t.calibrated ? <small>已校准用量</small> : t.coverage_start && t.cycle_start && t.coverage_start > t.cycle_start
+        ? <small>数据自 {fmtDateTime(t.coverage_start)} 起</small> : null}
+    </div>}
+    <footer className="mt-auto grid gap-1.5 border-t border-border pt-2">
+      {details.length > 0 && <details>
+        <summary className="w-fit cursor-pointer font-medium">监控详情</summary>
+        <dl className="mt-2 grid grid-cols-2 gap-2">
+          {details.map(([label, value]) => <div className="min-w-0" key={label}><dt className="text-muted-foreground">{label}</dt><dd className="break-words tabular-nums">{value}</dd></div>)}
+        </dl>
+      </details>}
+      <small>{s.last_seen && s.last_seen > 0 ? `最后采样 ${fmtDateTime(s.last_seen)}` : '暂无采样时间'}</small>
+    </footer>
+  </article>
 }
 
 const STEPS = [
@@ -375,26 +481,16 @@ export function PublicHome() {
             </section>
           )}
 
-          {showCards && !statusLoading && !statusError && publicServers.length > 0 && (
-            <div className="qzpublic-machines">
+          {showCards && (
+            <section className="qzpublic-machines" aria-label="公开机器卡片">
               <h3>公开节点</h3>
-              <ul>
-                {publicServers.map((s, idx) => (
-                  <li key={s.id ?? `${s.name}-${idx}`}>
-                    <Server size={16} className="shrink-0 text-muted-foreground" />
-                    <div>
-                      <strong>{s.name}</strong>
-                      {s.location && <small>{s.location}</small>}
-                      {s.traffic && ((s.traffic.sample_count ?? 0) > 0 || s.traffic.calibrated) && <small>周期流量 {fmtBytes(s.traffic.used_bytes)}{s.traffic.limit_bytes > 0 ? ' / ' + fmtBytes(s.traffic.limit_bytes) : ''}</small>}
-                      {typeof s.price === 'number' && s.price > 0 && <small>¥{s.price.toFixed(2)} / 月</small>}
-                    </div>
-                    <Badge variant={isOnline(s) ? 'ok' : 'danger'}>
-                      {isOnline(s) ? '在线' : '离线'}
-                    </Badge>
-                  </li>
-                ))}
-              </ul>
-            </div>
+              {statusLoading ? <p className="qzmon-empty">正在加载公开机器…</p>
+                : statusError ? <p className="qzmon-empty">公开机器暂不可用。</p>
+                : publicServers.length === 0 ? <p className="qzmon-empty">暂无允许在访客首页显示的机器。</p>
+                : <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {publicServers.map((server, idx) => <PublicMachineCard key={server.id ?? `${server.name}-${idx}`} server={server} />)}
+                </div>}
+            </section>
           )}
         </section>
 
