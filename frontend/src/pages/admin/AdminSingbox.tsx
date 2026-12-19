@@ -86,6 +86,7 @@ interface SbTls {
   client_json?: string
   cert_id?: number
   ech_enabled?: boolean
+  ech_config?: string
   ech_public_name?: string
   insecure?: boolean
   cert_info?: { expired?: boolean; expiring?: boolean; days_left?: number }
@@ -147,7 +148,7 @@ export function AdminSingbox() {
   const [importBusy,setImportBusy] = useState(false)
   const importLock = useRef(false)
   const askBatch = (action: BatchAction, ids: number[]) => { setBatchAction(action); setRemoveIds(ids) }
-  const closeDrawer = () => { setImportText(''); setImportPreview(null); setDrawerType(null) }
+  const closeDrawer = () => { if(egressSaveLock.current)return; egressEpoch.current++; setEgressAddress(''); setEgressParsing(false); setEgForm({}); setImportText(''); setImportPreview(null); setDrawerType(null) }
   const parseEgress = async () => {
     if (!importText.trim() || importLock.current) return
     importLock.current = true
@@ -195,6 +196,8 @@ export function AdminSingbox() {
   const [tlsForm, setTlsForm] = useState<Partial<SbTls>>({})
   const [tlsCreate, setTlsCreate] = useState<'managed'|'reality'|'selfsigned'>('managed')
   const [tlsNewCert, setTlsNewCert] = useState<{ id:number; sni:string }|null>(null)
+  const [replacementShortIds, setReplacementShortIds] = useState('')
+  const [echName, setEchName] = useState('')
   const [tlsQuery, setTlsQuery] = useState('')
   const [tlsAdvanced, setTlsAdvanced] = useState({ alpn:'', min:'', max:'', fingerprint:'', handshake:'', port:'443' })
   const [egForm, setEgForm] = useState<Partial<SbEgress>>({})
@@ -320,10 +323,12 @@ export function AdminSingbox() {
 
   const tlsSni=(item:SbTls)=>String(readOptions(item.server_json).server_name||item.server_name||'')
   const tlsEditable=(item:SbTls)=>{
-    if(item.mode!=='tls'||!item.cert_id)return false
+    if(item.mode!=='tls')return false
     const srv=readOptions(item.server_json),cli=readOptions(item.client_json)
     if(srv.enabled!==true||cli.insecure===true||cli.utls?.enabled===false)return false
-    return Object.keys(srv).every(k=>['enabled','server_name','alpn','min_version','max_version','ech'].includes(k)) &&
+    const inline=!item.cert_id && typeof srv.certificate==='string' && !!srv.certificate
+    if(!item.cert_id&&!inline)return false
+    return Object.keys(srv).every(k=>['enabled','server_name','alpn','min_version','max_version','ech',...(inline?['certificate','key']:[])].includes(k)) &&
       Object.keys(cli).every(k=>['insecure','utls','ech'].includes(k))
   }
   const basicReality = (item:Partial<SbTls>) => {
@@ -335,6 +340,8 @@ export function AdminSingbox() {
   const openTlsDrawer = (item?: SbTls, scope=0, clone=false) => {
     setTlsCreate('managed');setTlsNewCert(null)
     const srv=readOptions(item?.server_json),cli=readOptions(item?.client_json)
+    setReplacementShortIds('')
+    setEchName(clone?'':item?.ech_public_name||'')
     setTlsAdvanced({
       alpn:Array.isArray(srv.alpn)?srv.alpn.join(', '):'', min:srv.min_version||'', max:srv.max_version||'',
       fingerprint:cli.utls?.fingerprint||'', handshake:srv.reality?.handshake?.server||'', port:String(srv.reality?.handshake?.server_port||443),
@@ -358,9 +365,35 @@ export function AdminSingbox() {
     finally {submitLock.current=false;setSaving(false)}
   }
 
+  const [egressAddress,setEgressAddress]=useState('')
+  const [egressParsing,setEgressParsing]=useState(false)
+  const egressEpoch=useRef(0)
+  const egressSaveLock=useRef(false)
   const openEgressDrawer = (item?: SbEgress) => {
+    egressEpoch.current++
+    setEgressParsing(false)
+    setEgressAddress('')
     setEgForm(item ? { ...item } : { name: '', type: 'socks', host: '', port: 1080 })
     setDrawerType('egress')
+  }
+  // Parse only; the admin reviews the preview and explicitly saves it.
+  const parseSingleEgress = async () => {
+    const text=egressAddress.trim()
+    if(!text||egressParsing||/[\r\n]/.test(text))return
+    const request=++egressEpoch.current
+    setEgressParsing(true)
+    try {
+      const response=await apiPost<EgressParse>('/api/admin/sb/egresses/parse',{text})
+      if(request!==egressEpoch.current)return
+      const item=response?.items?.[0]
+      if(response?.items?.length!==1||response?.errors?.length||!item?.host||!item.port||!['http','socks'].includes(item.type))throw new Error()
+      setEgForm(previous=>({...previous,name:previous.name||item.name,type:item.type,host:item.host,port:item.port,
+        username:item.username||'',password:item.password||'',tls_enabled:!!item.tls_enabled,sni:item.sni||'',
+        tls_cert_id:0,tls_insecure:false,udp_mode:item.type==='http'&&previous.udp_mode==='passthrough'?'':previous.udp_mode}))
+      setEgressAddress('')
+      toast.success(item.type_guessed?'已按地址推断类型，请核对后保存。':'已填入表单，请核对后保存。')
+    }catch{if(request===egressEpoch.current)toast.error('未能解析这条地址。')}
+    finally{if(request===egressEpoch.current)setEgressParsing(false)}
   }
 
   const realmVersion = observedVersions[inForm.server_id || 0] || ''
@@ -376,7 +409,9 @@ export function AdminSingbox() {
     else next[top] = value
     return next
   })
+  const inboundSaveLock=useRef(false)
   const saveInbound = async () => {
+    if(inboundSaveLock.current)return
     const tag = inForm.tag?.trim()
     if (!tag || /\s/.test(tag)) return toast.error('入站标识必填，不能包含空格。')
     if (!Number.isInteger(inForm.listen_port) || inForm.listen_port! < 1 || inForm.listen_port! > 65535) return toast.error('监听端口须为 1–65535。')
@@ -394,17 +429,17 @@ export function AdminSingbox() {
       upstream_inbound_id: inForm.upstream_inbound_id || 0, egress_id: inForm.egress_id || 0,
       ...(!optionsUnchanged?{options:JSON.stringify(normalizeInboundOptions(inForm.type || '', inOptions))}:{}),
     }
-    setSaving(true)
+    inboundSaveLock.current=true;setSaving(true)
     try {
-      if (inForm.id) await apiPut(`/api/admin/sb/inbounds/${inForm.id}`, payload)
-      else await apiPost('/api/admin/sb/inbounds', payload)
+      const result=inForm.id?await apiPut<SbInbound>(`/api/admin/sb/inbounds/${inForm.id}`,payload):await apiPost<SbInbound>('/api/admin/sb/inbounds',payload)
+      if(!result?.id||(inForm.id&&result.id!==inForm.id))return toast.error('未确认入站保存结果，请刷新列表核对。')
       toast.success(inForm.id ? '入站配置已更新' : '入站配置已创建')
       setDrawerType(null)
       await load()
     } catch (e: any) {
       toast.error(e?.message || '保存失败')
     } finally {
-      setSaving(false)
+      inboundSaveLock.current=false;setSaving(false)
     }
   }
   const saveTls = async () => {
@@ -413,15 +448,23 @@ export function AdminSingbox() {
     if(!tlsForm.name?.trim()||!tlsForm.server_name?.trim()) return toast.error('请填写 TLS 名称与 SNI。')
     const reality=basicReality(tlsForm)||(!tlsForm.id&&tlsCreate==='reality'), self=!tlsForm.id&&tlsCreate==='selfsigned', port=Number(tlsAdvanced.port)
     const alpn=tlsAdvanced.alpn.split(',').map(x=>x.trim()).filter(Boolean)
+    const shortIds=reality&&replacementShortIds.trim()?replacementShortIds.trim().split(/[\s,]+/):[]
+    if(shortIds.length>16||shortIds.some(id=>!/^(?:[0-9a-fA-F]{2}){1,8}$/.test(id))||new Set(shortIds.map(id=>id.toLowerCase())).size!==shortIds.length)return toast.error('Short ID 须为 2–16 位偶数长度的十六进制字符，每项唯一，最多 16 项。')
+
+    const inline=!!tlsForm.id&&!tlsForm.cert_id&&tlsForm.mode==='tls'
+    if(inline&&tlsForm.server_name.trim()!==String(readOptions(tlsForm.server_json).server_name||''))return toast.error('保留原内联证书时不能更改 SNI。')
+    const echChanged=echName.trim()!==(tlsForm.ech_public_name||'')
+    if(!reality&&tlsForm.ech_enabled&&(tlsAdvanced.max==='1.2'||(!tlsForm.ech_public_name&&!echName.trim())))return toast.error('启用 ECH 需要公开名称及 TLS 1.3。')
+
     if(reality&&((!!tlsForm.id&&!tlsAdvanced.handshake.trim())||!Number.isInteger(port)||port<1||port>65535))return toast.error('请检查握手目标和端口。')
     if(!reality) {
       const selected=certs.find(c=>c.id===tlsForm.cert_id)
-      if(!self&&(!selected||selected.decrypt_failed||selected.status==='expired'))return toast.error('请选择有效且可读取的证书。')
+      if(!self&&!inline&&(!selected||selected.decrypt_failed||selected.status==='expired'))return toast.error('请选择有效且可读取的证书。')
       if(tlsAdvanced.min&&tlsAdvanced.max&&Number(tlsAdvanced.min)>Number(tlsAdvanced.max))return toast.error('最低 TLS 版本不能高于最高版本。')
     }
     const base={ name:tlsForm.name.trim(),server_name:tlsForm.server_name.trim(),server_id:tlsForm.server_id||0,fingerprint:tlsAdvanced.fingerprint.trim() }
-    const payload=reality?{...base,handshake_server:tlsAdvanced.handshake.trim(),handshake_port:port}:{
-      ...base,cert_id:tlsForm.cert_id,insecure:false,ech_enabled:!!tlsForm.ech_enabled,alpn,min_version:tlsAdvanced.min,max_version:tlsAdvanced.max,
+    const payload=reality?{...base,handshake_server:tlsAdvanced.handshake.trim(),handshake_port:port,...(shortIds.length?{short_ids:shortIds.map(id=>id.toLowerCase())}:{})}:{
+      ...base,cert_id:tlsForm.cert_id,insecure:false,ech_enabled:!!tlsForm.ech_enabled,...(tlsForm.ech_enabled&&echChanged?{ech_public_name:echName.trim()}:{}),alpn,min_version:tlsAdvanced.min,max_version:tlsAdvanced.max,
     }
     submitLock.current=true;setSaving(true)
     let generatedCert=tlsNewCert
@@ -442,24 +485,28 @@ export function AdminSingbox() {
   }
 
   const saveEgress = async () => {
+    if(egressSaveLock.current||egressParsing)return
     if (!egForm.name?.trim() || !egForm.host?.trim()) return toast.error('请填写出口名称和目标主机。')
     if (!Number.isInteger(egForm.port) || egForm.port! < 1 || egForm.port! > 65535) return toast.error('端口须为 1–65535。')
     if (egForm.type!=='socks'&&egForm.type!=='http') return toast.error('代理出口只支持 SOCKS5 或 HTTP。')
     if (!Number.isInteger(egForm.connect_timeout_ms ?? 0) || (egForm.connect_timeout_ms ?? 0) < 0 || (egForm.connect_timeout_ms ?? 0) > 60000) return toast.error('连接超时须为 0–60000 毫秒。')
-    setSaving(true)
+    const tls=egForm.type==='http'&&!!egForm.tls_enabled
+    const payload={name:egForm.name.trim(),type:egForm.type,host:egForm.host.trim(),port:egForm.port,
+      username:egForm.username||'',password:egForm.password||'',tls_enabled:tls,
+      tls_insecure:tls&&egForm.tls_insecure===true,sni:tls?egForm.sni||'':'',tls_cert_id:tls?egForm.tls_cert_id||0:0,
+      udp_mode:egForm.udp_mode||'',connect_timeout_ms:egForm.connect_timeout_ms||0}
+    egressSaveLock.current=true;setSaving(true)
     try {
-      if (egForm.id) {
-        await apiPut(`/api/admin/sb/egresses/${egForm.id}`, egForm)
-      } else {
-        await apiPost('/api/admin/sb/egresses', egForm)
-      }
+      const result=egForm.id
+        ? await apiPut<SbEgress>(`/api/admin/sb/egresses/${egForm.id}`,payload)
+        : await apiPost<SbEgress>('/api/admin/sb/egresses',payload)
+      if (!result?.id||(egForm.id&&result.id!==egForm.id))return toast.error('未确认出口保存结果，请刷新列表核对。')
       toast.success('出口代理已保存')
-      setDrawerType(null)
-      load()
-    } catch (e: any) {
-      toast.error(e?.message || '保存失败')
+      setEgForm({});setEgressAddress('');setDrawerType(null);await load()
+    } catch {
+      toast.error('无法保存出口，请核对地址、端口和证书。')
     } finally {
-      setSaving(false)
+      egressSaveLock.current=false;setSaving(false)
     }
   }
 
@@ -715,7 +762,7 @@ export function AdminSingbox() {
             </div>
             <div className="flex items-center gap-2">
               {selectedIds.length > 0 && <><Button size="sm" variant="ghost" onClick={()=>setSelectedIds([])}>清除选择</Button><DropdownMenu><DropdownMenuTrigger asChild><Button size="sm" variant="outline">批量操作（{selectedIds.length}）</Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={()=>askBatch('enable',selectedIds)}>批量启用</DropdownMenuItem><DropdownMenuItem onSelect={()=>askBatch('disable',selectedIds)}>批量停用</DropdownMenuItem><DropdownMenuSeparator/><DropdownMenuItem onSelect={()=>askBatch('remove',selectedIds)}>批量删除</DropdownMenuItem></DropdownMenuContent></DropdownMenu></>}
-              <Button size="sm" onClick={() => openInboundDrawer()}>
+              <Button size="sm" onClick={() => openInboundDrawer(undefined,inboundScope??0)}>
                 <Plus className="h-3.5 w-3.5" /> 新建入站
               </Button>
             </div>
@@ -726,7 +773,7 @@ export function AdminSingbox() {
             <EmptyState
               title={inbounds.length ? "没有符合条件的入站" : "暂无入站配置"}
               action={
-                <Button size="sm" onClick={() => openInboundDrawer()}>
+                <Button size="sm" onClick={() => openInboundDrawer(undefined,inboundScope??0)}>
                   <Plus className="h-3.5 w-3.5" /> 新建入站
                 </Button>
               }
@@ -859,7 +906,7 @@ export function AdminSingbox() {
                 <p className="break-all text-muted-foreground">SNI：{tlsSni(t)||'—'} · 入站数：{inbounds.filter(x=>x.tls_id===t.id).length}{t.ech_enabled&&t.ech_public_name?` · ECH 外层：${t.ech_public_name}`:''}</p>
                 <div className="mt-auto flex flex-wrap gap-2 border-t pt-2">
                   <Button variant="outline" size="sm" aria-label={`${tlsCanEdit(t)?'编辑':'查看'} TLS ${t.name}`} onClick={()=>openTlsDrawer(t)}>{tlsCanEdit(t)?'编辑':'详情'}</Button>
-                  {tlsEditable(t)&&!t.ech_enabled&&<Button variant="outline" size="sm" onClick={()=>openTlsDrawer(t,0,true)}>克隆</Button>}
+                  {tlsEditable(t)&&!!t.cert_id&&!t.ech_enabled&&<Button variant="outline" size="sm" onClick={()=>openTlsDrawer(t,0,true)}>克隆</Button>}
                   <Button variant="ghost" size="sm" aria-label={`上移 TLS ${t.name}`} disabled={saving||i===0||!!tlsQuery.trim()} onClick={()=>void moveTls(t.id,rows[i-1].id)}>↑</Button>
                   <Button variant="ghost" size="sm" aria-label={`下移 TLS ${t.name}`} disabled={saving||i===rows.length-1||!!tlsQuery.trim()} onClick={()=>void moveTls(t.id,rows[i+1].id)}>↓</Button>
                   <Button variant="ghost" size="icon" aria-label={`删除 TLS ${t.name}`} onClick={()=>setRemoveTls(t)}><Trash2 size={14}/></Button>
@@ -1067,7 +1114,7 @@ export function AdminSingbox() {
                     <Label htmlFor="tl-sni">SNI / 目标域名</Label>
                     <Input
                       id="tl-sni"
-                      readOnly={!tlsCanEdit(tlsForm)}
+                      readOnly={!tlsCanEdit(tlsForm)||!!tlsForm.id&&tlsForm.mode==='tls'&&!tlsForm.cert_id}
                       value={tlsForm.server_name || ''}
                       onChange={(e) => setTlsForm({ ...tlsForm, server_name: e.target.value })}
                     />
@@ -1080,14 +1127,25 @@ export function AdminSingbox() {
                   {(basicReality(tlsForm)||(!tlsForm.id&&tlsCreate==='reality'))?<>
                     <label className="grid gap-1 text-sm">握手目标<Input value={tlsAdvanced.handshake} onChange={e=>changeTls('handshake',e.target.value)} /></label>
                     <label className="grid gap-1 text-sm">握手端口<Input type="number" min={1} max={65535} value={tlsAdvanced.port} onChange={e=>changeTls('port',e.target.value)} /></label>
-                    <p className="text-sm">{tlsForm.id?'保存时保留现有密钥和 Short ID，不在界面回显。':'握手目标留空时使用 SNI。由服务端生成并保存密钥，页面不显示。'}</p>
+                    <label className="grid gap-1 text-sm">新的 Reality Short ID（可选）<Input type="password" autoComplete="off" spellCheck={false} value={replacementShortIds} onChange={e=>setReplacementShortIds(e.target.value)} /></label>
+                    <p className="text-sm">{tlsForm.id?'留空保留现有 Short ID；填入新值会替换列表，已导入的客户端需刷新订阅。现有值和密钥不回显。':'留空由服务端生成 Short ID；可填多个，以逗号或空格分隔。握手目标留空时使用 SNI。'}</p>
                   </>:<>
-                    {!tlsForm.id&&tlsCreate==='selfsigned'?<p className="text-sm">证书保存到证书中心，客户端须受信任地配置此证书或使用支持证书固定的客户端；不会关闭证书验证。{tlsNewCert?'已生成证书，可重试关联。':''}</p>:<label className="grid gap-1 text-sm">选择证书中心证书<Select value={tlsForm.cert_id||0} onChange={e=>setTlsForm(x=>({...x,cert_id:Number(e.target.value)}))}><option value={0}>请选择托管证书</option>{certs.filter(c=>!c.decrypt_failed&&c.status!=='expired').map(c=><option key={c.id} value={c.id}>{c.name} ({c.domain})</option>)}{!!tlsForm.cert_id&&!certs.some(c=>c.id===tlsForm.cert_id&&!c.decrypt_failed&&c.status!=='expired')&&<option value={tlsForm.cert_id} disabled>原证书 #{tlsForm.cert_id}（不可用）</option>}</Select></label>}
+                    {!tlsForm.id&&tlsCreate==='selfsigned'?<p className="text-sm">证书保存到证书中心，客户端须受信任地配置此证书或使用支持证书固定的客户端；不会关闭证书验证。{tlsNewCert?'已生成证书，可重试关联。':''}</p>:<label className="grid gap-1 text-sm">选择证书中心证书<Select value={tlsForm.cert_id||0} onChange={e=>setTlsForm(x=>({...x,cert_id:Number(e.target.value)}))}><option value={0}>{tlsForm.id&&!tlsForm.cert_id?'保留原内联证书':'请选择托管证书'}</option>{certs.filter(c=>!c.decrypt_failed&&c.status!=='expired').map(c=><option key={c.id} value={c.id}>{c.name} ({c.domain})</option>)}{!!tlsForm.cert_id&&!certs.some(c=>c.id===tlsForm.cert_id&&!c.decrypt_failed&&c.status!=='expired')&&<option value={tlsForm.cert_id} disabled>原证书 #{tlsForm.cert_id}（不可用）</option>}</Select></label>}
                     <label className="grid gap-1 text-sm">ALPN（逗号分隔）<Input value={tlsAdvanced.alpn} onChange={e=>changeTls('alpn',e.target.value)} /></label>
                     {(['min','max'] as const).map(k=><label key={k} className="grid gap-1 text-sm">{k==='min'?'最低 TLS 版本':'最高 TLS 版本'}<Select value={tlsAdvanced[k]} onChange={e=>changeTls(k,e.target.value)}><option value="">默认</option><option value="1.2">1.2</option><option value="1.3">1.3</option>{tlsAdvanced[k]&&!['1.2','1.3'].includes(tlsAdvanced[k])&&<option value={tlsAdvanced[k]}>{tlsAdvanced[k]}（现有）</option>}</Select></label>)}
-                    <p className="text-sm">保留系统证书验证。{tlsForm.ech_enabled?`已启用 ECH，外层名称：${tlsForm.ech_public_name||'—'}；保存时保留现有服务端密钥。`:''}</p>
+                    {!!tlsForm.id&&!tlsForm.cert_id&&<p className="text-sm">保留已保存的内联证书与私钥。若要更改 SNI，请先选择与目标名称匹配的托管证书。</p>}
+                    <p className="text-sm">保留证书验证。</p>
+                    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!tlsForm.ech_enabled} onChange={e=>setTlsForm(f=>({...f,ech_enabled:e.target.checked}))} />启用 ECH</label>
+                    {tlsForm.ech_enabled&&<>
+                      <label className="grid gap-1 text-sm">ECH 公开名称<Input value={echName} onChange={e=>setEchName(e.target.value)} /></label>
+                      <p className="text-sm">首次启用时由服务器生成密钥。保留现有名称时继续使用原密钥；修改公开名称会更新公开配置，客户端需刷新订阅。</p>
+                      {tlsForm.ech_config&&echName.trim()===(tlsForm.ech_public_name||'')&&<label className="grid gap-1 text-sm">已保存 ECH 公共配置<Input readOnly value={tlsForm.ech_config} /></label>}
+                    </>}
                   </>}
-                  <label className="grid gap-1 text-sm">uTLS 指纹<Input value={tlsAdvanced.fingerprint} placeholder="默认 chrome" onChange={e=>changeTls('fingerprint',e.target.value)} /></label>
+                  <label className="grid gap-1 text-sm">uTLS 指纹<Select value={tlsAdvanced.fingerprint} onChange={e=>changeTls('fingerprint',e.target.value)}>
+                    <option value="">默认（Chrome）</option>{['chrome','firefox','safari','ios','android','edge','360','qq','random','randomized'].map(fp=><option key={fp} value={fp}>{fp}</option>)}
+                    {tlsAdvanced.fingerprint&&!['chrome','firefox','safari','ios','android','edge','360','qq','random','randomized'].includes(tlsAdvanced.fingerprint)&&<option value={tlsAdvanced.fingerprint}>{tlsAdvanced.fingerprint}（原值）</option>}
+                  </Select></label>
                 </>}
               </SheetBody>
               <SheetFooter>
@@ -1119,6 +1177,10 @@ export function AdminSingbox() {
                 <SheetDescription>配置中转落地出口节点信息</SheetDescription>
               </SheetHeader>
               <SheetBody className="space-y-3">
+                <div className="flex flex-wrap items-end gap-2">
+                  <label className="grid min-w-0 flex-1 gap-1.5 text-sm">粘贴代理出口地址（可选）<Input type="password" autoComplete="off" value={egressAddress} disabled={egressParsing||saving} onChange={e=>setEgressAddress(e.target.value)}/></label>
+                  <Button variant="outline" size="sm" disabled={egressParsing||saving||!egressAddress.trim()} onClick={parseSingleEgress}>{egressParsing?'解析中…':'解析并填入'}</Button>
+                </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="eg-name">出口名称</Label>
                   <Input
@@ -1175,10 +1237,10 @@ export function AdminSingbox() {
                 </div>
               </SheetBody>
               <SheetFooter>
-                <Button variant="outline" onClick={() => setDrawerType(null)}>
+                <Button variant="outline" onClick={closeDrawer}>
                   取消
                 </Button>
-                <Button onClick={saveEgress} disabled={saving}>
+                <Button onClick={saveEgress} disabled={saving||egressParsing}>
                   {saving ? '保存中…' : '保存出口'}
                 </Button>
               </SheetFooter>

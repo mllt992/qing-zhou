@@ -32,6 +32,8 @@ export function AuthDialog({ open, onOpenChange, defaultTab = 'login' }: AuthDia
   const [tab, setTab] = useState<'login' | 'register' | 'forgot'>(defaultTab)
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
+  const [registerUsername, setRegisterUsername] = useState('')
+  const [registerPassword, setRegisterPassword] = useState('')
   const [email, setEmail] = useState('')
   const [regCode, setRegCode] = useState('')
   const [forgotEmail, setForgotEmail] = useState('')
@@ -73,12 +75,15 @@ export function AuthDialog({ open, onOpenChange, defaultTab = 'login' }: AuthDia
     setSubmitting(true)
     try {
       const res = await register(
-        username.trim(),
-        password,
+        registerUsername.trim(),
+        registerPassword,
         regCode.trim() || undefined,
         email.trim() || undefined,
       )
+      setRegisterPassword('')
       if (res?.need_verify || !res?.token) {
+        setUsername(registerUsername.trim())
+        setPassword('')
         setInfo(res?.message || '注册成功，请查收验证邮件后再登录。')
         setTab('login')
       } else {
@@ -95,6 +100,7 @@ export function AuthDialog({ open, onOpenChange, defaultTab = 'login' }: AuthDia
 
   const handleForgot = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!config.email_enabled || submitting) return
     setError('')
     setInfo('')
     setSubmitting(true)
@@ -140,11 +146,9 @@ export function AuthDialog({ open, onOpenChange, defaultTab = 'login' }: AuthDia
                 <UserPlus className="h-3.5 w-3.5" /> 注册
               </TabsTrigger>
             )}
-            {config.email_enabled && (
-              <TabsTrigger value="forgot" className="flex-1">
-                <KeyRound className="h-3.5 w-3.5" /> 找回密码
-              </TabsTrigger>
-            )}
+            <TabsTrigger value="forgot" className="flex-1">
+              <KeyRound className="h-3.5 w-3.5" /> 找回密码
+            </TabsTrigger>
           </TabsList>
 
           {error && (
@@ -205,8 +209,8 @@ export function AuthDialog({ open, onOpenChange, defaultTab = 'login' }: AuthDia
                   <Label htmlFor="auth-reg-user">用户名</Label>
                   <Input
                     id="auth-reg-user"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
+                    value={registerUsername}
+                    onChange={(e) => setRegisterUsername(e.target.value)}
                     autoComplete="username"
                     required
                   />
@@ -215,9 +219,10 @@ export function AuthDialog({ open, onOpenChange, defaultTab = 'login' }: AuthDia
                   <Label htmlFor="auth-reg-pass">密码</Label>
                   <SecretInput
                     id="auth-reg-pass"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    value={registerPassword}
+                    onChange={(e) => setRegisterPassword(e.target.value)}
                     autoComplete="new-password"
+                    minLength={6}
                     required
                   />
                 </div>
@@ -251,8 +256,10 @@ export function AuthDialog({ open, onOpenChange, defaultTab = 'login' }: AuthDia
             </TabsContent>
           )}
 
-          {config.email_enabled && (
-            <TabsContent value="forgot">
+          <TabsContent value="forgot">
+            {!config.email_enabled ? (
+              <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">本站未启用邮件服务，无法自助重置密码。请联系管理员。</p>
+            ) : (
               <form onSubmit={handleForgot} className="space-y-3">
                 <div className="space-y-1.5">
                   <Label htmlFor="auth-forgot-email">绑定邮箱</Label>
@@ -269,8 +276,8 @@ export function AuthDialog({ open, onOpenChange, defaultTab = 'login' }: AuthDia
                   {submitting ? '发送中…' : '发送重置链接'}
                 </Button>
               </form>
-            </TabsContent>
-          )}
+            )}
+          </TabsContent>
         </Tabs>
       </DialogContent>
     </Dialog>

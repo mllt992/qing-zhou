@@ -83,7 +83,7 @@ describe('用户实际页面：v0.5.6 功能回归',()=>{
       my_rules:[{id:9,name:'旧规则',action:'block',enabled:true}],
       admin_rules:[{id:3,name:'强制规则',control:'locked',enabled:false},{id:4,name:'可选规则',control:'optional',enabled:true}]}
     const fetch=vi.fn(async(path:string,r?:RequestInit)=>path==='/api/user/routing'?json(view):
-      path.endsWith('/rules/import')&&String(r?.body).includes('dry_run')?json({preview_id:'fake-preview',stats:{accepted:1},sample:[]}):json({}))
+      path.endsWith('/routing/parse')?json({stats:{accepted:1,skipped:0},issues:[]}):path.endsWith('/rules/import')&&String(r?.body).includes('dry_run')?json({preview_id:'fake-preview',stats:{accepted:1},sample:[]}):json({}))
     vi.stubGlobal('fetch',fetch);mount(<UserRouting/>)
     expect(await screen.findByText('停用（系统锁定）')).toBeVisible()
     expect(screen.queryByRole('switch',{name:'启用系统规则 强制规则'})).not.toBeInTheDocument()

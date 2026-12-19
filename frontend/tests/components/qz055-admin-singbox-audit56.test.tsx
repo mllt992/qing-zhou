@@ -7,7 +7,7 @@ const api=vi.hoisted(()=>({apiList:vi.fn(),apiGet:vi.fn(),apiGetRaw:vi.fn(),apiP
 vi.mock('@/api',()=>api)
 vi.mock('@/contexts/ToastContext',()=>({useToast:()=>api.toast}))
 afterEach(()=>{cleanup();vi.resetAllMocks()})
-const existing={id:8,name:'托管 TLS',mode:'tls',server_id:7,cert_id:21,ech_enabled:true,
+const existing={id:8,name:'托管 TLS',mode:'tls',server_id:7,cert_id:21,ech_enabled:true,ech_public_name:'outer.invalid',ech_config:'public-fixture',
   server_json:'{"enabled":true,"server_name":"example.invalid","alpn":["h2"],"min_version":"1.2","ech":{"enabled":true}}',
   client_json:'{"insecure":false,"utls":{"enabled":true,"fingerprint":"chrome"},"ech":{"enabled":true}}'}
 async function setup(){
@@ -82,4 +82,48 @@ it.each(['reality','selfsigned'] as const)('creates %s without posting key mater
   }else{
     expect(api.apiPost.mock.calls).toEqual([['/api/admin/certs/self-signed',{name:'新配置',server_name:'new.invalid',days:365}],['/api/admin/sb/tls/cert',{...common,cert_id:91,insecure:false,ech_enabled:false,fingerprint:'',alpn:[],min_version:'',max_version:''}]])
   }
+})
+it('shows saved public ECH info and saves an outer name update without sending key material', async()=>{
+  await setup()
+  fireEvent.mouseDown(screen.getByRole('tab',{name:/TLS 配置/}),{button:0,ctrlKey:false})
+  fireEvent.click(await screen.findByRole('button',{name:'编辑 TLS 托管 TLS'}))
+  const form=within(await screen.findByRole('dialog'))
+  expect(form.getByLabelText('ECH 公开名称')).toHaveValue('outer.invalid')
+  expect(form.getByLabelText('已保存 ECH 公共配置')).toHaveValue('public-fixture')
+  fireEvent.change(form.getByLabelText('ECH 公开名称'),{target:{value:'new-outer.invalid'}})
+  api.apiPut.mockResolvedValue({id:8})
+  await act(async()=>{fireEvent.click(form.getByRole('button',{name:'保存 TLS'}))})
+  expect(api.apiPut).toHaveBeenCalledWith('/api/admin/sb/tls/cert/8',expect.objectContaining({ech_enabled:true,ech_public_name:'new-outer.invalid',insecure:false}))
+  expect(api.apiPut.mock.calls[0][1]).not.toHaveProperty('ech_key_token')
+})
+it('retains a legacy inline certificate and SNI without copying its private key into the form or request',async()=>{
+  api.apiList.mockImplementation(async path=>path==='/api/admin/sb/tls'?[{id:12,name:'内联旧证书',mode:'tls',server_json:'{"enabled":true,"server_name":"old.invalid","certificate":"stored-cert","key":"stored-private"}',client_json:'{"insecure":false}'}]:[])
+  api.apiGet.mockResolvedValue({nodes:[]})
+  await act(async()=>{render(<MemoryRouter><AdminSingbox/></MemoryRouter>)})
+  fireEvent.mouseDown(screen.getByRole('tab',{name:/TLS 配置/}),{button:0,ctrlKey:false})
+  fireEvent.click(await screen.findByRole('button',{name:'编辑 TLS 内联旧证书'}))
+  const form=within(await screen.findByRole('dialog'))
+  expect(form.getByLabelText(/SNI/)).toHaveAttribute('readonly')
+  expect(form.queryByDisplayValue('stored-private')).not.toBeInTheDocument()
+  fireEvent.change(form.getByLabelText('ALPN（逗号分隔）'),{target:{value:'h2'}})
+  api.apiPut.mockResolvedValue({id:12})
+  await act(async()=>{fireEvent.click(form.getByRole('button',{name:'保存 TLS'}))})
+  expect(api.apiPut).toHaveBeenCalledWith('/api/admin/sb/tls/cert/12',expect.objectContaining({server_name:'old.invalid',insecure:false,alpn:['h2']}))
+  expect(JSON.stringify(api.apiPut.mock.calls[0][1])).not.toMatch(/stored-private|stored-cert/)
+})
+it('replaces Reality Short ID only with explicitly entered valid values',async()=>{
+  await setup()
+  fireEvent.mouseDown(screen.getByRole('tab',{name:/TLS 配置/}),{button:0,ctrlKey:false})
+  fireEvent.click(await screen.findByRole('button',{name:'编辑 TLS 标准 Reality'}))
+  const form=within(await screen.findByRole('dialog'))
+  const input=form.getByLabelText(/新的 Reality Short ID/)
+  expect(input).toHaveValue('')
+  fireEvent.change(input,{target:{value:'abc'}})
+  fireEvent.click(form.getByRole('button',{name:'保存 TLS'}))
+  expect(api.apiPut).not.toHaveBeenCalled()
+  fireEvent.change(input,{target:{value:'AB12, ef34'}})
+  api.apiPut.mockResolvedValue({id:10})
+  await act(async()=>{fireEvent.click(form.getByRole('button',{name:'保存 TLS'}))})
+  expect(api.apiPut).toHaveBeenCalledWith('/api/admin/sb/tls/reality/10',expect.objectContaining({short_ids:['ab12','ef34']}))
+  expect(JSON.stringify(api.apiPut.mock.calls[0][1])).not.toMatch(/hidden-short|hidden-fixture/)
 })
