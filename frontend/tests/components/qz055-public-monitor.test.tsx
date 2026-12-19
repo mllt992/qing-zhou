@@ -37,7 +37,9 @@ describe('真实监控契约', () => {
     expect(within(net).getByRole('img', { name: /探针中断/ })).toBeVisible()
     expect(within(net).getByRole('img', { name: /无明显流量/ })).toBeVisible()
     expect(within(net).queryByText('不公开流量')).not.toBeInTheDocument()
-    expect(await screen.findByText(/周期流量 1.00 MB/)).toBeVisible()
+    const publicCard = (await screen.findAllByRole('heading', { name: '香港 A' }))[0].closest('article')!
+    expect(within(publicCard).getByText('周期流量')).toBeVisible()
+    expect(within(publicCard).getByText('1.00 MB')).toBeVisible()
     await user.click(within(net).getByRole('button', { name: '近 30d' }))
     expect(fetch.mock.calls.some(([url]) => {
       if (!url.includes('health-timeline')) return false
@@ -71,6 +73,40 @@ describe('真实监控契约', () => {
     expect(cells).toHaveLength(48)
     expect(cells[0]).toMatchObject({ state: 'gap', bytes: 99, partial: true, hasMissing: true })
     expect(cells[1]).toMatchObject({ state: 'bridge', known: false })
+  })
+
+  it('机器卡使用公开资源数据，允许点开详情，不把缺采样或未公开流量显示成零', async () => {
+    config.homepage_server_cards = true
+    vi.stubGlobal('fetch', vi.fn(async () => json({ servers: [
+      {
+        name: '已公开机器', provider: '示例提供商', location: '东京', spec: '2 核 4 GB',
+        status: 'online', last_seen: 1700000000, days_left: 6,
+        metrics: { cpu_percent: 37, mem_used: 1073741824, mem_total: 4294967296, disk_used: 2147483648, disk_total: 8589934592, uptime: 7200, tcp_connections: 0, process_count: 25, platform: 'Linux' },
+      },
+      { name: '无采样机器', status: 'offline', metrics: null },
+    ] })))
+    const user = userEvent.setup()
+    render(<MemoryRouter><PublicHome /></MemoryRouter>)
+    const card = (await screen.findByRole('heading', { name: '已公开机器' })).closest('article')!
+    expect(within(card).getByText(/示例提供商/)).toBeVisible()
+    expect(within(card).getByRole('progressbar', { name: 'CPU' })).toHaveAttribute('aria-valuenow', '37')
+    expect(within(card).getByRole('progressbar', { name: '内存' })).toHaveAttribute('aria-valuenow', '25')
+    expect(within(card).getByText('剩余 6 天')).toBeVisible()
+    await user.click(within(card).getByText('监控详情'))
+    expect(within(card).getByText('TCP 连接')).toBeVisible()
+    expect(within(card).getByText('Linux')).toBeVisible()
+    expect(within(card).queryByText('上行')).not.toBeInTheDocument()
+    expect(within(card).queryByText('周期流量')).not.toBeInTheDocument()
+    const empty = screen.getByRole('heading', { name: '无采样机器' }).closest('article')!
+    expect(within(empty).getByText('暂无资源采样')).toBeVisible()
+    expect(within(empty).queryByRole('progressbar')).not.toBeInTheDocument()
+  })
+
+  it('公开卡片开关已打开但没有符合条件的机器时明确提示', async () => {
+    config.homepage_server_cards = true
+    vi.stubGlobal('fetch', vi.fn(async () => json({ servers: [] })))
+    render(<MemoryRouter><PublicHome /></MemoryRouter>)
+    expect(await screen.findByText('暂无允许在访客首页显示的机器。')).toBeVisible()
   })
 
   it('服务器列表绑定真实版本、保留单机操作，并且子域名只经 DNS 抽屉提交', async () => {
