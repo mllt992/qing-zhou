@@ -1,7 +1,7 @@
 import { type ReactNode } from 'react'
 
 export const DAY_MS = 86_400_000
-export const chartDay = (day: string) => Date.parse(`${day}T00:00:00Z`)
+export const chartDay = (day: string | null | undefined) => day ? Date.parse(`${day}T00:00:00Z`) : NaN
 export type ChartUnit = 'bytes' | '积分' | '单' | '个' | '%'
 export type ChartPoint = { x: number; value: number | null; title?: string }
 export type ChartSeries = { name: string; color: string; points: ChartPoint[] }
@@ -44,7 +44,7 @@ export function ChartTimeTicks({ start, end, format, label = '日期' }: {
     <div data-chart-axis="x" aria-label={`横轴：${label}`} className="relative flex min-h-5 justify-between gap-1 border-t border-foreground/30 tabular-nums">
       {positions.map((pos) => {
         const val = format(start + (end - start) * pos)
-        return <span key={pos} data-axis-tick className={`relative min-w-0 whitespace-nowrap border-t-2 border-foreground/35 pt-1 ${positions.length === 1 ? 'mx-auto' : pos === 0.5 ? 'absolute left-1/2 -translate-x-1/2' : ''}`}>{val}</span>
+        return <span key={pos} data-axis-tick className={`relative min-w-0 whitespace-nowrap border-t-2 border-foreground/35 pt-1 ${positions.length === 1 ? 'mx-auto' : ''}`} style={positions.length > 1 && pos === 0.5 ? { position:'absolute', left:'50%', transform:'translateX(-50%)' } : undefined}>{val}</span>
       })}
     </div>
     <div className="pt-0.5 text-center">{label}</div>
