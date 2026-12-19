@@ -3,6 +3,7 @@ import type { SiteThemeConfig } from './ThemeContext'
 import { apiGet } from '@/api'
 
 export interface SiteConfig {
+  app_version?: string
   oauth2_enabled: boolean
   oauth2_name: string
   site_name: string
@@ -15,6 +16,9 @@ export interface SiteConfig {
   points_per_cny: number
   homepage_mode: string
   homepage_url: string
+  sidebar_show_unread?: boolean
+  sidebar_show_tickets?: boolean
+  sidebar_show_updates?: boolean
   homepage_machine_health: boolean
   homepage_network_monitor?: boolean
   homepage_server_cards?: boolean

@@ -144,8 +144,11 @@ func (a *API) handleConfig(w http.ResponseWriter, r *http.Request) {
 		"app_version":              version.Current(),
 		// Additive capability map. Missing on older panels means unsupported.
 		// apiContract stays 1; themes probe this instead of a contract bump.
-		"site_layout":  layout.Current,
-		"capabilities": themes.PanelCapabilities,
+		"sidebar_show_unread":  a.sidebarIndicatorEnabled("sidebar_show_unread"),
+		"sidebar_show_tickets": a.sidebarIndicatorEnabled("sidebar_show_tickets"),
+		"sidebar_show_updates": a.sidebarIndicatorEnabled("sidebar_show_updates"),
+		"site_layout":          layout.Current,
+		"capabilities":         themes.PanelCapabilities,
 	})
 }
 

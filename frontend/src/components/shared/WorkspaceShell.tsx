@@ -39,6 +39,7 @@ import { ConfirmDialog } from './ConfirmDialog'
 import { PaletteDialog } from './PaletteDialog'
 import { ErrorBoundary } from './ErrorBoundary'
 import { Button } from '@/components/ui/button'
+import { sidebarIndicatorsChanged } from '@/utils/sidebarIndicators'
 import { cn } from '@/lib/utils'
 
 export interface NavItem {
@@ -68,7 +69,11 @@ export const USER_NAV_ITEMS: NavItem[] = [
   { to: '/account', label: '个人中心', icon: UserIcon },
 ]
 
-export function getAdminNavGroups(hasUpdate: boolean, latestVersion?: string): NavGroup[] {
+function countBadge(count: number, label: string) {
+  return count > 0 ? <span className="ml-auto rounded bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground tabular-nums" title={`${label}：${count}`} aria-label={`${label}：${count}`}>{count > 99 ? '99+' : count}</span> : undefined
+}
+
+export function getAdminNavGroups(hasUpdate: boolean, latestVersion?: string, pendingTickets = 0): NavGroup[] {
   return [
     {
       title: '工作台',
@@ -120,11 +125,13 @@ export function getAdminNavGroups(hasUpdate: boolean, latestVersion?: string): N
         {
           to: '/admin/content',
           label: '内容通知',
+          badge: countBadge(pendingTickets, '待回复工单'),
           icon: Bell,
           matchPaths: [
             '/admin/content',
             '/admin/announcements',
             '/admin/manual-notifications',
+            '/admin/tickets',
             '/admin/help',
           ],
         },
@@ -169,6 +176,49 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
   const [mobileOpen, setMobileOpen] = useState(false)
   const [logoutOpen, setLogoutOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [indicators, setIndicators] = useState<{owner:string;unread:number;tickets:number}>()
+  const owner = user ? `${mode}:${user.id}` : ''
+  const showUnread = config.sidebar_show_unread !== false
+  const showTickets = config.sidebar_show_tickets !== false
+  const showUpdates = config.sidebar_show_updates !== false
+  const unread = mode === 'user' && showUnread && indicators?.owner === owner ? indicators.unread : 0
+  const pendingTickets = showTickets && indicators?.owner === owner ? indicators.tickets : 0
+
+  useEffect(() => {
+    if (!owner || (mode==='admin' && (!isAdmin || !showTickets)) || (mode==='user' && !showUnread && !showTickets)) return
+    let timer: number | undefined
+    let inFlight: AbortController | undefined
+    const reload = () => {
+      if (document.visibilityState === 'hidden') return
+      if (timer != null) window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        inFlight?.abort()
+        const request = new AbortController()
+        inFlight = request
+        void apiGet<{unread?:number;tickets?:number}>(`/api/${mode}/sidebar-indicators`, {signal:request.signal})
+          .then(result => {
+            if (request.signal.aborted) return
+            const count = (v?: number) => typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : 0
+            setIndicators({owner,unread:count(result?.unread),tickets:count(result?.tickets)})
+          })
+          .catch(() => {
+            if (!request.signal.aborted) setIndicators(prev => prev?.owner === owner ? undefined : prev)
+          })
+      }, 60)
+    }
+    reload()
+    window.addEventListener(sidebarIndicatorsChanged, reload)
+    window.addEventListener('focus', reload)
+    document.addEventListener('visibilitychange', reload)
+    return () => {
+      if (timer != null) window.clearTimeout(timer)
+      inFlight?.abort()
+      window.removeEventListener(sidebarIndicatorsChanged, reload)
+      window.removeEventListener('focus', reload)
+      document.removeEventListener('visibilitychange', reload)
+    }
+  }, [owner, mode, isAdmin, showUnread, showTickets])
+
   const [updateInfo, setUpdateInfo] = useState<{ has: boolean; latest?: string; current?: string }>({
     has: false,
   })
@@ -178,7 +228,7 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
   }, [location.pathname])
 
   useEffect(() => {
-    if (mode !== 'admin' || !isAdmin) return
+    if (mode !== 'admin' || !isAdmin || !showUpdates) return
     let active = true
     let checkedHere = false
     const onChecked = (event: Event) => {
@@ -205,9 +255,9 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
       active = false
       window.removeEventListener('qz:update-checked', onChecked)
     }
-  }, [mode, isAdmin])
+  }, [mode, isAdmin, showUpdates])
 
-  const adminGroups = getAdminNavGroups(updateInfo.has, updateInfo.latest)
+  const adminGroups = getAdminNavGroups(isAdmin && showUpdates && updateInfo.has, updateInfo.latest, isAdmin ? pendingTickets : 0)
 
   const isActive = (item: NavItem) => {
     const p = location.pathname
@@ -314,6 +364,7 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
             >
               <Icon size={15} className="shrink-0 opacity-85" />
               <span className="truncate">{item.label}</span>
+              {item.to === '/notices' ? countBadge(unread, '未读通知和公告') : item.to === '/tickets' ? countBadge(pendingTickets, '有未读回复的工单') : undefined}
             </Link>
           )
         })}
@@ -350,7 +401,7 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
         退出登录
       </Button>
       <div className="rail-meta mt-2 text-xs tabular-nums">
-        {mode === 'admin' ? updateInfo.current || '版本待检查' : '轻舟服务'}
+        {mode === 'admin' ? updateInfo.current || config.app_version || '版本待检查' : '轻舟服务'}
       </div>
     </footer>
   )
@@ -388,13 +439,14 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
 
         <header className="topbar qz055-topbar flex items-center justify-between gap-2">
           <Button
-            className="mobhead"
+            className="mobhead relative"
             size="icon"
             variant="ghost"
             aria-label="打开导航"
             onClick={() => setMobileOpen(true)}
           >
             <Menu size={18} />
+            {mode === 'admin' && (pendingTickets > 0 || (showUpdates && updateInfo.has)) && <span className="absolute right-0 top-0 size-2 rounded-full bg-primary" title="有管理提醒" />}
           </Button>
 
           <span className="bcrumb text-xs text-muted-foreground">
@@ -459,9 +511,10 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
               </Button>
             )
           })}
-          <Button variant="ghost" onClick={() => setMobileOpen(true)}>
+          <Button variant="ghost" className="relative" onClick={() => setMobileOpen(true)}>
             <Menu size={15} />
             菜单
+            {unread + pendingTickets > 0 && <span className="absolute right-2 top-1 size-2 rounded-full bg-primary" title="有新消息" />}
           </Button>
         </nav>
       )}

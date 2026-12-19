@@ -43,6 +43,12 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyS
 import { MachineTrafficHistory } from './MachineTrafficHistory'
 import { ServerCycleTraffic } from './ServerCycleTraffic'
 
+import { compareCoreRelease, runMachineUpgrades, type UpgradeJob, type UpgradeState } from './machineUpgradeQueue'
+
+type MachineUpdateKind = 'core' | 'probe'
+const updateTypeLabel = { core: 'sing-box 内核', probe: '资源探针' }
+const updateStatusLabel: Record<UpgradeState,string> = { queued:'排队中', running:'等待任务完成', completed:'安装任务完成', failed:'安装失败，已停止队列', unknown:'状态未确认，已停止队列', skipped:'未执行' }
+
 interface ServerItem {
   id: number
   name: string
@@ -116,7 +122,7 @@ interface AlertItem {
   hits?: number
 }
 
-type NodeVersion = { server_id: number; name: string; version?: string; checked_at?: number; error?: string; upgrading?: boolean; upgrade_error?: string; too_old?: boolean; upgradable?: boolean; has_vision_framing_fix?: boolean; has_transport_read_buffer_fix?: boolean; has_trojan_handshake_fix?: boolean }
+type NodeVersion = { server_id: number; name: string; version?: string; checked_at?: number; error?: string; upgrading?: boolean; upgraded_at?: number; upgrade_error?: string; too_old?: boolean; upgradable?: boolean; has_vision_framing_fix?: boolean; has_transport_read_buffer_fix?: boolean; has_trojan_handshake_fix?: boolean }
 type TCPResult = { state: 'reachable' | 'unreachable' | 'unavailable'; port?: number; ms?: number; checked_at: number; reason?: string }
 const tcpReasons: Record<string, string> = {
   server_disabled: '已停用 · 未检测',
@@ -162,6 +168,13 @@ export function AdminServers() {
   const [calibrationConfirm, setCalibrationConfirm] = useState(false)
   const [confirmAlerts, setConfirmAlerts] = useState(false)
   const [confirmBusy, setConfirmBusy] = useState(false)
+  const [updateKind,setUpdateKind] = useState<MachineUpdateKind>('core')
+  const [updateIds,setUpdateIds] = useState<number[]>([])
+  const [updateConfirm,setUpdateConfirm] = useState<{kind:MachineUpdateKind;rows:ServerItem[]} | null>(null)
+  const [updateRun,setUpdateRun] = useState<{kind:MachineUpdateKind;rows:ServerItem[];states:Record<number,UpgradeState>} | null>(null)
+  const [updateBusy,setUpdateBusy] = useState(false)
+  const updateController = useRef<AbortController | null>(null)
+  useEffect(()=>()=>updateController.current?.abort(),[])
   const [confirmOp, setConfirmOp] = useState<{ s: ServerItem; kind: 'rebuild' | 'upgrade' } | null>(null)
   const [refresh, setRefresh] = useState(0)
   const lastLoad = useRef(0)
@@ -269,7 +282,7 @@ export function AdminServers() {
   }, [tab, hasProbeJobs, refresh])
 
   const submitProbe = async () => {
-    if (!probeTarget || probeWriteLock.current) return
+    if (!probeTarget || probeWriteLock.current || updateController.current) return
     const target = monitorServers.find(s => s.id === probeTarget.id)
     if (!target || !isRemoteProbe(target) || target.probe_upgrading || probeJobHints[target.id] != null) return
     probeWriteLock.current = true
@@ -438,6 +451,43 @@ export function AdminServers() {
   }
   const probeEnabledCount = servers.filter((s) => s.probe_enabled).length
 
+  const coreEligible = (server: ServerItem, version?: NodeVersion, release?: string) =>
+    server.enabled !== false && server.status === 'online' && version?.upgradable === true && !version.error && !!version.checked_at && compareCoreRelease(version.version,release) === -1
+  const probeEligible = (server: ServerItem) => isRemoteProbe(server) && server.enabled !== false && server.status === 'online' && server.probe_enabled === true && !!server.probe_version && server.probe_outdated === true
+  const eligibleUpdates = updateKind === 'core'
+    ? monitorServers.filter(row=>servers.some(s=>s.id===row.id&&s.enabled!==false)&&coreEligible(row,versions?.nodes?.find(v=>v.server_id===row.id),versions?.current_release_version)&&!versions?.nodes?.find(v=>v.server_id===row.id)?.upgrading)
+    : monitorServers.filter(row=>probeEligible(row)&&!row.probe_upgrading&&!probeJobHints[row.id])
+  const requestedUpdates = eligibleUpdates.filter(row=>updateIds.includes(row.id))
+  const executeUpdates = async () => {
+    if (!updateConfirm || updateController.current || probeWriteLock.current || confirmBusy) return
+    const {kind,rows}=updateConfirm
+    const ctrl=new AbortController()
+    updateController.current=ctrl
+    setUpdateBusy(true);setUpdateConfirm(null);setUpdateIds([])
+    setUpdateRun({kind,rows,states:Object.fromEntries(rows.map(row=>[row.id,'queued']))})
+    try {
+      await runMachineUpgrades({
+        rows, signal:ctrl.signal,
+        read:async()=>{
+          const options={signal:ctrl.signal,timeoutMs:9000}
+          const [mon,core]=await Promise.all([apiList<ServerItem>('/api/admin/monitor/servers',options),apiGet<VersionReport>('/api/admin/nodes/singbox',options)])
+          const jobs=new Map<number,UpgradeJob>()
+          for(const r of mon){
+            const v=core?.nodes?.find(n=>n.server_id===r.id)
+            jobs.set(r.id,{running:!!(r.probe_upgrading||v?.upgrading),finishedAt:kind==='probe'?r.probe_upgraded_at:v?.upgraded_at,failed:!!(kind==='probe'?r.probe_upgrade_error:v?.upgrade_error),eligible:kind==='probe'?probeEligible(r):coreEligible(r,v,core?.current_release_version)})
+          }
+          for(const v of core?.nodes||[])if(!jobs.has(v.server_id)&&v.upgrading) jobs.set(v.server_id,{running:true})
+          if(!ctrl.signal.aborted){setMonitorServers(mon);setVersions(core)}
+          return jobs
+        },
+        start:async row=>(await apiPost<{started?:boolean}>(kind==='core'?`/api/admin/nodes/${row.id}/singbox/upgrade`:`/api/admin/monitor/servers/${row.id}/probe/upgrade`,undefined,{signal:ctrl.signal,timeoutMs:10000}))?.started===true,
+        wait:()=>new Promise(resolve=>window.setTimeout(resolve,5000)),
+        report:(id,state)=>setUpdateRun(prev=>prev ? {...prev,states:{...prev.states,[id]:state}} : prev),
+      })
+    }finally{
+      if(updateController.current===ctrl){updateController.current=null;if(!ctrl.signal.aborted)setUpdateBusy(false)}
+    }
+  }
   const versionFor = (id: number) => versions?.nodes?.find((v) => v.server_id === id)
   const localVersion = versionFor(0)
   const saveOrder = async (i: number, delta: number) => {
@@ -559,6 +609,15 @@ export function AdminServers() {
         </TabsList>
 
         <TabsContent value="servers">
+          <section className="qzmon-panel mb-3" aria-label="机器更新">
+            <div className="qzmon-head"><div><h3>机器更新</h3><p>分开更新内核和资源探针。仅列出在线、已确认低于发布目标的机器；未取得版本或离线不会自动更新。</p></div></div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Select aria-label="更新组件" disabled={updateBusy} value={updateKind} onChange={e=>{setUpdateKind(e.target.value==='probe'?'probe':'core');setUpdateIds([])}}><option value="core">sing-box 内核</option><option value="probe">资源探针</option></Select>
+              <Button variant="outline" size="sm" disabled={updateBusy||!requestedUpdates.length} onClick={()=>setUpdateConfirm({kind:updateKind,rows:requestedUpdates})}>批量更新所选（{requestedUpdates.length}）</Button>
+            </div>
+            {!eligibleUpdates.length ? <p className="text-xs text-muted-foreground">没有符合批量条件的机器。</p> : <div className="grid max-h-56 gap-1 overflow-auto">{eligibleUpdates.map(row=><label key={row.id} className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={updateBusy} checked={updateIds.includes(row.id)} onChange={e=>setUpdateIds(ids=>e.target.checked?[...ids,row.id]:ids.filter(id=>id!==row.id))}/>{row.name}</label>)}</div>}
+            {updateRun && <div aria-live="polite"><p className="text-sm">{updateTypeLabel[updateRun.kind]}批量结果</p><ul className="space-y-1 text-xs">{updateRun.rows.map(row=><li key={row.id}>{row.name}：{updateStatusLabel[updateRun.states[row.id]]}</li>)}</ul></div>}
+          </section>
           <details className="sv88-disclosure">
             <summary><ChevronDown size={14}/><strong>中转链路计量</strong><small>{relay && typeof relay.per_user_enabled === 'boolean' ? relay.per_user_enabled ? '逐用户统计已启用' : '逐用户统计未启用' : '状态暂不可用'}</small></summary>
             <div className="sv88-disclosed"><p>逐用户统计仅适用于支持的中转协议。机器流量和用户扣量仍分开，不重复计入。{relay && !relay.enabled && ' 启用中转链路计量后可设置逐用户统计。'}</p>
@@ -650,8 +709,8 @@ export function AdminServers() {
                       <Button variant="outline" size="sm" onClick={() => navigate(`/admin/setup?from=servers&server=${s.id}`)}>配置向导</Button>
                       <Button variant="outline" size="sm" onClick={() => openDNS(s)}>子域名</Button>
                       <Button variant="outline" size="sm" onClick={() => setConfirmOp({ s, kind: 'rebuild' })}>下发配置</Button>
-                      <Button variant="outline" size="sm" disabled={version?.upgradable === false || version?.upgrading} onClick={() => setConfirmOp({ s, kind: 'upgrade' })}>
-                        <Terminal className="h-3.5 w-3.5" /> 安装/重装内核
+                      <Button variant="outline" size="sm" disabled={updateBusy || version?.upgradable === false || version?.upgrading} onClick={() => setConfirmOp({ s, kind: 'upgrade' })}>
+                        <Terminal className="h-3.5 w-3.5" /> {compareCoreRelease(version?.version,versions?.current_release_version)===-1 ? '更新内核' : '安装/重装内核'}
                       </Button>
                       <Button variant="ghost" size="sm" onClick={() => openEdit(s)}>
                         <Edit3 className="h-3.5 w-3.5" /> 编辑
@@ -694,7 +753,7 @@ export function AdminServers() {
                       </div>
                       <div>
                         <dt>内核</dt>
-                        <dd className="font-mono">{version?.version || s.singbox_version || '暂无版本记录'}{version?.upgrading ? ' · 正在安装' : ''}{version?.too_old ? ' · 低于最低版本' : ''}</dd>
+                        <dd className="font-mono">{version?.version || s.singbox_version || '暂无版本记录'}{version?.upgrading ? ' · 正在安装' : ''}</dd>
                       </div>
                       <div>
                         <dt>监控探针</dt>
@@ -704,7 +763,9 @@ export function AdminServers() {
                             : '未启用'}
                         </dd>
                       </div>
-                      {version?.checked_at ? <div><dt>版本检查</dt><dd>{fmtDateTime(version.checked_at)}</dd></div> : null}
+                      <div><dt>内核检测时间</dt><dd>{version?.checked_at ? fmtDateTime(version.checked_at) : '未记录'}</dd></div>
+                      <div><dt>发布目标</dt><dd>{versions?.current_release_version || '未记录'} · {version?.error ? '检测未确认' : ({'-1':'已检版本低于发布目标','0':version?.version===versions?.current_release_version?'与发布目标一致':'基础版本号相同，构建可能不同','1':'已检版本高于发布目标'}[String(compareCoreRelease(version?.version,versions?.current_release_version))] || '无法比较')}</dd></div>
+                      {versions?.min_supported && <div><dt>最低兼容要求</dt><dd>{versions.min_supported}{version?.too_old?' · 低于兼容要求':''}</dd></div>}
                       {version?.error || version?.upgrade_error ? <div><dt>检查结果</dt><dd className="text-[var(--status-warn)]">{version.error || version.upgrade_error}</dd></div> : null}
                       {version?.version && <div><dt>能力标记</dt><dd>{[version.has_vision_framing_fix && 'Vision', version.has_transport_read_buffer_fix && 'WS / HTTPUpgrade', version.has_trojan_handshake_fix && 'Trojan'].filter(Boolean).join(' · ') || '未记录'}</dd></div>}
                     </dl>
@@ -713,7 +774,7 @@ export function AdminServers() {
               })}
             </div>
           )}
-          {localVersion && <article className="sv88-local mt-3"><div><h3>{localVersion.name}<Badge variant="outline">本机</Badge></h3><small>{localVersion.version || '暂无版本记录'}{localVersion.checked_at ? ' · 检查于 ' + fmtDateTime(localVersion.checked_at) : ''}</small></div><div className="flex items-center gap-2"><Button size="sm" variant="outline" onClick={() => navigate('/admin/monitor/0')}>本机监控</Button><Button size="sm" variant="outline" disabled={localVersion.upgradable === false || localVersion.upgrading} onClick={() => setConfirmOp({ s: { id: 0, name: localVersion.name, host: '' }, kind: 'upgrade' })}>安装 / 更新内核</Button></div></article>}
+          {localVersion && <article className="sv88-local mt-3"><div><h3>{localVersion.name}<Badge variant="outline">本机</Badge></h3><small>{localVersion.version || '暂无版本记录'}{localVersion.checked_at ? ' · 检查于 ' + fmtDateTime(localVersion.checked_at) : ''}</small></div><div className="flex items-center gap-2"><Button size="sm" variant="outline" onClick={() => navigate('/admin/monitor/0')}>本机监控</Button><Button size="sm" variant="outline" disabled={updateBusy || localVersion.upgradable === false || localVersion.upgrading} onClick={() => setConfirmOp({ s: { id: 0, name: localVersion.name, host: '' }, kind: 'upgrade' })}>安装 / 更新内核</Button></div></article>}
         </TabsContent>
 
         <TabsContent value="monitor" className="space-y-4">
@@ -876,13 +937,14 @@ export function AdminServers() {
                     </Select> : <Switch aria-label={m.name + '首页公开可见'} checked={Boolean(m.public_visible)} onCheckedChange={(v) => void saveVisibility(m, v)} />}
                   </div>
                   {isRemoteProbe(m) && <div className="space-y-1 text-xs">
-                    <p>探针版本：{m.probe_version || '尚未上报'}{m.probe_outdated && m.probe_target_version ? ` · 可升级到 ${m.probe_target_version}` : ''}</p>
+                    <p>探针上报版本：{m.probe_version || '尚未上报'}{m.last_seen ? ' · 上报于 '+fmtDateTime(m.last_seen) : ''}</p>
+                    {m.probe_target_version && <p>探针更新目标：{m.probe_target_version}</p>}
                     {probePending ? <p role="status">探针任务已提交，正在等待安装结果。</p> : m.probe_upgrade_error ? <p role="alert">探针安装失败。请先检查服务器 SSH 状态及面板访问地址，再决定是否重试。</p> : m.probe_upgraded_at ? <p role="status">探针安装任务已完成，完成时间：{fmtDateTime(m.probe_upgraded_at)}。以最新上报确认版本和在线状态。</p> : null}
                   </div>}
                   <div className="qzmon-actions">
                     {selectedId == null && <Button size="sm" variant="outline" onClick={() => navigate(`/admin/monitor/${m.id}`)}>查看详情<ArrowRight size={14} /></Button>}
                     <Button size="sm" variant="outline" onClick={() => openAssets(m)}>编辑资产</Button>
-                    {isRemoteProbe(m) && <Button size="sm" variant="outline" aria-label={`${probeTaskLabel(m)}：${m.name}`} disabled={probePending || probeSubmitting} onClick={() => setProbeTarget(m)}>{probePending ? '探针任务处理中' : probeTaskLabel(m)}</Button>}
+                    {isRemoteProbe(m) && <Button size="sm" variant="outline" aria-label={`${probeTaskLabel(m)}：${m.name}`} disabled={updateBusy || probePending || probeSubmitting} onClick={() => setProbeTarget(m)}>{probePending ? '探针任务处理中' : probeTaskLabel(m)}</Button>}
                   </div>
                 </article>
               )
@@ -1020,12 +1082,18 @@ export function AdminServers() {
         } catch (e: any) { toast.error(e?.message || '操作失败') }
         finally { setConfirmBusy(false) }
       }} />
+      <ConfirmDialog open={!!updateConfirm} onOpenChange={open=>{if(!open)setUpdateConfirm(null)}} title={`逐台更新 ${updateConfirm ? updateTypeLabel[updateConfirm.kind] : ''}？`} description={`仅更新所选机器：${updateConfirm?.rows.map(row=>row.name).join('、')||''}。每台任务完成后才开始下一台；未确认时停止，可能短时影响连接或采集。`} onConfirm={executeUpdates}/>
       <ConfirmDialog open={!!confirmOp} loading={confirmBusy} onOpenChange={(open) => !open && setConfirmOp(null)} title={confirmOp?.kind === 'rebuild' ? '下发服务器配置？' : '安装或重装内核？'} description={`目标：${confirmOp?.s.name ?? ''}。操作可能影响现有连接。`} onConfirm={async () => {
         if (!confirmOp) return
         setConfirmBusy(true)
         try {
           const { s, kind } = confirmOp
-          await apiPost(kind === 'rebuild' ? `/api/admin/servers/${s.id}/rebuild` : `/api/admin/nodes/${s.id}/singbox/upgrade`)
+          if (kind === 'rebuild') await apiPost(`/api/admin/servers/${s.id}/rebuild`)
+          else {
+            const result=await apiPost<{started?:boolean}>(`/api/admin/nodes/${s.id}/singbox/upgrade`)
+            if(result?.started!==true) throw new Error('未确认启动内核任务，请刷新核对再重试。')
+            void load()
+          }
           setConfirmOp(null)
           toast.success(`已向「${s.name}」提交请求`)
         } catch (e: any) { toast.error(e?.message || '操作失败') }

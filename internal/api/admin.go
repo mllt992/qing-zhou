@@ -179,6 +179,12 @@ func (a *API) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	for _, key := range sidebarSettingKeys {
+		if value, submitted := in[key]; submitted && value != "true" && value != "false" {
+			fail(w, http.StatusBadRequest, "侧栏提醒设置只能启用或停用")
+			return
+		}
+	}
 	if err := a.validateHelpDocsSettings(in); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
