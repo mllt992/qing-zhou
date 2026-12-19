@@ -213,3 +213,13 @@
 .qz-shop-product { display: flex; flex-direction: column; min-width: 0; padding: 12px; }
 .qz-shop-product .qz-shop-intro { min-height: 118px; }
 .qz-shop-product .terms82 { grid-template-columns: repeat(auto-fit, minmax(min(76px, 100%), 1fr)); }
+
+/* Native disclosure semantics with the design-system chevron, not the browser marker. */
+summary[data-slot="disclosure-summary"] { list-style: none; }
+summary[data-slot="disclosure-summary"]::marker { content: ""; }
+summary[data-slot="disclosure-summary"]::-webkit-details-marker { display: none; }
+details > summary[data-slot="disclosure-summary"] > [data-slot="disclosure-chevron"] { transform: rotate(-90deg); }
+details[open] > summary[data-slot="disclosure-summary"] > [data-slot="disclosure-chevron"] { transform: rotate(0); }
+@media (prefers-reduced-motion: no-preference) {
+  summary[data-slot="disclosure-summary"] > [data-slot="disclosure-chevron"] { transition: transform 160ms ease; }
+}

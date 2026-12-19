@@ -1,3 +1,4 @@
+import { ArrowUpRight } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { RefreshCw, RotateCcw, Upload } from 'lucide-react'
 import { apiDelete, apiGet, apiPost, apiUpload } from '@/api'
@@ -92,7 +93,7 @@ export function AdminThemePackages055() {
         <input ref={file} aria-label="上传站点主题 ZIP" type="file" accept=".zip,application/zip" hidden onChange={(e) => { const selected = e.currentTarget.files?.[0]; e.currentTarget.value = ''; if (selected) void upload(selected) }} />
       </div>
     </div>
-    <p>{usageAlert} <a className="font-medium" href="/_qz/recovery">站点主题恢复页 ↗</a></p>
+    <p>{usageAlert} <a className="inline-flex items-center gap-1 font-medium" href="/_qz/recovery">站点主题恢复页 <ArrowUpRight aria-hidden className="size-3" /></a></p>
     {loadError && <p role="alert">{loadError}</p>}
     {!state && !loadError && <p role="status">正在读取站点主题状态…</p>}
     {state && <>

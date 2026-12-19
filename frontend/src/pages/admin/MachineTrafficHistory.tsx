@@ -1,3 +1,4 @@
+import { DisclosureSummary } from '@/components/shared/DisclosureSummary'
 import { fmtBytes, fmtDateTime } from '@/utils/format'
 import { trafficDisplaySlots, type TrafficStatus } from '@/utils/monitorTimeline'
 
@@ -41,7 +42,7 @@ export function MachineTrafficHistory({ report }: { report: TrafficStatus }) {
       </div>
       <p className="flex justify-between gap-3 text-xs text-muted-foreground"><span>{fmtDateTime(report.from)}</span><span>{fmtDateTime(report.to)}</span></p>
       <p className="text-xs text-muted-foreground">蓝色：下行或连接数；绿色：上行；红底：含中断；灰底：缺有效采样。中断及缺采样不按 0 计。</p>
-      <details className="text-xs"><summary>查看分段记录与中断时间</summary>
+      <details className="text-xs"><DisclosureSummary>查看分段记录与中断时间</DisclosureSummary>
         <ul className="mt-2 max-h-48 space-y-1 overflow-auto">{report.gaps.map(g => <li key={g.from}>探针中断：{fmtDateTime(g.from)} 至 {fmtDateTime(g.to)}</li>)}</ul>
         <ul className="mt-2 max-h-48 space-y-1 overflow-auto">{slots.map(s => <li key={s.from}>{label(s)}</li>)}</ul>
       </details>

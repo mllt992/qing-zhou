@@ -1,3 +1,4 @@
+import { DisclosureSummary } from '@/components/shared/DisclosureSummary'
 import { useEffect, useRef, useState } from 'react'
 import { Copy, Download, FileCheck2, Plus, RefreshCw, RotateCw, Trash2 } from 'lucide-react'
 import { apiDelete, apiGet, apiList, apiPost, apiPut } from '@/api'
@@ -299,7 +300,7 @@ export function AdminCerts() {
                   )}
                 </dl>
                 {c.decrypt_failed && <p className="mt-2 text-xs text-[var(--status-danger)]">无法解密证书材料，已停用编辑与导出。</p>}
-                {(c.last_error || c.verify_error) && <details className="mt-2 text-xs"><summary className="cursor-pointer text-[var(--status-danger)]">签发 / 核验异常</summary>{c.last_error && <p className="break-all">上次续期：{c.last_error}</p>}{c.verify_error && <p className="break-all">证书核验：{c.verify_error}</p>}</details>}
+                {(c.last_error || c.verify_error) && <details className="mt-2 text-xs"><DisclosureSummary className="cursor-pointer text-[var(--status-danger)]">签发 / 核验异常</DisclosureSummary>{c.last_error && <p className="break-all">上次续期：{c.last_error}</p>}{c.verify_error && <p className="break-all">证书核验：{c.verify_error}</p>}</details>}
               </div>
 
               <div className="qn-actions">

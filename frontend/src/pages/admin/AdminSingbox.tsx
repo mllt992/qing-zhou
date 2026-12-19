@@ -1,3 +1,4 @@
+import { ArrowUp, ArrowDown } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
@@ -901,8 +902,8 @@ export function AdminSingbox() {
                     </Button>
                     <Button variant="ghost" size="sm" onClick={()=>{setTopologyId(item.id);setReturnToInbound(true);setTab('topology')}}>查看链路</Button>
                     <div className="ml-auto flex gap-1">
-                      <Button size="sm" variant="ghost" aria-label={`上移 ${item.tag}`} disabled={loading||reordering||!!inboundSearch.trim()||index===0} onClick={()=>reorderInbound(item.id,-1)}>↑</Button>
-                      <Button size="sm" variant="ghost" aria-label={`下移 ${item.tag}`} disabled={loading||reordering||!!inboundSearch.trim()||index===group.length-1} onClick={()=>reorderInbound(item.id,1)}>↓</Button>
+                      <Button size="sm" variant="ghost" aria-label={`上移 ${item.tag}`} disabled={loading||reordering||!!inboundSearch.trim()||index===0} onClick={()=>reorderInbound(item.id,-1)}><ArrowUp aria-hidden className="size-4" /></Button>
+                      <Button size="sm" variant="ghost" aria-label={`下移 ${item.tag}`} disabled={loading||reordering||!!inboundSearch.trim()||index===group.length-1} onClick={()=>reorderInbound(item.id,1)}><ArrowDown aria-hidden className="size-4" /></Button>
                     </div>
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
@@ -971,8 +972,8 @@ export function AdminSingbox() {
                 <div className="mt-auto flex flex-wrap gap-2 border-t pt-2">
                   <Button variant="outline" size="sm" aria-label={`${tlsCanEdit(t)?'编辑':'查看'} TLS ${t.name}`} onClick={()=>openTlsDrawer(t)}>{tlsCanEdit(t)?'编辑':'详情'}</Button>
                   {tlsEditable(t)&&!!t.cert_id&&!t.ech_enabled&&<Button variant="outline" size="sm" onClick={()=>openTlsDrawer(t,0,true)}>克隆</Button>}
-                  <Button variant="ghost" size="sm" aria-label={`上移 TLS ${t.name}`} disabled={saving||i===0||!!tlsQuery.trim()} onClick={()=>void moveTls(t.id,rows[i-1].id)}>↑</Button>
-                  <Button variant="ghost" size="sm" aria-label={`下移 TLS ${t.name}`} disabled={saving||i===rows.length-1||!!tlsQuery.trim()} onClick={()=>void moveTls(t.id,rows[i+1].id)}>↓</Button>
+                  <Button variant="ghost" size="sm" aria-label={`上移 TLS ${t.name}`} disabled={saving||i===0||!!tlsQuery.trim()} onClick={()=>void moveTls(t.id,rows[i-1].id)}><ArrowUp aria-hidden className="size-4" /></Button>
+                  <Button variant="ghost" size="sm" aria-label={`下移 TLS ${t.name}`} disabled={saving||i===rows.length-1||!!tlsQuery.trim()} onClick={()=>void moveTls(t.id,rows[i+1].id)}><ArrowDown aria-hidden className="size-4" /></Button>
                   <Button variant="ghost" size="icon" aria-label={`删除 TLS ${t.name}`} onClick={()=>setRemoveTls(t)}><Trash2 size={14}/></Button>
                 </div>
               </Card>)}</div>}
