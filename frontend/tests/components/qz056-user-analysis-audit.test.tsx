@@ -25,19 +25,47 @@ const launch=(row = user, stats = packages)=>{
   render(<MemoryRouter><AdminOverview/></MemoryRouter>)
 }
 
+async function openPackageDetail() {
+  fireEvent.click(await screen.findByRole('button', {name:'明细'}))
+  return within(await screen.findByRole('dialog', {name:'在售套餐统计明细'}))
+}
+
 it('calculates package share against all revenue and average against plan buckets, not orders',async()=>{
   launch()
-  expect(await screen.findByText('收入占比：75% · 份均用量：50.0 KB')).toBeVisible()
-  expect(screen.getByText('收入占比：25% · 份均用量：—')).toBeVisible()
+  const detail=await openPackageDetail()
+  const first=within(detail.getByRole('row',{name:/套餐甲/}))
+  const second=within(detail.getByRole('row',{name:/套餐乙/}))
+  expect(first.getByText('75%')).toBeVisible()
+  expect(first.getByText('50.0 KB')).toBeVisible()
+  expect(second.getByText('25%')).toBeVisible()
+  expect(second.getByText('—')).toBeVisible()
 })
 
 it('hides retired package rows without changing the share denominator or headline totals',async()=>{
   launch(user, [packages[0], {...packages[1], name:'已下架示例套餐', enabled:false}])
-  expect(await screen.findByText('收入占比：75% · 份均用量：50.0 KB')).toBeVisible()
+  expect(await screen.findByText('套餐甲')).toBeVisible()
   expect(screen.queryByText('已下架示例套餐')).not.toBeInTheDocument()
-  expect(screen.getByText(/收入占比按全部套餐历史收入计算/)).toBeVisible()
   expect(screen.getByText('120 积分')).toBeVisible()
   expect(screen.getByText('10 笔订单 · 在售商品 1 个')).toBeVisible()
+  const detail=await openPackageDetail()
+  expect(detail.getByText('75%')).toBeVisible()
+  expect(detail.queryByText('已下架示例套餐')).not.toBeInTheDocument()
+  expect(detail.getByText(/收入占比按全部套餐历史收入计算/)).toBeVisible()
+})
+
+it('ranks in-sale packages by actual traffic by default and never invents bars for zero revenue',async()=>{
+  const ranked=[...Array.from({length:7},(_,i)=>({...packages[0],name:`展示测试 ${i+1}`,package_id:i+1,revenue:0,traffic:(i+1)*1024,orders:7-i})),
+     {...packages[0],name:'不应渲染的下架套餐',enabled:false,package_id:66,traffic:3000000}]
+  launch(user, ranked)
+  const list=within(await screen.findByRole('list',{name:'在售套餐流量排行'}))
+  expect(list.getAllByRole('listitem')).toHaveLength(5)
+  expect(list.getAllByRole('listitem').map(row=>row.querySelector('span')?.textContent)).toEqual(['展示测试 7','展示测试 6','展示测试 5','展示测试 4','展示测试 3'])
+  const metrics=within(screen.getByRole('group',{name:'套餐排行指标'}))
+  fireEvent.click(metrics.getByRole('button',{name:'积分收入'}))
+  expect(screen.getByText('暂无积分收入')).toBeVisible()
+  expect(screen.queryByRole('list',{name:/在售套餐.*排行/})).not.toBeInTheDocument()
+  fireEvent.click(metrics.getByRole('button',{name:'订单'}))
+  expect(within(screen.getByRole('list',{name:'在售套餐订单排行'})).getAllByRole('listitem')[0]).toHaveTextContent('展示测试 1')
 })
 
 it('shows a specific empty state when all historical packages are off shelf',async()=>{

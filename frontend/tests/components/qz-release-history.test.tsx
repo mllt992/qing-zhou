@@ -28,10 +28,15 @@ it('shows the latest five versions with separate notes and keeps update action',
   const versions = [...document.querySelectorAll('details')]
   expect(versions).toHaveLength(5)
   expect(versions.map(version => version.querySelector('summary > span')!.textContent)).toEqual(tags.slice(0, 5))
-  expect(versions[0].open).toBe(true)
+  expect(versions.every(version => version.open)).toBe(true)
+  expect(versions.every(version => ['disclosure-expand', 'disclosure-collapse'].every(
+    icon => version.querySelector(`summary svg[data-slot="${icon}"]`),
+  ))).toBe(true)
   expect(screen.getAllByText('修复 #0')).toHaveLength(1)
   expect(within(versions[1]).getByText('当前版本')).toBeInTheDocument()
+  fireEvent.click(versions[1].querySelector('summary')!)
   expect(versions[1].open).toBe(false)
+  expect(versions[0].open).toBe(true)
   fireEvent.click(versions[1].querySelector('summary')!)
   expect(versions[1].open).toBe(true)
   expect(within(versions[1]).getByText('修复 #1')).toBeVisible()

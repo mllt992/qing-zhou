@@ -6,6 +6,9 @@ import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 
 const srcDir = fileURLToPath(new URL('../src/', import.meta.url))
+const frontendDir = fileURLToPath(new URL('../', import.meta.url))
+const repoDir = path.dirname(frontendDir.replace(/[\\/]$/, ''))
+const triangleGlyph = /[\u25B2-\u25C5\u25EC-\u25EF]/
 const approvedSummary = 'components/shared/DisclosureSummary.tsx'
 const iconGlyph = /[▲△▴▵▶▷▸▹►▼▽▾▿◀◁◂◃◄⏷⏶⌄⌃✓✔✗✘✕✖↗↖↻↺⟳⟲↑↓]/
 const standalone = /^(?:[+×−←→↔⇧⇩›‹]+|[:;][\-^]?[)(DP])$/
@@ -86,10 +89,46 @@ test('product UI does not render raw disclosure triangles or text icons', () => 
   assert.deepEqual(errors, [])
 })
 
+function triangleViolations(file, source) {
+  const css = file.endsWith('.css')
+  return source.split(/\r?\n/).flatMap((line, index) => {
+    // Catch static/generated text outside TSX expressions too: entities, JS escapes and CSS content.
+    const markup = visualText(line)
+      .replace(/\\u(?:\{([0-9a-f]{1,6})\}|([0-9a-f]{4}))/gi, (raw, a, b) => {
+        const code = Number.parseInt(a || b, 16)
+        return code <= 0x10ffff ? String.fromCodePoint(code) : raw
+      })
+    const rendered = css ? markup.replace(/\\([0-9a-f]{4,6})\s?/gi, (raw, digits) => {
+      const code = Number.parseInt(digits, 16)
+      return code <= 0x10ffff ? String.fromCodePoint(code) : raw
+    }) : markup
+    return triangleGlyph.test(rendered) || /\blist-style(?:-type)?\s*:\s*disclosure-(?:open|closed)/i.test(rendered) ||
+      (/\.html?$/i.test(file) && /<summary\b/i.test(rendered))
+      ? [`${file}:${index + 1} 禁止原生三角或文字三角图标`] : []
+  })
+}
+
+test('release red line: no triangle glyphs or default disclosure markers in shipped UI and demos', () => {
+  const files = [
+    ...filesUnder(srcDir), ...filesUnder(path.join(frontendDir, 'public')),
+    path.join(frontendDir, 'index.html'), ...filesUnder(path.join(repoDir, '演示教程')),
+  ].filter(filename => /\.(?:[cm]?[jt]sx?|css|html?)$/.test(filename))
+  assert.deepEqual(files.flatMap(file => triangleViolations(path.relative(repoDir, file), fs.readFileSync(file, 'utf8'))), [])
+})
+
+test('red line catches escaped, encoded and browser-generated triangles', () => {
+  assert.equal(triangleViolations('example.js', String.raw`button.textContent = '\u25B8'`).length, 1)
+  assert.equal(triangleViolations('example.html', '<button>&#x25bc; 展开</button>').length, 1)
+  assert.equal(triangleViolations('example.html', '<details><summary>详情</summary></details>').length, 1)
+  assert.equal(triangleViolations('example.css', String.raw`summary::before {content: "\25B6"}`).length, 1)
+  assert.equal(triangleViolations('example.css', 'summary {list-style-type: disclosure-closed}').length, 1)
+  assert.deepEqual(triangleViolations('example.js', 'status = "已到期"; const ratio = 2 / 3'), [])
+})
+
 test('recognizes bogus icons without banning data, normal punctuation or body copy', () => {
   const bad = '<main><details><summary>More</summary></details><button>&#9660; 更多</button><button>{open ? "▴" : "▾"}</button><a>外链 ↗</a><span>🔄 刷新</span></main>'
   assert.equal(violations('pages/Sample.tsx', bad).length, 6)
   assert.deepEqual(violations('pages/Sample.tsx', '<div>累计 2 × 3 · +3 … A → B {user.description}<span>+{count}</span><span>−{points}</span><button aria-label="复制账号"><Copy /></button><DisclosureSummary>历史套餐</DisclosureSummary></div>'), [])
-  assert.deepEqual(violations(approvedSummary, '<summary><ChevronDown aria-hidden="true" />历史套餐</summary>'), [])
+  assert.deepEqual(violations(approvedSummary, '<summary><Plus aria-hidden="true" /><Minus aria-hidden="true" />历史套餐</summary>'), [])
 })
 
