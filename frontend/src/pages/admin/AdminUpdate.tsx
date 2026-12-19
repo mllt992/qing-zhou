@@ -45,6 +45,7 @@ interface ReleaseInfo {
   tag: string
   name?: string
   published_at?: string
+  notes?: string
   downloadable?: boolean
 }
 
@@ -126,6 +127,9 @@ export function AdminUpdate() {
     return () => { active = false; window.clearInterval(timer) }
   }, [watching, busy])
   const hasUpdate = Boolean(checkInfo?.update_available)
+  const releaseHistory = releases.slice(0, 5)
+  const primaryTag = checkInfo?.latest || checkInfo?.current
+  const primaryNotesInHistory = releaseHistory.some((rel) => rel.tag === primaryTag && Boolean(rel.notes?.trim()))
 
   if (loading && !checkInfo) return <LoadingState text="检查版本更新…" />
 
@@ -190,7 +194,7 @@ export function AdminUpdate() {
                 </div>
               </div>
             </CardHeader>
-            {checkInfo?.notes && (
+            {checkInfo?.notes && !primaryNotesInHistory && (
               <CardContent>
                 <div
                   className="space-y-2 rounded-md bg-muted/60 p-3.5 text-xs leading-relaxed"
@@ -206,6 +210,44 @@ export function AdminUpdate() {
               {statusInfo.message && (
                 <p className="mt-1 text-muted-foreground">{statusInfo.message}</p>
               )}
+            </Card>
+          )}
+          {(releaseHistory.length > 0 || releasesError) && (
+            <Card>
+              <CardHeader>
+                <CardTitle>最近版本更新</CardTitle>
+                <CardDescription>按发布时间从新到旧，点开版本查看更新说明</CardDescription>
+              </CardHeader>
+              <CardContent>
+                {releasesError && <p role="alert" className="text-xs text-[var(--status-danger)]">{releasesError}</p>}
+                <div className="space-y-2">
+                  {releaseHistory.map((rel, index) => {
+                    const isCurrent = rel.tag === (releaseCurrent || checkInfo?.current)
+                    const notes = rel.notes?.trim()
+                    const date = rel.published_at ? new Date(rel.published_at) : null
+                    return (
+                      <details key={rel.tag} open={index === 0} className="rounded-md bg-muted/50">
+                        <summary className="cursor-pointer rounded-md px-3 py-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                          <span className="ml-1 font-semibold">{rel.tag}</span>
+                          {isCurrent && <Badge className="ml-2" variant="info">当前版本</Badge>}
+                          {date && Number.isFinite(date.getTime()) && (
+                            <time dateTime={rel.published_at} className="ml-2 text-xs text-muted-foreground">
+                              {date.toLocaleDateString('zh-CN')}
+                            </time>
+                          )}
+                        </summary>
+                        {notes ? (
+                          <div className="space-y-2 overflow-x-auto break-words px-3 pb-3 text-xs leading-relaxed"
+                            dangerouslySetInnerHTML={{ __html: mdToHtml(notes) }}
+                          />
+                        ) : (
+                          <p className="px-3 pb-3 text-xs text-muted-foreground">暂无更新说明</p>
+                        )}
+                      </details>
+                    )
+                  })}
+                </div>
+              </CardContent>
             </Card>
           )}
         </TabsContent>

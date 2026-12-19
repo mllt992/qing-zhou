@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import { WorkspaceShell } from '@/components/shared/WorkspaceShell'
@@ -31,4 +31,18 @@ it('shows admin pending tickets, and honors disabled panel-update indicator',asy
   mount('admin')
   expect(await screen.findByLabelText('待回复工单：3')).toBeInTheDocument()
   expect(m.apiGet.mock.calls.map(c=>c[0])).toEqual(['/api/admin/sidebar-indicators'])
+})
+
+it('links to the admin workspace directly without a nested menu', async () => {
+  m.admin = true
+  m.config = { sidebar_show_updates: false }
+  m.apiGet.mockResolvedValue({ tickets: 0 })
+  render(<MemoryRouter initialEntries={['/admin/users']}><WorkspaceShell mode="admin"><p>工作区</p></WorkspaceShell></MemoryRouter>)
+  const direct = screen.getByRole('link', { name: '工作台', exact: true })
+  expect(direct).toHaveAttribute('href', '/admin')
+  expect(direct).not.toHaveAttribute('aria-current')
+  fireEvent.click(direct)
+  expect(direct).toHaveAttribute('aria-current', 'page')
+  expect(screen.queryByRole('link', { name: '运营工作台', exact: true })).not.toBeInTheDocument()
+  await waitFor(() => expect(m.apiGet.mock.calls.map(([path]) => path)).toContain('/api/admin/sidebar-indicators'))
 })

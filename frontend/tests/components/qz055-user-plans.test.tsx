@@ -22,7 +22,10 @@ function setup(planRead: (id: number) => Promise<Response> = async () => json([b
       return json({})
     }
     if (path === '/api/admin/users') return json(users)
-    if (path === '/api/admin/packages') return json([{ id: 3, name: '套餐商品', type: 'plan', duration_days: 90 }])
+    if (path === '/api/admin/packages') return json([
+      { id: 3, name: '套餐商品', type: 'plan', duration_days: 90, options: [{ days: 120 }] },
+      { id: 4, name: '通用流量', type: 'traffic' },
+    ])
     const match = /^\/api\/admin\/users\/(\d+)\/plans$/.exec(path)
     if (match) return planRead(Number(match[1]))
     return json([])
@@ -56,6 +59,79 @@ describe('AdminUsers plan management targets the selected account only', () => {
     await ui.click(within(drawer).getByRole('button', { name: '撤销', exact: true }))
     await ui.click(within(drawer).getByRole('button', { name: '确认撤销' }))
     await waitFor(() => expect(writes[1]).toMatchObject({ method: 'DELETE', path: '/api/admin/users/1/plans/17' }))
+  })
+
+  it('defaults to active plans, prioritizes them even when grouped, and shows actual usage without fake zero-quota percentages', async () => {
+    const active = {...buck, name: '同名续期套餐', used: 250 }
+    const expired = {...active, id: 18, status: 'expired', used: 1500 }
+    const secondActive = {...active, id: 19, package_id: 4, name: '另一份在用套餐', traffic_limit: 0, used: 0 }
+    const queued = {...active, id: 20, status: 'queued', used: 0, activate_by: 1801610000 }
+    const {ui, open, writes} = setup(async () => json([expired, queued, active, secondActive]))
+    const drawer = await open('Alice')
+    const panel = within(drawer)
+    const filter = panel.getByRole('combobox', {name: '已有套餐状态'})
+    expect(filter).toHaveValue('active')
+    const meter = await panel.findByRole('progressbar', {name: '同名续期套餐已用流量'})
+    expect(meter).toHaveAttribute('aria-valuenow', '25')
+    expect(meter.firstElementChild).toHaveStyle({width: '25%'})
+    expect(panel.getByText('已用 25%')).toBeVisible()
+    expect(panel.getByText('无流量额度')).toBeVisible()
+    expect(panel.queryByText('已到期')).not.toBeInTheDocument()
+    expect(panel.queryByText('预计最晚生效')).not.toBeInTheDocument()
+
+    await ui.selectOptions(filter, 'all')
+    expect(panel.getAllByText('同名续期套餐')).toHaveLength(3)
+    await ui.click(panel.getByRole('button', {name: '聚合同套餐'}))
+    expect(panel.getAllByRole('region').map(section => section.getAttribute('aria-label'))).toEqual([
+      '同名续期套餐 · 生效中',
+      '另一份在用套餐 · 生效中',
+      '同名续期套餐 · 排队中',
+      '同名续期套餐 · 已结束',
+    ])
+    await ui.selectOptions(filter, 'finished')
+    expect(panel.getByText('已到期')).toBeVisible()
+    const historical = panel.getByRole('progressbar', {name: '同名续期套餐已用流量'})
+    expect(historical).toHaveAttribute('aria-valuenow', '100')
+    expect(panel.getByText('已用 150%')).toBeVisible()
+    expect(panel.queryByText('另一份在用套餐')).not.toBeInTheDocument()
+    await ui.click(panel.getByRole('button', { name: '关闭抽屉' }))
+    const bobDrawer = await open('Bob')
+    expect(within(bobDrawer).getByRole('combobox', {name: '已有套餐状态'})).toHaveValue('active')
+    expect(writes).toHaveLength(0)
+  })
+
+  it('aligns the history controls and preserves both grant flows with explicit duration units', async () => {
+    const {ui, open, writes} = setup()
+    const panel = within(await open('Alice'))
+    const filter = await panel.findByRole('combobox', {name: '已有套餐状态'})
+    const aggregate = panel.getByRole('button', {name: '聚合同套餐'})
+    const tools = panel.getByRole('group', {name: '套餐筛选和分组'})
+    expect(tools).toContainElement(filter)
+    expect(tools).toContainElement(aggregate)
+    expect(filter).toHaveClass('h-8')
+    expect(aggregate).toHaveClass('h-8')
+    const product = panel.getByRole('combobox', {name: '发放的商品套餐'})
+    const submit = panel.getByRole('button', {name: '确认发放'})
+    expect(submit).toBeDisabled()
+    expect(panel.getByText('有效期（天）')).toBeVisible()
+    const days = panel.getByRole('spinbutton', {name: '发放天数'})
+    expect(days).toHaveValue(30)
+    await ui.selectOptions(product, '3')
+    expect(days).toHaveValue(90)
+    await ui.click(panel.getByRole('button', {name: '120 天'}))
+    expect(days).toHaveValue(120)
+    await ui.click(submit)
+    await waitFor(() => expect(writes[0]).toEqual({
+      method: 'POST', path: '/api/admin/users/1/assign-plan', body: {package_id: 3, duration_days: 120},
+    }))
+    await waitFor(() => expect(product).toBeEnabled())
+    await ui.selectOptions(product, '4')
+    expect(panel.queryByRole('spinbutton', {name: '发放天数'})).not.toBeInTheDocument()
+    expect(panel.getByText('流量包补入共享池，不单独设置天数。')).toBeVisible()
+    await ui.click(panel.getByRole('button', {name: '确认发放'}))
+    await waitFor(() => expect(writes[1]).toEqual({
+      method: 'POST', path: '/api/admin/users/1/assign-plan', body: {package_id: 4, duration_days: 0},
+    }))
   })
 
   it('ignores a delayed previous account response, distinguishes permission failure and retries', async () => {

@@ -25,7 +25,7 @@ const sorts = [
 const widthPct = (n:number,max:number) => 100 * n / max
 const fmt = (n:number) => n.toLocaleString('zh-CN')
 
-function UserDrill({ id, range }: { id: number; range: OverviewRange }) {
+export function UserTrafficTrend({ id, range }: { id: number; range: OverviewRange }) {
   const [data, setData] = useState<Daily[] | undefined>()
   const [error, setError] = useState(false)
   const [retry, setRetry] = useState(0)
@@ -117,7 +117,7 @@ export function UserAnalysis({ range, packages, refresh }: {range: OverviewRange
             <td>{row.expiry_at?fmtDateTime(row.expiry_at):'未设'}</td><td>{row.last_online_at?fmtDateTime(row.last_online_at):'无记录'}</td>
             <td>{fmt(row.spend)} / {fmt(row.points)}</td><td>{fmtDateTime(row.created_at)}</td>
           </tr>
-          {expanded===row.id && <tr><td className="p-2" colSpan={9}><UserDrill key={row.id+range} id={row.id} range={range}/></td></tr>}
+          {expanded===row.id && <tr><td className="p-2" colSpan={9}><UserTrafficTrend key={row.id+range} id={row.id} range={range}/></td></tr>}
         </Fragment>)}</tbody>
       </table></div>
       <Pagination page={page} pageSize={20} total={result.total} onPageChange={next=>{setExpanded(null);setPageState({page:next,range})}}/>
