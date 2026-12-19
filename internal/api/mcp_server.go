@@ -44,6 +44,7 @@ func (a *API) mcpHTTPHandler() http.Handler {
 	a.registerMCPReadTools(srv)
 	a.registerMCPInfraTools(srv)
 	a.registerMCPUserTools(srv)
+	a.registerMCPRoutingTools(srv)
 
 	streamable := mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server {
 		return srv

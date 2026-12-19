@@ -26,6 +26,7 @@ var KnownAPITokenScopes = []string{
 	"mcp:servers",
 	"mcp:users",
 	"mcp:settings",
+	"mcp:routing:read",
 }
 
 // ResolveAPITokenPreset maps a named preset to its scope list.

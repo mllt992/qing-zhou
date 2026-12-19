@@ -79,7 +79,7 @@ const SETTING_GROUPS: { title: string; items: { key: SectionKey; label: string }
   },
 ]
 
-const TOKEN_SCOPES = ['mcp:read', 'mcp:nodes', 'mcp:servers', 'mcp:users', 'mcp:settings', 'stats:read', 'users:read', 'nodes:read', 'servers:read', 'backup:write']
+const TOKEN_SCOPES = ['mcp:read', 'mcp:nodes', 'mcp:servers', 'mcp:users', 'mcp:settings', 'mcp:routing:read', 'stats:read', 'users:read', 'nodes:read', 'servers:read', 'backup:write']
 const TOKEN_PRESETS = [
   { label: '只读监控', scopes: TOKEN_SCOPES.slice(0, 1) },
   { label: '日常运维', scopes: TOKEN_SCOPES.slice(0, 4) },
