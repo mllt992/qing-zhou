@@ -26,8 +26,8 @@ import (
 	"time"
 
 	"qingzhou/internal/intervalcfg"
+	"qingzhou/internal/probeversion"
 	"qingzhou/internal/sysmetrics"
-	"qingzhou/internal/version"
 )
 
 var (
@@ -41,7 +41,7 @@ var (
 func main() {
 	flag.Parse()
 	if *flagVersion {
-		fmt.Println(version.Current())
+		fmt.Println(probeversion.Current)
 		return
 	}
 
@@ -107,7 +107,7 @@ func main() {
 		case <-timer.C:
 		}
 		m := sampler.Sample()
-		m.ProbeVersion = version.Current()
+		m.ProbeVersion = probeversion.Current
 		next, err := reportContext(ctx, client, reportURL, token, m)
 		if err != nil {
 			failures++
