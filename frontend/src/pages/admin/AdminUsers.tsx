@@ -1588,7 +1588,7 @@ export function AdminUsers() {
                 <fieldset disabled={planWriteBusy || !plansLoaded} className="@container min-w-0 space-y-3 rounded-md border border-border bg-muted/40 p-3">
                   <legend className="px-1 text-xs font-semibold">发放 / 赠送套餐</legend>
                   <div className="flex flex-wrap items-end gap-2">
-                    <div className="min-w-0 basis-full space-y-1 @min-[24rem]:grow @min-[24rem]:basis-40">
+                    <div className="min-w-0 basis-full space-y-1 @min-[23rem]:grow @min-[23rem]:basis-40">
                       <Label htmlFor="grant-plan-product" className="text-xs">商品套餐</Label>
                       <Select id="grant-plan-product" aria-label="发放的商品套餐" className="truncate" value={assignPkgId} onChange={(e) => {
                         const id = e.target.value
