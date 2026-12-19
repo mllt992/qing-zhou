@@ -30,7 +30,7 @@
 - **🔑 OAuth2 / OIDC 登录** —— 可接入外部认证中心（授权码 + PKCE），已有账号在账户设置里用当前密码确认绑定，不按邮箱自动合并（详见[接入说明](docs/oauth2.md)）。
 - **✉️ 业务邮件与运营工具** —— 到期 / 流量提醒、用户退订、业务邮件总开关（**默认关闭**，详见[业务邮件](docs/business-email.md)）；一次性**积分兑换码**（原子到账、防爆破，详见[积分兑换](docs/point-redemption.md)）；可选的**部署检查清单**引导首次配置（详见[部署清单](docs/admin-onboarding.md)）。
 - **🔢 节点 sing-box 版本可见可升** —— 「服务器管理」页长期显示每台机器实际在跑的 sing-box 版本（数据来自面板本来就在做的能力探测，不额外连机器），低于面板要求的最低版本会标红 —— 那种情况下节点的 `sing-box check` 会失败、面板**停止向它下发任何配置**而表面看不出来；装成官方版（不含 `v2ray_api`）导致**流量统计不到**也会当场点破。可**逐台一键重装**为面板发布的版本（安装脚本经 SSH 推过去执行，节点无需能访问面板）。当前节点核心基于官方 sing-box **v1.14.8**（已包含 Vision 帧头与 WS/HTTPUpgrade 读缓冲修复），另含轻舟 Trojan 分段首包维护补丁，完整标识 `1.14.8+qz-trojan.b85be9da`。已安装的历史审定 1.14.2、`1.14.4+qz-trojan.b85be9da` 与 `1.14.5+qz-trojan.b85be9da` 标记仍然有效；面板升级不会自动替换节点核心。
-- **📊 服务器监控** —— 内置探针，多机 CPU / 内存 / 磁盘 / 负载 / 流量实时采集，可用性热力图 + 每机趋势卡片；可按时间段回看单机**流量状态**（网卡进出、TCP 连接数、探针中断），首页可选显示**机器健康色带**（仅管理员可见）。
+- **📊 服务器监控** —— 内置探针，多机 CPU / 内存 / 磁盘 / 负载 / 流量实时采集，可用性热力图 + 每机趋势卡片；可按时间段回看单机**流量状态**（网卡进出、TCP 连接数、探针中断），访客首页可分别显示公开机器卡和网络时间线，登录后的工作台也可单独显示机器健康条。详见[首页监控指南](docs/homepage-monitor.md)。
 - **🔒 安全内建** —— 敏感配置（SMTP 密码 / Reality 私钥等）库内 **AES-256-GCM 加密**；登录 / 注册 / 找回按 IP 限流；JWT 绑 `jti` 支持会话吊销；生成的节点配置**默认阻断私网出口**（内网段 / `127.0.0.1` / 云元数据 `169.254.169.254`），用 IP 或域名访问都拦得住（先解析再判断，否则一个指向内网的 A 记录就能绕过），用户拿不到落地机的内网身份。
 - **⏮️ 版本可回退** —— 「在线更新」页可**一键回滚到上一个版本**（使用本机保留的旧二进制，**不联网、不重新下载**），或指定安装历史版本。替换前自动创建带版本、revision 和校验信息的一致性数据库快照，失败则中止，最多保留 5 份。**二进制回滚不等于数据库降级**：页面提供对应快照下载和[恢复指引](docs/disaster-recovery.md)；新版本完全无法启动时，需由服务器管理员停服恢复配套数据库与二进制。
 - **🎨 可选前端主题** —— 默认仍是编进二进制的 Vue。管理员可在「系统设置 → 外观主题」安装另一套前端（HTTPS 目录或离线 ZIP）、只在当前浏览器试用，再设为全站默认或回滚。主题包在浏览器里以管理员权限调用接口，只应安装信任来源。白屏时打开 `/_qz/recovery`，或在服务器上设 `QZ_THEME=builtin` / 执行 `qingzhou theme reset`。详见下文「外观主题」。
@@ -162,7 +162,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/mllt992/qing-zhou/main/insta
 不想手动翻找多个配置页面，可以把仓库内的 **[`skills/qingzhou/SKILL.md`](skills/qingzhou/SKILL.md)** 交给你的 AI 客户端（Claude Code / Antigravity / Cursor / OpenClaw 等）：
 
 1. AI 按 Skill 自动完成面板与含 `with_v2ray_api` 的 sing-box 部署；
-2. 在面板机运行 `/opt/qingzhou/qingzhou token create --name ai-ops --preset mcp-admin --json`（或安装时传 `--init-mcp`）签发管理员 MCP 令牌，并将 **Remote MCP 端点（`https://<你的面板域名>/mcp`）与密钥配置**完整交给你保存（方便在其他设备复用）；
+2. 在面板机运行 `/opt/qingzhou/qingzhou token create --name ai-ops --preset mcp-admin --json`（或安装时传 `--init-mcp`）签发 MCP 令牌；公开入口是 `https://<你的面板域名>/mcp`，明文令牌只放在受信客户端配置或密码管理器里，不粘贴到聊天、Issue 或日志；
 3. 接入后即可直接用自然语言让 AI 执行一站式诊断（`diagnose_panel`）、一键建节点（`quick_setup_node`）、维护服务器/监控/流量、绑定 Telegram、管理套餐与用户。
 
 > 也可随时登录后台 **「API / MCP Token」** 页面创建分级权限的 MCP 令牌（只读监控 / 日常运维 / 全量管理）、一键复制客户端 JSON 配置、查看全部 MCP 调用审计日志或随时吊销令牌。
@@ -406,7 +406,7 @@ qingzhou theme reset --env-file /opt/qingzhou/qingzhou.env
 
 鉴权：`Authorization: Bearer <JWT 或 API Token>` 或 `qz_token` Cookie。
 
-机器用 **API Token**（`qz_at_…`，管理页 `/admin/api-tokens`）：可 scope / 过期 / 吊销。REST scope 为 `stats:read`、`users:read`、`nodes:read`、`servers:read`、`backup:write`。MCP scope 为 `mcp:read`、`mcp:nodes`、`mcp:servers`、`mcp:users`、`mcp:settings`（只用于 `/mcp`，不放宽上述 REST；预设 `mcp-readonly` / `mcp-ops` / `mcp-admin`）。Token **不能**调用 `update/*` 或主题管理接口；管理 Token 本身只能用管理员登录会话。明文只在创建时返回一次，库内仅存哈希。
+机器用 **API Token**（`qz_at_…`，管理端 → 系统管理 → API / MCP Token）：可 scope / 过期 / 吊销。REST scope 为 `stats:read`、`users:read`、`nodes:read`、`servers:read`、`backup:write`。MCP scope 为 `mcp:read`、`mcp:nodes`、`mcp:servers`、`mcp:users`、`mcp:settings`、`mcp:routing:read`（只用于 `/mcp`，不放宽上述 REST；预设 `mcp-readonly` / `mcp-ops` / `mcp-admin`）。Token **不能**调用 `update/*` 或主题管理接口；管理 Token 本身只能用管理员登录会话。明文只在创建时返回一次，库内仅存哈希。
 
 - **公开**：`GET /api/health`、`GET /api/config`、`POST /api/auth/{login,register,forgot,reset}`、`GET /api/auth/verify`、`/api/auth/oauth2/*`、`GET /sub/{token}`（聚合订阅，UA 自适应或 `?format=clash|singbox|surge`）、`GET /install-singbox.sh`、`GET /api/monitor/{public,heatmap,install.sh,agent/{arch}}`、`GET /_qz/recovery`、`POST /_qz/recovery/action`（主题应急页；动作要管理员本地密码）
 - **用户**：`/api/user/{dashboard,plans,subscription,reset-sub,reset-node-creds,packages,purchase,orders,points,points/redeem,announcements,sessions,nodes,proxies,stats/traffic,password,email,notifications/email,telegram,oauth2}`、`GET /api/auth/me`
@@ -423,6 +423,9 @@ qingzhou theme reset --env-file /opt/qingzhou/qingzhou.env
 ---
 
 ## 📖 文档
+
+- **[项目 Wiki](https://github.com/mllt992/qing-zhou/wiki)** · **[GitHub Releases](https://github.com/mllt992/qing-zhou/releases)**
+- **[访客首页与机器健康](docs/homepage-monitor.md)** · **[MCP 分流规则查询与预览](docs/mcp-routing.md)**（单独勾选权限；不修改分流规则）
 
 - **[部署与配置手册](docs/部署与配置手册.md)** —— 从零把面板 + sing-box 跑起来、多落地、协议选型、运维排错。
 - **[主题开发指南](docs/theme-development.md)** —— 主题包结构、试用条、目录签名、`/_qz/recovery` 与 `qingzhou theme reset`。
