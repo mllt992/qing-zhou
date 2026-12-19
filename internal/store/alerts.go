@@ -208,12 +208,23 @@ func (s *Store) IsAlertOpen(serverID int64, typ string) (bool, error) {
 
 // ListAlerts returns alerts. If unreadOnly is true, only unread alerts.
 func (s *Store) ListAlerts(unreadOnly bool) ([]*ServerAlert, error) {
+	return s.listAlerts(unreadOnly, 200, 0)
+}
+
+// ListAlertHistoryPage includes read and unread alerts and returns one extra row
+// so callers can tell whether there is a next page without counting all rows.
+func (s *Store) ListAlertHistoryPage(page int) ([]*ServerAlert, error) {
+	const pageSize = 25
+	return s.listAlerts(false, pageSize+1, page*pageSize)
+}
+
+func (s *Store) listAlerts(unreadOnly bool, limit, offset int) ([]*ServerAlert, error) {
 	q := `SELECT ` + alertCols + ` FROM server_alerts`
 	if unreadOnly {
 		q += ` WHERE read=0`
 	}
-	q += ` ORDER BY ts DESC LIMIT 200`
-	rows, err := s.db.Query(q)
+	q += ` ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?`
+	rows, err := s.db.Query(q, limit, offset)
 	if err != nil {
 		return nil, err
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -440,7 +441,18 @@ func (a *API) handleServerMetrics(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) handleMonitorAlerts(w http.ResponseWriter, r *http.Request) {
 	unreadOnly := r.URL.Query().Get("unread") == "1"
-	alerts, err := a.st.ListAlerts(unreadOnly)
+	var alerts []*store.ServerAlert
+	var err error
+	if value := r.URL.Query().Get("history_page"); value != "" {
+		page, parseErr := strconv.Atoi(value)
+		if parseErr != nil || page < 0 || page > 1_000_000 || unreadOnly {
+			fail(w, http.StatusBadRequest, "告警记录页码无效")
+			return
+		}
+		alerts, err = a.st.ListAlertHistoryPage(page)
+	} else {
+		alerts, err = a.st.ListAlerts(unreadOnly)
+	}
 	if err != nil {
 		fail(w, 500, "查询告警失败")
 		return

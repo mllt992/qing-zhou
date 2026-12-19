@@ -226,3 +226,31 @@ func TestMigrateCollapsesLegacyAlertBacklog(t *testing.T) {
 		t.Errorf("hits = %d, want 6 (folded rows)", a.Hits)
 	}
 }
+
+func TestAlertHistoryKeepsReadEpisodesAcrossPages(t *testing.T) {
+	st := newRefundStore(t)
+	ts := time.Now().Unix()
+	for i := int64(1); i <= 28; i++ {
+		if _, err := st.InsertAlert(ServerAlert{ServerID: i, Type: "offline", Message: "离线", Ts: ts}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := st.ListAlertHistoryPage(0)
+	if err != nil || len(first) != 26 {
+		t.Fatalf("first page: %d, %v", len(first), err)
+	}
+	if n, err := st.MarkAllAlertsRead(); n != 28 || err != nil {
+		t.Fatalf("mark read: %d, %v", n, err)
+	}
+	unread, err := st.ListAlerts(true)
+	if err != nil || len(unread) != 0 {
+		t.Fatalf("unread: %d, %v", len(unread), err)
+	}
+	second, err := st.ListAlertHistoryPage(1)
+	if err != nil || len(second) != 3 {
+		t.Fatalf("second page: %d, %v", len(second), err)
+	}
+	if second[0].ID != first[25].ID || !second[0].Read || second[0].Resolved {
+		t.Fatalf("history should preserve read, ongoing alert: %+v", second[0])
+	}
+}

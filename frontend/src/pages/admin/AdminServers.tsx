@@ -4,11 +4,11 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'reac
 import {
   Activity,
   ArrowLeft,
-  ArrowRight,
   ArrowUp,
   ArrowDown,
   AlertTriangle,
   BellOff,
+  History,
   CheckCircle2,
   Compass,
   Edit3,
@@ -40,6 +40,7 @@ import {
 } from '@/components/ui/sheet'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
+import { MachineAlertHistory } from './MachineAlertHistory'
 import { MachineTrafficHistory } from './MachineTrafficHistory'
 import { ServerCycleTraffic } from './ServerCycleTraffic'
 import { safeMachineFailure } from './machineFailure'
@@ -222,6 +223,7 @@ export function AdminServers() {
   const probeWriteLock = useRef(false)
 
   const [alerts, setAlerts] = useState<AlertItem[]>([])
+  const [alertHistoryOpen, setAlertHistoryOpen] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -1003,7 +1005,7 @@ export function AdminServers() {
                     {probePending ? <p role="status">探针任务已提交，正在等待安装结果。</p> : m.probe_upgrade_error ? <MachineFailure title="探针任务失败" reason={safeMachineFailure('probe',m.probe_upgrade_error)} at={m.probe_upgraded_at} disabled={updateBusy||probeSubmitting} onRetry={()=>setProbeTarget(m)}/> : m.probe_upgraded_at ? <p role="status">探针安装任务已完成，完成时间：{fmtDateTime(m.probe_upgraded_at)}。以最新上报确认版本和在线状态。</p> : null}
                   </div>}
                   <div className="qzmon-actions">
-                    {selectedId == null && <Button size="sm" variant="outline" onClick={() => navigate(`/admin/monitor/${m.id}`)}>查看详情<ArrowRight size={14} /></Button>}
+                    {selectedId == null && <Button size="sm" variant="outline" onClick={() => navigate(`/admin/monitor/${m.id}`)}>查看详情</Button>}
                     <Button size="sm" variant="outline" onClick={() => openAssets(m)}>编辑资产</Button>
                     {isRemoteProbe(m) && <Button size="sm" variant="outline" aria-label={`${probeTaskLabel(m)}：${m.name}`} disabled={updateBusy || probePending || probeSubmitting} onClick={() => setProbeTarget(m)}>{probePending ? '探针任务处理中' : probeTaskLabel(m)}</Button>}
                   </div>
@@ -1017,15 +1019,18 @@ export function AdminServers() {
               <h3>
                 <AlertTriangle size={16} /> 未读告警 ({alerts.length})
               </h3>
-              {alerts.length > 0 && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setConfirmAlerts(true)}
-                >
-                  <BellOff className="h-3.5 w-3.5" /> 全部忽略
-                </Button>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="outline" onClick={() => setAlertHistoryOpen(true)}><History size={14} /> 告警记录</Button>
+                {alerts.length > 0 && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setConfirmAlerts(true)}
+                  >
+                    <BellOff className="h-3.5 w-3.5" /> 全部忽略
+                  </Button>
+                )}
+              </div>
             </div>
             {alerts.length === 0 ? (
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -1062,6 +1067,8 @@ export function AdminServers() {
           </section>}
         </TabsContent>
       </Tabs>
+
+      <MachineAlertHistory open={alertHistoryOpen} onOpenChange={setAlertHistoryOpen} serverNames={Object.fromEntries([...servers, ...monitorServers].map(s => [s.id, s.name]))} />
 
       <Sheet open={!!dns} onOpenChange={(open) => { if (!open) setDNS(null) }}>
         <SheetContent size="md"><SheetHeader><SheetTitle>配置子域名：{dns?.s.name}</SheetTitle><SheetDescription>域名用于客户端接入，不改变服务器 SSH 地址。</SheetDescription></SheetHeader>
@@ -1132,7 +1139,7 @@ export function AdminServers() {
       />
 
       <ConfirmDialog open={tcpConfirm} onOpenChange={setTCPConfirm} title="检测已启用的服务器？" confirmText="开始检测" description={`依次检测 ${tcpTargets.length} 台已启用服务器的已配置入站，不修改服务器配置；可随时停止剩余检测。`} onConfirm={() => checkTCP(tcpTargets, true)} />
-      <ConfirmDialog open={confirmAlerts} onOpenChange={setConfirmAlerts} title="忽略全部未读告警？" loading={confirmBusy} description="此操作会将当前未读机器告警标记为已处理，不会改变机器采样或配置。" onConfirm={async () => {
+      <ConfirmDialog open={confirmAlerts} onOpenChange={setConfirmAlerts} title="忽略全部未读告警？" loading={confirmBusy} description="只标记已读，不会删除记录，也不会改变机器采样或配置。" onConfirm={async () => {
         setConfirmBusy(true)
         try {
           await apiPost('/api/admin/monitor/alerts/read-all')
