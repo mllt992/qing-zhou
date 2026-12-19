@@ -122,7 +122,7 @@ func TestCompare(t *testing.T) {
 
 func TestVisionFramingFixRequiresExactReviewedMarker(t *testing.T) {
 	for _, version := range []string{
-		"", "1.13.18", "1.14.2", "1.14.3", "1.14.4", "1.14.5", "1.14.8", "2.0.0",
+		"", "1.13.18", "1.14.2", "1.14.3", "1.14.4", "1.14.5", "1.14.8", "1.14.10", "2.0.0",
 		"1.14.2+qz-vmess.9b95ab8", "1.14.2+qz-vmess.9b95ab8c9478-extra",
 		"1.14.3+qz-vmess.9b95ab8c9478", "1.14.2+other",
 	} {
@@ -148,6 +148,10 @@ func TestVisionFramingFixRequiresExactReviewedMarker(t *testing.T) {
 	retained := Parse("sing-box version " + Release1144Version + "\nTags: with_v2ray_api")
 	if !retained.HasVisionFramingFix || retained.Version != Release1144Version {
 		t.Fatalf("1.14.4 release marker must still prove Vision framing: %+v", retained)
+	}
+	retained1145 := Parse("sing-box version " + Release1145Version + "\nTags: with_v2ray_api")
+	if !retained1145.HasVisionFramingFix || retained1145.Version != Release1145Version {
+		t.Fatalf("1.14.5 release marker must still prove Vision framing: %+v", retained1145)
 	}
 	if Compare(VisionFramingFixVersion, "1.14.2") != 0 {
 		t.Fatal("capability marker must not change the general minimum-version comparison")
