@@ -32,6 +32,7 @@ const AdminNodes = lazy(() => import('@/pages/admin/AdminNodes').then(page => ({
 const AdminCerts = lazy(() => import('@/pages/admin/AdminCerts').then(page => ({ default: page.AdminCerts })))
 const AdminSetup = lazy(() => import('@/pages/admin/AdminSetup').then(page => ({ default: page.AdminSetup })))
 const AdminContent = lazy(() => import('@/pages/admin/AdminContent').then(page => ({ default: page.AdminContent })))
+const AdminUpstreams = lazy(() => import('@/pages/admin/AdminUpstreams').then(page => ({ default: page.AdminUpstreams })))
 const AdminSettings = lazy(() => import('@/pages/admin/AdminSettings').then(page => ({ default: page.AdminSettings })))
 const AdminUpdate = lazy(() => import('@/pages/admin/AdminUpdate').then(page => ({ default: page.AdminUpdate })))
 
@@ -121,10 +122,11 @@ export function AppRoutes() {
       <Route path="/admin/content" element={<AdminRoute element={<AdminContent />} />} />
       <Route path="/admin/announcements" element={<AdminRoute element={<AdminContent />} />} />
       <Route path="/admin/manual-notifications" element={<AdminRoute element={<AdminContent />} />} />
+      <Route path="/admin/tickets" element={<AdminRoute element={<AdminContent />} />} />
       <Route path="/admin/help" element={<AdminRoute element={<AdminContent />} />} />
       <Route path="/admin/settings" element={<AdminRoute element={<AdminSettings />} />} />
       <Route path="/admin/api-tokens" element={<AdminRoute element={<AdminSettings />} />} />
-      <Route path="/admin/upstreams" element={<AdminRoute element={<AdminSettings />} />} />
+      <Route path="/admin/upstreams" element={<AdminRoute element={<AdminUpstreams />} />} />
       <Route path="/admin/update" element={<AdminRoute element={<AdminUpdate />} />} />
 
       <Route path="*" element={<Navigate to="/" replace />} />

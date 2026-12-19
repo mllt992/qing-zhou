@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Copy, Download, FileCheck2, Plus, RefreshCw, RotateCw, Trash2 } from 'lucide-react'
-import { apiDelete, apiDownload, apiList, apiPost, apiPut } from '@/api'
+import { apiDelete, apiGet, apiList, apiPost, apiPut } from '@/api'
 import { copyText } from '@/utils/clipboard'
-import { fmtDate } from '@/utils/format'
+import { fmtDate, fmtDateTime } from '@/utils/format'
 import { useToast } from '@/contexts/ToastContext'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -39,6 +39,11 @@ interface CertItem {
   acme_profile?: string
   decrypt_failed?: boolean
   last_error?: string
+  actual_key_type?: string
+  actual_chain?: string
+  last_verify_at?: number
+  verify_error?: string
+  last_renew_at?: number
 }
 
 export function AdminCerts() {
@@ -62,6 +67,31 @@ export function AdminCerts() {
   const [saving, setSaving] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<CertItem | null>(null)
   const [manage, setManage] = useState<{ mode: 'metadata' | 'reissue'; cert: CertItem } | null>(null)
+  const [exportTarget, setExportTarget] = useState<CertItem | null>(null)
+  const [exportBusy, setExportBusy] = useState(false)
+  const exportLock = useRef(false)
+  const exportPEM = async (type: 'certificate' | 'key') => {
+    if (!exportTarget || exportLock.current) return
+    exportLock.current = true
+    setExportBusy(true)
+    try {
+      const data = await apiGet<{certificate?: string; key?: string}>(`/api/admin/certs/${exportTarget.id}/export`)
+      const pem = data?.[type]?.trim()
+      if (!pem || (type === 'certificate' ? !pem.startsWith('-----BEGIN CERTIFICATE-----') : !/^-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/.test(pem))) {
+        toast.error('接口未返回有效的 PEM 内容')
+        return
+      }
+      const browserURL = URL
+      const url = browserURL.createObjectURL(new Blob([pem + '\n'], { type: 'application/x-pem-file' }))
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = 'certificate-' + exportTarget.id + (type === 'key' ? '.key.pem' : '.chain.pem')
+      document.body.appendChild(anchor)
+      try { anchor.click() } finally { anchor.remove(); setTimeout(() => browserURL.revokeObjectURL(url), 1000) }
+      toast.success(type === 'key' ? '已导出私钥，请妥善保管' : '已导出证书链')
+    } catch { toast.error('导出 PEM 失败') }
+    finally { exportLock.current = false; setExportBusy(false) }
+  }
   const [manageName,setManageName] = useState('')
   const [manageRenew,setManageRenew] = useState(false)
   const [manageMethod,setManageMethod] = useState('')
@@ -186,8 +216,8 @@ export function AdminCerts() {
   }
 
   const copyField = async (val: string, label: string) => {
-    await copyText(val)
-    toast.success(`已复制${label}`)
+    if (await copyText(val)) toast.success(`已复制${label}`)
+    else toast.error('复制失败，请手动选中复制')
   }
 
   if (loading && certs.length === 0) return <LoadingState text="加载证书中心…" />
@@ -248,6 +278,14 @@ export function AdminCerts() {
                       </Button>
                     )}
                   </dd>
+                  {c.source === 'acme' && <>
+                    <dt>验证方式</dt><dd>{c.acme_method || '未记录'}</dd>
+                    <dt>兼容策略</dt><dd>{c.acme_profile || '未记录'}</dd>
+                    <dt>实际密钥类型</dt><dd>{c.actual_key_type || '未记录'}</dd>
+                    <dt>最近续期</dt><dd>{c.last_renew_at ? fmtDateTime(c.last_renew_at) : '无记录'}</dd>
+                  </>}
+                  {c.actual_chain && <><dt>已核验信任链</dt><dd className="break-words">{c.actual_chain}</dd></>}
+                  {!!c.last_verify_at && <><dt>最近核验</dt><dd>{fmtDateTime(c.last_verify_at)}</dd></>}
                   {c.sha256 && (
                     <>
                       <dt>指纹</dt>
@@ -260,6 +298,8 @@ export function AdminCerts() {
                     </>
                   )}
                 </dl>
+                {c.decrypt_failed && <p className="mt-2 text-xs text-[var(--status-danger)]">无法解密证书材料，已停用编辑与导出。</p>}
+                {(c.last_error || c.verify_error) && <details className="mt-2 text-xs"><summary className="cursor-pointer text-[var(--status-danger)]">签发 / 核验异常</summary>{c.last_error && <p className="break-all">上次续期：{c.last_error}</p>}{c.verify_error && <p className="break-all">证书核验：{c.verify_error}</p>}</details>}
               </div>
 
               <div className="qn-actions">
@@ -268,17 +308,7 @@ export function AdminCerts() {
                   <Button variant="outline" size="sm" disabled={manageBusy} onClick={()=>renewNow(c)}><RotateCw className="h-3.5 w-3.5" /> 续期</Button>
                   <Button variant="ghost" size="sm" disabled={manageBusy} onClick={()=>openManage('reissue',c)}>重新签发</Button>
                 </>}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() =>
-                    apiDownload(`/api/admin/certs/${c.id}/export`, `${c.name}.pem`).catch((e) =>
-                      toast.error(e?.message || '导出失败'),
-                    )
-                  }
-                >
-                  <Download className="h-3.5 w-3.5" /> 导出
-                </Button>
+                <Button variant="outline" size="sm" disabled={c.decrypt_failed || exportBusy} onClick={()=>setExportTarget(c)}><Download className="h-3.5 w-3.5" /> 导出</Button>
                 <Button
                   variant="ghost"
                   size="icon"
@@ -293,6 +323,12 @@ export function AdminCerts() {
         </div>
       )}
 
+      <Sheet open={!!exportTarget} onOpenChange={open=>{if(!open&&!exportBusy)setExportTarget(null)}}>
+        <SheetContent size="sm">
+          <SheetHeader><SheetTitle>导出：{exportTarget?.name}</SheetTitle><SheetDescription>按需导出 PEM 文件。私钥不会显示在页面中，仅在明确点击导出私钥时下载该文件。</SheetDescription></SheetHeader>
+          <SheetBody className="space-y-2"><Button variant="outline" disabled={exportBusy} onClick={()=>void exportPEM('certificate')}>下载证书链 PEM</Button><p className="text-xs text-muted-foreground">私钥可用于冒充服务端，请妥善保管，不要发给他人。</p><Button variant="outline" disabled={exportBusy} onClick={()=>void exportPEM('key')}>确认下载私钥 PEM</Button></SheetBody>
+        </SheetContent>
+      </Sheet>
       <Sheet open={drawerOpen} onOpenChange={open=>{if(saving)return;setDrawerOpen(open);if(!open){setCertPem('');setKeyPem('')}}}>
         <SheetContent size="md">
           <SheetHeader>

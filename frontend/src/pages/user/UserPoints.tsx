@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react'
+import { UserLedgerSummary56 } from './UserLedgerSummary56'
 import { CreditCard, Gift, RefreshCw } from 'lucide-react'
 import { apiGet, apiPost } from '@/api'
 import { formatDateTime } from '@/utils/format'
@@ -7,6 +8,7 @@ import { useToast } from '@/contexts/ToastContext'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Select } from '@/components/ui/select'
 import { Badge } from '@/components/ui/badge'
 import { Pagination } from '@/components/shared/Pagination'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
@@ -18,9 +20,14 @@ interface PointLog {
   balance?: number
   balance_after?: number
   reason?: string
+  type?: string
   note?: string
   created_at: number
 }
+
+const pointTypeLabels: Record<string,string> = { admin_recharge:'管理员充值',purchase:'购买消费',signup_bonus:'注册赠送',redeem:'兑换码到账',refund:'退款',adjust:'调整',admin_grant:'管理员赠送' }
+const pointType = (type?:string) => pointTypeLabels[type || ''] || '其他积分变动'
+const delta = (log:PointLog) => log.amount ?? log.delta ?? 0
 
 export function UserPoints({ embedded = false }: { embedded?: boolean } = {}) {
   const { user, fetchMe } = useAuth()
@@ -31,6 +38,11 @@ export function UserPoints({ embedded = false }: { embedded?: boolean } = {}) {
   const [error, setError] = useState('')
   const [code, setCode] = useState('')
   const [redeeming, setRedeeming] = useState(false)
+  const [keyword,setKeyword] = useState('')
+  const [direction,setDirection] = useState('')
+  const [category,setCategory] = useState('')
+  const [from,setFrom] = useState('')
+  const [to,setTo] = useState('')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
 
@@ -71,7 +83,15 @@ export function UserPoints({ embedded = false }: { embedded?: boolean } = {}) {
     }
   }
 
-  const paged = logs.slice((page - 1) * pageSize, page * pageSize)
+  const since=from ? new Date(from+'T00:00:00').getTime()/1000 : -Infinity
+  const until=to ? new Date(to+'T23:59:59').getTime()/1000 : Infinity
+  const filtered = logs.filter(log=>log.created_at>=since && log.created_at<=until &&
+    (!category || log.type===category) && (!direction || (direction==='in' ? delta(log)>0 : delta(log)<0)) &&
+    (!keyword.trim() || (log.note || log.reason || pointType(log.type)).toLowerCase().includes(keyword.trim().toLowerCase())))
+  const shownPage=Math.min(page,Math.max(1,Math.ceil(filtered.length/pageSize)))
+  const paged = filtered.slice((shownPage - 1) * pageSize, shownPage * pageSize)
+  const selectedIncome = filtered.reduce((n,row)=>n+Math.max(0,delta(row)),0)
+  const selectedSpend = filtered.reduce((n,row)=>n+Math.max(0,-delta(row)),0)
 
   return (
     <div className="space-y-5">
@@ -121,7 +141,21 @@ export function UserPoints({ embedded = false }: { embedded?: boolean } = {}) {
         <EmptyState title="暂无积分变动记录" />
       ) : (
         <>
-          <Card className="overflow-x-auto">
+          <section className="grid grid-cols-2 gap-2" aria-label="筛选结果积分收支">
+            <Card className="p-3 text-sm">收入 <strong>+{selectedIncome}</strong></Card><Card className="p-3 text-sm">支出 <strong>−{selectedSpend}</strong></Card>
+          </section>
+          <p className="text-xs text-muted-foreground">按所选范围统计，仅包含接口返回的最近最多 100 笔记录。</p>
+          <UserLedgerSummary56 ledger="积分" entries={filtered.map(row=>({date:row.created_at,label:pointType(row.type),value:delta(row)}))} />
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="grid gap-1 text-xs">收支<Select value={direction} onChange={e=>{setDirection(e.target.value);setPage(1)}}><option value="">全部</option><option value="in">收入</option><option value="out">支出</option></Select></label>
+            <label className="grid gap-1 text-xs">交易类型<Select value={category} onChange={e=>{setCategory(e.target.value);setPage(1)}}><option value="">全部</option>{[...new Set(logs.flatMap(log=>log.type?[log.type]:[]))].map(type=><option key={type} value={type}>{pointType(type)}</option>)}</Select></label>
+            <label className="grid gap-1 text-xs">开始日期<Input type="date" value={from} onChange={e=>{setFrom(e.target.value);setPage(1)}} /></label>
+            <label className="grid gap-1 text-xs">结束日期<Input type="date" value={to} min={from||undefined} onChange={e=>{setTo(e.target.value);setPage(1)}} /></label>
+            <label className="grid gap-1 text-xs">搜索备注<Input type="search" value={keyword} onChange={e=>{setKeyword(e.target.value);setPage(1)}} /></label>
+            <Button variant="ghost" onClick={()=>{setKeyword('');setDirection('');setCategory('');setFrom('');setTo('');setPage(1)}}>清除筛选</Button>
+          </div>
+          {!filtered.length && <EmptyState title="没有符合条件的积分记录" />}
+          {!!filtered.length && <><Card className="overflow-x-auto">
             <table className="w-full min-w-[540px] border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-border bg-muted/60 text-muted-foreground">
@@ -133,10 +167,10 @@ export function UserPoints({ embedded = false }: { embedded?: boolean } = {}) {
               </thead>
               <tbody className="divide-y divide-border">
                 {paged.map((row) => {
-                  const val = row.amount ?? row.delta ?? 0
+                  const val = delta(row)
                   return (
                     <tr key={row.id} className="hover:bg-muted/30">
-                      <td className="px-4 py-3 font-medium">{row.note || row.reason || '积分变动'}</td>
+                      <td className="px-4 py-3 font-medium">{pointType(row.type)}{(row.note || row.reason) && <small className="block text-muted-foreground">{row.note || row.reason}</small>}</td>
                       <td
                         className={`px-4 py-3 text-right font-semibold tabular-nums ${
                           val >= 0 ? 'text-[var(--status-ok)]' : 'text-[var(--status-danger)]'
@@ -157,12 +191,12 @@ export function UserPoints({ embedded = false }: { embedded?: boolean } = {}) {
             </table>
           </Card>
           <Pagination
-            page={page}
+            page={shownPage}
             pageSize={pageSize}
-            total={logs.length}
+            total={filtered.length}
             onPageChange={setPage}
             onPageSizeChange={setPageSize}
-          />
+          /></>}
         </>
       )}
     </div>

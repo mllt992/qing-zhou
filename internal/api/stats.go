@@ -162,7 +162,20 @@ func (a *API) handleAdminUserTraffic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	days := rangeDays(r.URL.Query().Get("range"))
-	rows, _ := a.st.UserDailyTraffic(id, days)
+	rows, err := a.st.UserDailyTraffic(id, days)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "读取用户逐日用量失败")
+		return
+	}
+	// Existing clients retain their dense calendar. The admin drill-down can
+	// ask for actual recorded days so it does not present missing measurements as zero.
+	if r.URL.Query().Get("observed") == "1" {
+		if rows == nil {
+			rows = []store.DayTraffic{}
+		}
+		ok(w, rows)
+		return
+	}
 	ok(w, fillDays(rows, days))
 }
 

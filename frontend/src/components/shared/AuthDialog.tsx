@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { LogIn, UserPlus, KeyRound, ExternalLink } from 'lucide-react'
 import {
@@ -38,6 +38,16 @@ export function AuthDialog({ open, onOpenChange, defaultTab = 'login' }: AuthDia
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [info, setInfo] = useState('')
+
+  const canRegister = config.registration_open !== false && config.register_mode !== 'closed'
+  const inviteRequired = config.register_mode === 'code'
+  const emailRequired = !inviteRequired && config.email_verify_required
+  useEffect(() => {
+    if (!open) return
+    setTab(defaultTab === 'register' && !canRegister ? 'login' : defaultTab)
+    setError('')
+    setInfo('')
+  }, [open, defaultTab, canRegister])
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -102,17 +112,15 @@ export function AuthDialog({ open, onOpenChange, defaultTab = 'login' }: AuthDia
     setError('')
     setSubmitting(true)
     try {
-      const res = await apiPost<{ url: string }>('/api/auth/oauth2/start', {})
-      if (res?.url) {
-        window.location.href = res.url
-      }
+      const res = await apiPost<{ authorization_url: string }>('/api/auth/oauth2/start', {})
+      if (!res?.authorization_url) throw new Error('认证中心未返回授权地址')
+      window.location.assign(res.authorization_url)
     } catch (err: any) {
       setError(err?.message || '发起第三方登录失败')
+    } finally {
       setSubmitting(false)
     }
   }
-
-  const canRegister = config.registration_open !== false && config.register_mode !== 'closed'
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -215,17 +223,17 @@ export function AuthDialog({ open, onOpenChange, defaultTab = 'login' }: AuthDia
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="auth-reg-email">
-                    邮箱{config.email_verify_required ? '（必填）' : '（可选）'}
+                    邮箱{emailRequired ? '（必填）' : '（可选）'}
                   </Label>
                   <Input
                     id="auth-reg-email"
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    required={config.email_verify_required}
+                    required={emailRequired}
                   />
                 </div>
-                {config.register_mode === 'invite' && (
+                {inviteRequired && (
                   <div className="space-y-1.5">
                     <Label htmlFor="auth-reg-code">注册邀请码</Label>
                     <Input

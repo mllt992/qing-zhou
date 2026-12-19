@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Eye, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { apiDelete, apiGet, apiPost, apiPut, apiUpload } from '@/api'
 import { useToast } from '@/contexts/ToastContext'
@@ -19,6 +19,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
 
 interface RoutingPolicyItem {
@@ -35,6 +36,14 @@ interface RoutingPolicyItem {
   source_kind?: string
 }
 
+interface RoutingLibraryItem { id:number; name:string; description?:string; source_kind:string; source_format?:string; preset_key?:string; ref_count:number; entry_count:number; opaque?:boolean; fetch_error?:string; text?:string }
+const librarySource:Record<string,string>={manual:'手工维护',text:'文本导入',file:'文件导入',url:'URL 导入',preset:'内置预设'}
+function readableRefreshError(error:string) {
+  if(error.includes('超时'))return '上次刷新下载超时'
+  if(error.includes('内部网络')||error.includes('内网地址'))return '上次刷新被地址安全检查拦截'
+  const status=error.match(/HTTP ([1-5][0-9]{2})/)?.[1]
+  return status?`上次刷新失败（HTTP ${status}）`:'上次刷新失败'
+}
 interface RoutingPreset { key: string; name: string; description: string; enabled: boolean; preset_update: boolean }
 interface RoutingQuota { max_rule_sets: number; max_entries: number; max_import_bytes: number; url_imports_per_hour?: number }
 interface RoutingSettings {
@@ -63,6 +72,18 @@ export function AdminRouting() {
   const [writing, setWriting] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [library,setLibrary] = useState<RoutingLibraryItem[]>([])
+  const [libraryError,setLibraryError] = useState('')
+  const [refreshTarget,setRefreshTarget] = useState<RoutingLibraryItem|null>(null)
+  const [refreshBusy,setRefreshBusy] = useState(false)
+  const refreshLock=useRef(false)
+  const editEpoch=useRef(0)
+  const editLock=useRef(false)
+  const [detail,setDetail]=useState<RoutingLibraryItem|null>(null)
+  const [detailStatus,setDetailStatus]=useState<'loading'|'ready'|'failed'>('ready')
+  const canEditLibraryMetadata=!!detail&&!detail.preset_key&&detail.ref_count===1
+  const canEditContent=canEditLibraryMetadata&&!detail?.opaque&&typeof detail?.text==='string'&&['manual','text','file'].includes(detail?.source_kind||'')
+
 
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [editing, setEditing] = useState<RoutingPolicyItem | null>(null)
@@ -98,11 +119,14 @@ export function AdminRouting() {
     setLoading(true)
     setError('')
     try {
-      const [pRes, prRes, sRes] = await Promise.allSettled([
+      const [pRes, prRes, sRes, libRes] = await Promise.allSettled([
         apiGet<{ version?: number; items?: RoutingPolicyItem[] }>('/api/admin/routing/policies'),
         apiGet<{ items: RoutingPreset[]; note?: string }>('/api/admin/routing/presets'),
         apiGet<RoutingSettings>('/api/admin/routing/settings'),
+        apiGet<{items:RoutingLibraryItem[]}>('/api/admin/routing/rule-sets'),
       ])
+      if(libRes.status==='fulfilled'&&Array.isArray(libRes.value?.items)) {setLibrary(libRes.value.items);setLibraryError('')}
+      else setLibraryError('规则集库加载失败，请刷新重试。')
       if (pRes.status === 'fulfilled' && pRes.value) {
         setVersion(pRes.value.version || 0)
         setPolicies(Array.isArray(pRes.value) ? pRes.value : pRes.value.items || [])
@@ -130,6 +154,7 @@ export function AdminRouting() {
   }, [])
 
   const openCreate = () => {
+    editEpoch.current++;setDetail(null);setDetailStatus('ready')
     setEditing(null)
     setName('')
     setAction('proxy')
@@ -140,7 +165,8 @@ export function AdminRouting() {
     setDrawerOpen(true)
   }
 
-  const openEdit = (p: RoutingPolicyItem) => {
+  const openEdit = async (p: RoutingPolicyItem) => {
+    const request=++editEpoch.current;setDetail(null);setDetailStatus('loading')
     setEditing(p)
     setName(p.name)
     setAction(p.action || 'proxy')
@@ -149,39 +175,55 @@ export function AdminRouting() {
     setEnabled(p.enabled)
     setRawText('')
     setDrawerOpen(true)
+    try {
+      if(!p.rule_set_id)throw new Error()
+      const item=await apiGet<RoutingLibraryItem>(`/api/admin/routing/rule-sets/${p.rule_set_id}`)
+      if(item?.id!==p.rule_set_id)throw new Error()
+      if(request!==editEpoch.current)return
+      setDetail(item);setRawText(item.text||'');setDetailStatus('ready')
+    } catch {
+      if(request===editEpoch.current)setDetailStatus('failed')
+    }
+  }
+
+  const closeEditor=()=>{if(!editLock.current){editEpoch.current++;setDrawerOpen(false);setDetail(null);setRawText('')}}
+  const refreshSource=async()=>{
+    if(!refreshTarget||refreshTarget.source_kind!=='url'||refreshLock.current||!library.some(item=>item.id===refreshTarget.id&&item.source_kind==='url'))return
+    refreshLock.current=true;setRefreshBusy(true)
+    try{
+      const result=await apiPost<{id:number}>(`/api/admin/routing/rule-sets/${refreshTarget.id}/refresh`,{})
+      if(result?.id!==refreshTarget.id)throw new Error()
+      const saved=await apiGet<RoutingLibraryItem>(`/api/admin/routing/rule-sets/${refreshTarget.id}`)
+      if(saved?.id!==refreshTarget.id)throw new Error()
+      if(saved.fetch_error)toast.error('来源内容未通过检查，保留上次有效规则。')
+      else toast.success('已刷新 URL 来源规则集')
+    }catch{toast.error('刷新未成功确认，请查看规则集库。')}
+    finally{await load();setRefreshTarget(null);setRefreshBusy(false);refreshLock.current=false}
   }
 
   const handleSave = async () => {
-    if (!name.trim()) {
-      toast.error('请填写策略名称')
-      return
-    }
-    setSaving(true)
+    if(editLock.current||detailStatus==='loading')return
+    if ((!editing||canEditLibraryMetadata)&&!name.trim())return toast.error('请填写策略名称')
+    if (!editing&&!rawText.trim())return toast.error('请填写至少一条规则')
+    const contentChanged=!!editing&&canEditContent&&rawText!==detail?.text
+    if(contentChanged&&!rawText.trim())return toast.error('规则条目不能为空；如不想更改，请恢复原文。')
+    editLock.current=true;setSaving(true)
     try {
-      const payload: Record<string, any> = {
-        version,
-        name: name.trim(),
-        action,
-        description,
-        user_control: userControl,
-        enabled,
+      const payload:Record<string,unknown>={version,action,user_control:userControl,enabled}
+      if(!editing||canEditLibraryMetadata){
+        payload.name=name.trim()
+        payload.description=description
       }
-      if (rawText.trim()) payload.text = rawText
-      else if (!editing) { toast.error('请填写至少一条规则'); return }
-      if (editing) {
-        await apiPut(`/api/admin/routing/policies/${editing.id}`, payload)
-        toast.success('策略已更新')
-      } else {
-        await apiPost('/api/admin/routing/policies', payload)
-        toast.success('策略已创建')
-      }
-      setDrawerOpen(false)
-      load()
-    } catch (e: any) {
-      toast.error(e?.message || '保存失败')
-    } finally {
-      setSaving(false)
-    }
+      if(!editing||contentChanged)payload.text=rawText
+      if(editing)await apiPut(`/api/admin/routing/policies/${editing.id}`,payload)
+      else await apiPost('/api/admin/routing/policies',payload)
+      toast.success(editing?'策略已更新':'策略已创建')
+      editEpoch.current++;setDrawerOpen(false);setDetail(null);setRawText('')
+      await load()
+    }catch(e:any){
+      toast.error(e?.message||'保存失败')
+      if(e?.status===409)await load()
+    }finally{editLock.current=false;setSaving(false)}
   }
 
   const mutate = async (action: () => Promise<unknown>, message: string) => {
@@ -288,7 +330,8 @@ export function AdminRouting() {
 
         <Tabs defaultValue="policies">
           <TabsList>
-            <TabsTrigger value="policies">规则集 ({policies.length})</TabsTrigger>
+            <TabsTrigger value="policies">策略 ({policies.length})</TabsTrigger>
+            <TabsTrigger value="library">规则集库 ({library.length})</TabsTrigger>
             <TabsTrigger value="presets">预设 ({presets.length})</TabsTrigger>
             <TabsTrigger value="limits">权限与限额</TabsTrigger>
           </TabsList>
@@ -339,6 +382,17 @@ export function AdminRouting() {
                 )})}
               </div>
             )}
+          </TabsContent>
+
+          <TabsContent value="library">
+            <p className="mb-3 text-sm text-muted-foreground">包含独立规则集、共享规则集与预设。刷新 URL 来源会更新引用该规则集的全部策略。</p>
+            {libraryError?<ErrorState message={libraryError} onRetry={load}/>:!library.length?<EmptyState title="暂无规则集"/>:
+              <div className="net87-rows">{library.map(item=><div className="net87-row" key={item.id}>
+                <div className="net87-row-main"><b>{item.name}</b><div className="flex flex-wrap items-center gap-2"><Badge variant="outline">{librarySource[item.source_kind]||'其他来源'}</Badge><small>{item.entry_count} 条 · {item.ref_count} 个策略引用{item.source_format?` · ${item.source_format}`:''}</small></div>
+                {item.description&&<small>{item.description}</small>}{item.fetch_error&&<small role="status">{readableRefreshError(item.fetch_error)}</small>}</div>
+                <div className="net87-actions"><Button size="sm" variant="outline" onClick={()=>showEntries(item.id,item.name)}>查看条目</Button>
+                {item.source_kind==='url'&&<Button size="sm" variant="outline" disabled={refreshBusy||loading} aria-label={`刷新来源 ${item.name}`} onClick={()=>setRefreshTarget(item)}>刷新来源</Button>}</div>
+              </div>)}</div>}
           </TabsContent>
 
           <TabsContent value="presets">
@@ -395,7 +449,7 @@ export function AdminRouting() {
         </Tabs>
       </div>
 
-      <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
+      <Sheet open={drawerOpen} onOpenChange={o=>{if(!o)closeEditor()}}>
         <SheetContent size="md">
           <SheetHeader>
             <SheetTitle>{editing ? `编辑策略：${editing.name}` : '新建系统分流策略'}</SheetTitle>
@@ -405,7 +459,7 @@ export function AdminRouting() {
             <div className="net87-fields">
               <div className="net87-field">
                 <Label htmlFor="ap-name">策略名称</Label>
-                <Input id="ap-name" value={name} onChange={(e) => setName(e.target.value)} />
+                <Input id="ap-name" disabled={!!editing&&!canEditLibraryMetadata} value={name} onChange={(e) => setName(e.target.value)} />
               </div>
               <div className="net87-field">
                 <Label htmlFor="ap-act">执行动作</Label>
@@ -421,21 +475,26 @@ export function AdminRouting() {
               </div>
               <div className="net87-field net87-all">
                 <Label htmlFor="ap-desc">说明</Label>
-                <Input id="ap-desc" maxLength={200} value={description} onChange={(e) => setDescription(e.target.value)} />
+                <Input id="ap-desc" maxLength={200} disabled={!!editing&&!canEditLibraryMetadata} value={description} onChange={(e) => setDescription(e.target.value)} />
                 <div className="flex items-center gap-2"><Switch aria-label="启用策略" checked={enabled} onCheckedChange={setEnabled} /> 启用策略</div>
               </div>
               <div className="net87-field net87-all">
-                <Label htmlFor="ap-raw">规则条目（每行一条，留空则不覆盖已有条目）</Label>
-                <Textarea id="ap-raw" rows={8} className="font-mono text-xs" value={rawText} onChange={(e) => setRawText(e.target.value)} />
+                <Label htmlFor="ap-raw">规则条目（每行一条）</Label>
+                {detailStatus==='loading'&&<p role="status">正在读取现有条目…</p>}
+                {detailStatus==='failed'&&<p role="alert">条目读取失败；只可修改策略动作和权限，不会覆盖规则集。</p>}
+                {editing&&detailStatus==='ready'&&!canEditContent&&<p className="text-sm">共享、预设、URL 来源、二进制或超限规则集在此只读。</p>}
+                <Textarea id="ap-raw" readOnly={!!editing&&!canEditContent} rows={8} className="font-mono text-xs" value={rawText} onChange={(e) => setRawText(e.target.value)} />
               </div>
             </div>
           </SheetBody>
           <SheetFooter>
-            <Button variant="outline" onClick={() => setDrawerOpen(false)}>取消</Button>
-            <Button onClick={handleSave} disabled={saving}>{saving ? '保存中…' : '保存策略'}</Button>
+            <Button variant="outline" onClick={closeEditor} disabled={saving}>取消</Button>
+            <Button onClick={handleSave} disabled={saving||detailStatus==='loading'}>{saving ? '保存中…' : '保存策略'}</Button>
           </SheetFooter>
         </SheetContent>
       </Sheet>
+
+      <ConfirmDialog open={!!refreshTarget} onOpenChange={o=>{if(!o&&!refreshLock.current)setRefreshTarget(null)}} title={`确认刷新「${refreshTarget?.name||''}」的来源？`} description={`由服务器重新读取该规则集已保存的来源。刷新成功会更新 ${refreshTarget?.ref_count??0} 个引用策略，失败不会替换现有条目。`} confirmText="确认刷新来源" loading={refreshBusy} onConfirm={refreshSource}/>
 
       <Sheet open={previewOpen} onOpenChange={setPreviewOpen}>
         <SheetContent size="lg">

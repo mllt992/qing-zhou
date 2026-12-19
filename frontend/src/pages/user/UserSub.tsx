@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import QRCode from 'qrcode'
 import {
@@ -18,7 +18,7 @@ import {
 } from 'lucide-react'
 import { apiGet, apiPost, apiPut } from '@/api'
 import { copyText } from '@/utils/clipboard'
-import { formatBytes, formatDate } from '@/utils/format'
+import { formatBytes, formatDate, toLocalDatetimeInput } from '@/utils/format'
 import { useToast } from '@/contexts/ToastContext'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -105,7 +105,15 @@ interface UserProxyItem {
   cert_domain?: string
   cert_names?: string[]
   self_signed?: boolean
+  account?: boolean
+  expires_at?: number
+  plan?: (ProxyAccount & { bucket_id: number; name?: string }) | null
 }
+type ProxyDraft = { bucket?: number; scope: string; username: string; priorPassword: string; password: string; expires: string }
+const proxyDraft = (p: ProxyAccount | null, scope: string, bucket?: number): ProxyDraft => ({
+  bucket, scope, username: p?.username || '', priorPassword: p?.password || '', password: '',
+  expires: p?.expires_at ? toLocalDatetimeInput(p.expires_at) : '',
+})
 
 interface UserNode {
   key: string
@@ -114,7 +122,7 @@ interface UserNode {
   server?: string
   port?: number
   group?: string
-  plans?: string[]
+  plans?: Array<{ id: number; name: string } | string>
   disabled?: boolean
   latency?: number | null
   probe?: 'udp'|'ok'|'failed'
@@ -147,6 +155,13 @@ export function UserSub() {
   const [sub, setSub] = useState<SubInfo | null>(null)
   const [proxyAcc, setProxyAcc] = useState<ProxyAccount | null>(null)
   const [proxies, setProxies] = useState<UserProxyItem[]>([])
+  const [proxyAccountReadable, setProxyAccountReadable] = useState(false)
+  const [editProxy, setEditProxy] = useState<ProxyDraft | null>(null)
+  const [proxySaving, setProxySaving] = useState(false)
+  const proxyWrite = useRef(false)
+  const [checkedNodes, setCheckedNodes] = useState<string[]>([])
+  const [nodeUpdating, setNodeUpdating] = useState(false)
+  const nodeWrite = useRef(false)
   const [nodes, setNodes] = useState<UserNode[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -186,6 +201,7 @@ export function UserSub() {
         setPlans(Array.isArray(pRes.value) ? pRes.value : pRes.value.plans || [])
       } else setPlans([])
       setSub(sRes.status === 'fulfilled' ? sRes.value||null : null)
+      setProxyAccountReadable(aRes.status === 'fulfilled')
       setProxyAcc(aRes.status === 'fulfilled' ? aRes.value||null : null)
       setProxies(pxRes.status === 'fulfilled' && Array.isArray(pxRes.value) ? pxRes.value : [])
       setNodes(nRes.status === 'fulfilled' && nRes.value ? (Array.isArray(nRes.value) ? nRes.value : nRes.value.nodes||[]) : [])
@@ -277,6 +293,28 @@ export function UserSub() {
     URL.revokeObjectURL(url)
   }
 
+  const saveProxy = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!editProxy || proxyWrite.current) return
+    const username = editProxy.username.trim()
+    const password = editProxy.password || editProxy.priorPassword
+    const expires_at = editProxy.expires ? Math.floor(new Date(editProxy.expires).getTime()/1000) : 0
+    if (!username || password.length < 6 || password.length > 128 || !Number.isFinite(expires_at) || (expires_at !== 0 && expires_at <= Date.now()/1000)) {
+      toast.error('请检查账号、6–128 位密码和有效期'); return
+    }
+    proxyWrite.current = true
+    setProxySaving(true)
+    try {
+      await apiPut(editProxy.bucket ? `/api/user/proxies/${editProxy.bucket}` : '/api/user/proxy-account', { username, password, expires_at })
+      setEditProxy(null)
+      setShowPass(false)
+      setShowProxyPass({})
+      toast.success('代理账号已保存')
+      await load()
+    } catch (e: any) { toast.error(e?.message || '保存代理账号失败') }
+    finally { proxyWrite.current = false; setProxySaving(false) }
+  }
+
   const openQr = async (url: string) => {
     if (!url) return
     setQrUrl(url)
@@ -325,6 +363,9 @@ export function UserSub() {
   }
 
   const toggleNode = async (node: UserNode) => {
+    if (nodeWrite.current) return
+    nodeWrite.current = true
+    setNodeUpdating(true)
     const nextDisabled = !node.disabled
     try {
       await apiPost('/api/user/nodes/toggle', { key: node.key, disabled: nextDisabled })
@@ -333,17 +374,36 @@ export function UserSub() {
       )
     } catch (e: any) {
       toast.error(e?.message || '切换节点失败')
-    }
+    } finally { nodeWrite.current = false; setNodeUpdating(false) }
+  }
+
+  const setNodeSubset = async (keys: string[], enable: boolean) => {
+    const available = new Set(nodes.map(n=>n.key))
+    const target = [...new Set(keys.filter(key=>available.has(key)))]
+    if (!target.length || nodeWrite.current) return
+    nodeWrite.current = true
+    setNodeUpdating(true)
+    try {
+      await apiPost('/api/user/nodes/bulk', { enable: enable ? target : [], disable: enable ? [] : target })
+      const affected = new Set(target)
+      setNodes(prev=>prev.map(n=>affected.has(n.key)?{...n,disabled:!enable}:n))
+      setCheckedNodes(prev=>prev.filter(key=>!affected.has(key)))
+      toast.success(`已${enable?'启用':'停用'} ${target.length} 个节点`)
+    } catch (e: any) { toast.error(e?.message || '批量操作失败') }
+    finally { nodeWrite.current = false; setNodeUpdating(false) }
   }
 
   const bulkToggleNodes = async (enableAll: boolean) => {
+    if (nodeWrite.current) return
+    nodeWrite.current = true
+    setNodeUpdating(true)
     try {
       await apiPost(enableAll ? '/api/user/nodes/enable-all' : '/api/user/nodes/disable-all')
       setNodes((prev) => prev.map((n) => ({ ...n, disabled: !enableAll })))
       toast.success(enableAll ? '已启用全部节点' : '已停用全部节点')
     } catch (e: any) {
       toast.error(e?.message || '批量操作失败')
-    }
+    } finally { nodeWrite.current = false; setNodeUpdating(false) }
   }
 
   const pingNodes = async () => {
@@ -383,6 +443,21 @@ export function UserSub() {
         (n.server || '').toLowerCase().includes(q),
     )
   }, [nodes, nodeQuery])
+
+  const nodeGroups = useMemo(() => {
+    const groups = new Map<string,{name:string;rows:UserNode[]}>()
+    for (const node of filteredNodes) {
+      const grants = node.plans?.length ? node.plans : [{id:0,name:'未关联套餐'}]
+      for (const p of grants) {
+        const key = typeof p === 'string' ? 'name:'+p : 'id:'+p.id
+        const name = typeof p === 'string' ? p : p.name
+        if (!groups.has(key)) groups.set(key,{name:name || '未命名套餐',rows:[]})
+        const rows = groups.get(key)!.rows
+        if (!rows.some(row=>row.key===node.key)) rows.push(node)
+      }
+    }
+    return [...groups]
+  },[filteredNodes])
 
   if (loading && !sub && plans.length === 0) return <LoadingState text="加载订阅与节点…" />
   if (error && !sub) return <ErrorState message={error} onRetry={load} />
@@ -620,6 +695,7 @@ export function UserSub() {
           <CardHeader>
             <CardTitle>通用代理凭据</CardTitle>
             <CardDescription>账号与密码分别复制，密码默认遮蔽</CardDescription>
+            {proxyAccountReadable && <div><Button variant="outline" size="sm" onClick={()=>setEditProxy(proxyDraft(proxyAcc,'通用代理账号'))}>编辑通用代理账号</Button></div>}
           </CardHeader>
           <CardContent className="space-y-2.5 text-xs">
             {proxyAcc?.expired&&<p className="text-[var(--status-warn)]">代理凭据已过期。</p>}
@@ -706,6 +782,16 @@ export function UserSub() {
                             <ShieldAlert className="h-3 w-3 shrink-0" /> 自签证书，客户端需允许跳过校验
                           </div>
                         )}
+                        {((px.plan?.bucket_id ?? (!px.account ? px.bucket_id : 0)) > 0) && <details className="rounded-md border border-border px-2 py-1.5">
+                          <summary className="cursor-pointer font-medium">套餐代理账号详情</summary>
+                          <div className="flex flex-wrap items-center gap-2 py-1.5">
+                            {px.plan?.name && <span className="break-all">{px.plan.name}</span>}
+                            <span>账号：{px.plan?.username || px.username}</span>
+                            {px.plan?.expired && <Badge variant="warn">已过期</Badge>}
+                            <Button variant="outline" size="sm" onClick={()=>setEditProxy(proxyDraft(px.plan ?? px, px.plan?.name || '本份套餐', px.plan?.bucket_id ?? px.bucket_id))}>编辑套餐代理账号</Button>
+                            {(px.plan?.password ?? px.password) && <Button variant="ghost" size="sm" onClick={()=>doCopy(px.plan?.password ?? px.password, '套餐代理密码')}>复制套餐代理密码</Button>}
+                          </div>
+                        </details>}
                         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                           <Button
                             variant="ghost"
@@ -755,10 +841,10 @@ export function UserSub() {
             <Button variant="outline" size="sm" onClick={pingNodes} disabled={pinging}>
               <Activity className="h-3.5 w-3.5" /> {pinging ? '探测中…' : '测延迟'}
             </Button>
-            <Button variant="outline" size="sm" onClick={() => bulkToggleNodes(true)}>
+            <Button variant="outline" size="sm" disabled={nodeUpdating || !nodes.length} onClick={() => bulkToggleNodes(true)}>
               全部启用
             </Button>
-            <Button variant="outline" size="sm" onClick={() => bulkToggleNodes(false)}>
+            <Button variant="outline" size="sm" disabled={nodeUpdating || !nodes.length} onClick={() => bulkToggleNodes(false)}>
               全部停用
             </Button>
           </div>
@@ -767,14 +853,29 @@ export function UserSub() {
           {filteredNodes.length === 0 ? (
             <EmptyState title="暂无匹配节点" description="当前套餐暂无分配节点或筛选条件无匹配。" />
           ) : (
-            <div className="divide-y divide-border">
-              {filteredNodes.map((n) => (
+            <div className="space-y-3">
+              {checkedNodes.length > 0 && <div className="flex flex-wrap items-center gap-2 rounded-md bg-muted p-2 text-xs">
+                <span>已选 {checkedNodes.length} 个节点</span>
+                <Button size="sm" variant="outline" disabled={nodeUpdating} onClick={()=>setNodeSubset(checkedNodes,true)}>启用已选</Button>
+                <Button size="sm" variant="outline" disabled={nodeUpdating} onClick={()=>setNodeSubset(checkedNodes,false)}>停用已选</Button>
+                <Button size="sm" variant="ghost" onClick={()=>setCheckedNodes([])}>清除选择</Button>
+              </div>}
+              {nodeGroups.map(([groupKey,group])=><section key={groupKey} aria-label={group.name+'节点'} className="min-w-0 rounded-md border border-border px-3">
+                <header className="flex flex-wrap items-center justify-between gap-2 py-2">
+                  <h3 className="min-w-0 break-words text-sm font-semibold">{group.name} <small className="text-muted-foreground">（{group.rows.length}）</small></h3>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <Button size="sm" variant="ghost" disabled={nodeUpdating} onClick={()=>setNodeSubset(group.rows.map(n=>n.key),true)}>启用组内显示节点</Button>
+                    <Button size="sm" variant="ghost" disabled={nodeUpdating} onClick={()=>setNodeSubset(group.rows.map(n=>n.key),false)}>停用组内显示节点</Button>
+                  </div>
+                </header>
+                <div className="divide-y divide-border">{group.rows.map((n) => (
                 <div
                   key={n.key}
                   className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-sm"
                 >
                   <div className="flex min-w-0 items-center gap-3">
-                    <Switch
+                    <input type="checkbox" aria-label={`选择节点 ${n.name}`} checked={checkedNodes.includes(n.key)} onChange={e=>setCheckedNodes(previous=>e.target.checked?[...new Set([...previous,n.key])]:previous.filter(key=>key!==n.key))} />
+                    <Switch disabled={nodeUpdating}
                       checked={!n.disabled}
                       onCheckedChange={() => toggleNode(n)}
                       aria-label={`启用节点 ${n.name}`}
@@ -792,7 +893,7 @@ export function UserSub() {
                       </div>
                       {n.plans && n.plans.length > 0 && (
                         <div className="mt-0.5 text-[11px] text-muted-foreground">
-                          来源套餐：{n.plans.join('、')}
+                          来源套餐：{n.plans.map(p=>typeof p==='string'?p:p.name).filter(Boolean).join('、')}
                         </div>
                       )}
                     </div>
@@ -808,11 +909,24 @@ export function UserSub() {
                     {n.topo?.hops?.length ? <Button variant="ghost" size="sm" onClick={()=>setNodePath(n)}>查看链路</Button> : null}
                   </div>
                 </div>
-              ))}
+              ))}</div></section>)}
             </div>
           )}
         </CardContent>
       </Card>
+
+      <Dialog open={!!editProxy} onOpenChange={open=>{ if(!open&&!proxySaving)setEditProxy(null) }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader><DialogTitle>编辑{editProxy?.scope}</DialogTitle>
+            <DialogDescription>只修改代理连接凭据，不影响登录账号。修改账号或密码后，已配置的客户端需要更新。</DialogDescription></DialogHeader>
+          {editProxy && <form onSubmit={saveProxy} className="space-y-3">
+            <label className="grid gap-1 text-sm">代理用户名<Input value={editProxy.username} onChange={e=>setEditProxy(prev=>prev&&{...prev,username:e.target.value})} required disabled={proxySaving} /></label>
+            <label className="grid gap-1 text-sm">新代理密码<Input type="password" autoComplete="new-password" value={editProxy.password} onChange={e=>setEditProxy(prev=>prev&&{...prev,password:e.target.value})} placeholder={editProxy.priorPassword?'留空保留现有密码':'请输入至少 6 位'} disabled={proxySaving} /></label>
+            <label className="grid gap-1 text-sm">有效期（留空为长期）<Input type="datetime-local" value={editProxy.expires} onChange={e=>setEditProxy(prev=>prev&&{...prev,expires:e.target.value})} disabled={proxySaving} /></label>
+            <DialogFooter><Button variant="outline" disabled={proxySaving} onClick={()=>setEditProxy(null)}>取消</Button><Button type="submit" disabled={proxySaving}>确认保存</Button></DialogFooter>
+          </form>}
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={!!nodePath} onOpenChange={open=>{if(!open)setNodePath(null)}}>
         <DialogContent className="max-w-sm">

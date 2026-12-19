@@ -44,13 +44,16 @@ interface ShopPackage {
   monthly_bytes?: number
   price_points?: number
   options?: PriceTier[]
+  queue_key?: string
 }
 
+type OwnedPlan = { kind?: string; status?:string; package_id?:number; queue_key?:string }
 export function UserShop() {
   const { user, fetchMe } = useAuth()
   const toast = useToast()
   const navigate = useNavigate()
 
+  const [ownedLines,setOwnedLines] = useState<Set<string> | null>(null)
   const [packages, setPackages] = useState<ShopPackage[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -112,8 +115,16 @@ export function UserShop() {
   }
 
   useEffect(() => {
-    load()
+    void load()
+    const req = new AbortController()
+    apiGet<OwnedPlan[]>('/api/user/plans',{signal:req.signal}).then(result=>{
+      if(req.signal.aborted || !Array.isArray(result)) return
+      const rows=result.filter(p=>p.kind==='plan'&&p.status==='active'&&!!p.package_id)
+      setOwnedLines(new Set(rows.map(p=>p.queue_key || `pkg:${p.package_id}`)))
+    }).catch(()=>{})
+    return ()=>req.abort()
   }, [])
+  const queues = (pkg:ShopPackage) => pkg.type==='plan' && ownedLines?.has(pkg.queue_key || `pkg:${pkg.id}`) === true
 
   const getTiers = (pkg: ShopPackage): PriceTier[] => {
     if (pkg.options?.length) return pkg.options.map(tier=>({...tier, days:tier.days ?? tier.duration_days ?? 0}))
@@ -185,7 +196,7 @@ export function UserShop() {
                 const sold = pkg.stock === 0
                 const insufficient = typeof user?.points === 'number' && user.points < tier.price_points
                 const scope = pkg.type === 'traffic' ? '账户流量补充' : '以套餐绑定的节点为准'
-                const timing = pkg.type === 'traffic' ? '补充额度到账后生效' : '同续期组已有有效套餐时排队'
+                const timing = pkg.type === 'traffic' ? '补充额度到账后生效' : queues(pkg) ? '同续期组正在使用，本次购买排队' : '同续期组已有有效套餐时排队'
                 return <Card key={pkg.id} className="panel product7 qz-shop-product">
                   <header className="flex min-h-7 items-start justify-between gap-2">
                     <h2 className="min-w-0 text-sm font-semibold [overflow-wrap:anywhere]">{pkg.name}</h2>
@@ -244,7 +255,7 @@ export function UserShop() {
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle>确认购买</DialogTitle>
-            <DialogDescription>将扣除对应积分。同一续费线路上的订阅可能在当前份结束后生效。</DialogDescription>
+            <DialogDescription>将扣除对应积分。{selected && queues(selected.pkg) ? '同续期组正在使用，本次购买会排队。' : '实际生效状态以订单结果为准。'}</DialogDescription>
           </DialogHeader>
           {selected && (
             <dl className="space-y-2 rounded-md bg-muted/60 p-3 text-xs">

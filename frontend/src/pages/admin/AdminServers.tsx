@@ -41,6 +41,7 @@ import {
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
 import { MachineTrafficHistory } from './MachineTrafficHistory'
+import { ServerCycleTraffic } from './ServerCycleTraffic'
 
 interface ServerItem {
   id: number
@@ -66,6 +67,11 @@ interface ServerItem {
   singbox_version?: string
   probe_enabled?: boolean
   probe_version?: string
+  probe_target_version?: string
+  probe_outdated?: boolean
+  probe_upgrading?: boolean
+  probe_upgraded_at?: number
+  probe_upgrade_error?: string
   public_visible?: boolean
   home_visibility?: 'public' | 'admin' | 'hidden'
   public_show_traffic?: boolean
@@ -77,6 +83,14 @@ interface ServerItem {
   expiry_date?: number
   month_traffic?: { total: number; rx: number; tx: number; sample_count: number; calibrated: boolean }
   traffic_limit_bytes?: number
+  traffic_reset_day?: number
+  traffic_reset_minute?: number
+  traffic_accounting_mode?: 'sum' | 'max' | 'rx' | 'tx'
+  traffic_alert_percent?: number
+  expiry_notify_enabled?: boolean
+  expiry_notify_days?: number
+  expiry_notify_mode?: 'daily' | 'count'
+  expiry_notify_count?: number
   metrics?: {
     cpu_percent?: number
     mem_used?: number
@@ -117,7 +131,9 @@ type VersionReport = { nodes?: NodeVersion[]; min_supported?: string; current_re
 type DNSDraft = { s: ServerItem; domain: string; domain_v6: string; sync_v4: boolean; sync_v6: boolean }
 type RelayView = { enabled: boolean; per_user_enabled: boolean; cumulative_enabled: boolean }
 type MonitoringSummary = { total_servers?: number; online?: number; offline?: number; alerts_unread?: number; summary?: { total_mem_used?: number; total_mem_total?: number; total_disk_used?: number; total_disk_total?: number } }
-type AssetsDraft = Pick<ServerItem, 'provider' | 'location' | 'spec' | 'price' | 'notes' | 'expiry_date' | 'traffic_limit_bytes' | 'public_show_price' | 'public_show_traffic' | 'probe_enabled'>
+type AssetsDraft = Pick<ServerItem, 'provider' | 'location' | 'spec' | 'price' | 'notes' | 'expiry_date' | 'traffic_limit_bytes' | 'public_show_price' | 'public_show_traffic' | 'probe_enabled' | 'traffic_reset_day' | 'traffic_reset_minute' | 'traffic_accounting_mode' | 'traffic_alert_percent' | 'expiry_notify_enabled' | 'expiry_notify_days' | 'expiry_notify_mode' | 'expiry_notify_count'>
+const isRemoteProbe = (server: ServerItem) => !server.local && Number.isSafeInteger(server.id) && server.id > 0
+const probeTaskLabel = (server: ServerItem) => server.probe_outdated ? '升级探针' : (server.probe_version || server.metrics) ? '重装探针' : '安装探针'
 const displayBytes = (n?: number) => typeof n === 'number' && Number.isFinite(n) ? fmtBytes(n) : '—'
 const displayRate = (n?: number) => typeof n === 'number' && Number.isFinite(n) ? fmtBytes(n) + '/s' : '—'
 const displayUptime = (n?: number) => typeof n !== 'number' ? '—' : `${Math.floor(n / 86400)} 天 ${Math.floor(n % 86400 / 3600)} 小时`
@@ -141,6 +157,9 @@ export function AdminServers() {
   const [history, setHistory] = useState<TrafficStatus>()
   const [assets, setAssets] = useState<{ id: number; name: string; local?: boolean; form: AssetsDraft } | null>(null)
   const [assetsSaving, setAssetsSaving] = useState(false)
+  const [cycleTarget, setCycleTarget] = useState<{id: number; name: string} | null>(null)
+  const [calibration, setCalibration] = useState('')
+  const [calibrationConfirm, setCalibrationConfirm] = useState(false)
   const [confirmAlerts, setConfirmAlerts] = useState(false)
   const [confirmBusy, setConfirmBusy] = useState(false)
   const [confirmOp, setConfirmOp] = useState<{ s: ServerItem; kind: 'rebuild' | 'upgrade' } | null>(null)
@@ -163,6 +182,12 @@ export function AdminServers() {
   useEffect(() => () => tcpController.current?.abort(), [tab])
   const [servers, setServers] = useState<ServerItem[]>([])
   const [monitorServers, setMonitorServers] = useState<ServerItem[]>([])
+  const [probeTarget, setProbeTarget] = useState<ServerItem | null>(null)
+  const [probeSubmitting, setProbeSubmitting] = useState(false)
+  const [probeJobHints, setProbeJobHints] = useState<Record<number, number>>({})
+  const [probePollResult, setProbePollResult] = useState('')
+  const probeWriteLock = useRef(false)
+
   const [alerts, setAlerts] = useState<AlertItem[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -209,6 +234,58 @@ export function AdminServers() {
     return () => { lastLoad.current += 1 }
   }, [refresh]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  const hasProbeJobs = monitorServers.some(s => isRemoteProbe(s) && s.probe_upgrading) || Object.keys(probeJobHints).length > 0
+  useEffect(() => {
+    if (tab !== 'monitor' || !hasProbeJobs) return
+    const ctrl = new AbortController()
+    let timer: number | undefined
+    let attempts = 0
+    const poll = async () => {
+      if (ctrl.signal.aborted) return
+      attempts += 1
+      try {
+        const rows = await apiList<ServerItem>('/api/admin/monitor/servers', { signal: ctrl.signal })
+        if (ctrl.signal.aborted) return
+        setMonitorServers(rows)
+        setProbeJobHints(hints => {
+          const next = {...hints}
+          for (const row of rows) {
+            if (next[row.id] != null && !row.probe_upgrading && row.probe_upgraded_at && row.probe_upgraded_at !== next[row.id]) {
+              delete next[row.id]
+            }
+          }
+          return next
+        })
+        setProbePollResult('')
+      } catch {
+        if (!ctrl.signal.aborted) setProbePollResult('暂时无法读取探针任务状态，正在重试。')
+      }
+      if (ctrl.signal.aborted) return
+      if (attempts < 150) timer = window.setTimeout(poll, 2000)
+      else setProbePollResult('探针任务仍在等待确认，请刷新查看；不要重复提交。')
+    }
+    timer = window.setTimeout(poll, 1000)
+    return () => { ctrl.abort(); if (timer != null) window.clearTimeout(timer) }
+  }, [tab, hasProbeJobs, refresh])
+
+  const submitProbe = async () => {
+    if (!probeTarget || probeWriteLock.current) return
+    const target = monitorServers.find(s => s.id === probeTarget.id)
+    if (!target || !isRemoteProbe(target) || target.probe_upgrading || probeJobHints[target.id] != null) return
+    probeWriteLock.current = true
+    setProbeSubmitting(true)
+    try {
+      const response = await apiPost<{ started?: boolean }>(`/api/admin/monitor/servers/${target.id}/probe/upgrade`)
+      if (response?.started !== true) throw new Error('接口未确认启动探针任务，请刷新核对状态。')
+      setProbeJobHints(old => ({ ...old, [target.id]: target.probe_upgraded_at || 0 }))
+      setProbePollResult('')
+      setProbeTarget(null)
+      toast.success(`已提交「${target.name}」探针任务，等待服务器回报`)
+    } catch (e: any) { toast.error(e?.message || '启动探针任务失败') }
+    finally { probeWriteLock.current = false; setProbeSubmitting(false) }
+  }
+
+
   useEffect(() => {
     if (tab !== 'monitor') return
     const token = ++lastChart.current
@@ -223,10 +300,13 @@ export function AdminServers() {
       selectedId == null ? Promise.resolve(null) : apiGet<TrafficStatus>(`/api/admin/monitor/servers/${selectedId}/traffic-status?from=${end - rangeSeconds[range]}&to=${end}`),
     ]).then(([flow, health, details]) => {
       if (token !== lastChart.current) return
-      if (flow.status === 'fulfilled') setTimeline(flow.value)
-      if (health.status === 'fulfilled') setAvailability(health.value)
-      if (details.status === 'fulfilled' && details.value) setHistory(details.value)
-      if ([flow, health, details].some((r) => r.status === 'rejected')) setChartError('部分历史采样暂不可用，可重试。')
+      const flowValid = flow.status === 'fulfilled' && Array.isArray(flow.value?.machines)
+      const healthValid = health.status === 'fulfilled' && Array.isArray(health.value?.servers)
+      const detailsValid = details.status === 'fulfilled' && (selectedId == null || (Array.isArray(details.value?.points) && Array.isArray(details.value?.gaps)))
+      if (flowValid) setTimeline(flow.value)
+      if (healthValid) setAvailability(health.value)
+      if (detailsValid && details.value) setHistory(details.value)
+      if (!flowValid || !healthValid || !detailsValid) setChartError('部分历史采样暂不可用，可重试。')
     })
     return () => { lastChart.current += 1 }
   }, [tab, range, availableRange, selectedId, refresh])
@@ -297,10 +377,36 @@ export function AdminServers() {
   const monList = selectedId == null ? monitorServers : monitorServers.filter((m) => m.id === selectedId)
   const onlineCount = summary?.online
   const offlineCount = summary?.offline
-  const openAssets = (m: ServerItem) => setAssets({ id: m.id, name: m.name, local: m.local, form: { provider: m.provider || '', location: m.location || '', spec: m.spec || '', price: m.price ?? 0, notes: m.notes || '', expiry_date: m.expiry_date || 0, traffic_limit_bytes: m.traffic_limit_bytes || 0, public_show_traffic: m.public_show_traffic ?? true, public_show_price: m.public_show_price ?? true, probe_enabled: m.probe_enabled ?? false } })
+  const openAssets = (m: ServerItem) => {
+    setCalibration('')
+    setAssets({ id: m.id, name: m.name, local: m.local, form: {
+      provider: m.provider || '', location: m.location || '', spec: m.spec || '', price: m.price ?? 0, notes: m.notes || '',
+      expiry_date: m.expiry_date || 0, traffic_limit_bytes: m.traffic_limit_bytes || 0, public_show_traffic: m.public_show_traffic ?? true,
+      public_show_price: m.public_show_price ?? true, probe_enabled: m.probe_enabled ?? false,
+      traffic_reset_day: m.traffic_reset_day || 1, traffic_reset_minute: m.traffic_reset_minute ?? 0,
+      traffic_accounting_mode: m.traffic_accounting_mode ?? 'sum', traffic_alert_percent: m.traffic_alert_percent || 80,
+      expiry_notify_enabled: m.expiry_notify_enabled ?? false, expiry_notify_days: m.expiry_notify_days || 3,
+      expiry_notify_mode: m.expiry_notify_mode ?? 'count', expiry_notify_count: m.expiry_notify_count || 1,
+    } })
+  }
+  const applyCalibration = async () => {
+    if (!assets || assetsSaving) return
+    const bytes = Math.round(Number(calibration) * 1024 ** 3)
+    if (!calibration.trim() || !Number.isSafeInteger(bytes) || bytes < 0) return toast.error('请输入有效的已用流量')
+    setAssetsSaving(true)
+    try {
+      await apiPut(`/api/admin/servers/${assets.id}/traffic-calibration`, { used_bytes: bytes })
+      setCalibrationConfirm(false)
+      setCalibration('')
+      toast.success('已校准已保存计费周期的流量')
+      void load()
+    } catch (e: any) { toast.error(e?.message || '流量校准失败') }
+    finally { setAssetsSaving(false) }
+  }
   const setAssetField = <K extends keyof AssetsDraft,>(key: K, value: AssetsDraft[K]) => setAssets((draft) => draft && ({ ...draft, form: { ...draft.form, [key]: value } }))
   const saveAssets = async () => {
-    if (!assets) return
+    if (!assets || assetsSaving) return
+    if (assets.form.expiry_notify_enabled && !assets.form.expiry_date) return toast.error('启用到期提醒前请先填写到期时间')
     setAssetsSaving(true)
     try {
       const { probe_enabled, ...form } = assets.form
@@ -529,7 +635,7 @@ export function AdminServers() {
                       >
                         SSH 检测
                       </Button>
-                      <Button variant="outline" size="sm" onClick={() => navigate(`/admin/monitor/${s.id}`)}>流量分析</Button>
+                      <Button variant="outline" size="sm" onClick={() => setCycleTarget({ id: s.id, name: s.name })}>流量分析</Button>
                       <Button variant="outline" size="sm" onClick={() => navigate(`/admin/setup?from=servers&server=${s.id}`)}>配置向导</Button>
                       <Button variant="outline" size="sm" onClick={() => openDNS(s)}>子域名</Button>
                       <Button variant="outline" size="sm" onClick={() => setConfirmOp({ s, kind: 'rebuild' })}>下发配置</Button>
@@ -679,12 +785,14 @@ export function AdminServers() {
             <p className="mt-2 text-xs text-muted-foreground">正常 · 高负载 · 严重负载 · 离线或无数据</p>
           </section>
 
+          {probePollResult && <p role="status" className="text-xs text-muted-foreground">{probePollResult}</p>}
           <div className="qzmon-cards">
             {monList.map((m) => {
               const online = m.status === 'online'
               const trend = selectedId == null ? groupHealthCells((timeline?.machines || []).find(row => row.server_id === m.id)?.cells || [], 28) : []
               const maxTrend = Math.max(1, ...trend.map(slot => slot.bytes ?? 0))
               const disabled = !m.local && m.probe_enabled === false
+              const probePending = isRemoteProbe(m) && (m.probe_upgrading || probeJobHints[m.id] != null)
               const cpu = typeof m.metrics?.cpu_percent === 'number' ? Math.round(m.metrics.cpu_percent) : undefined
               const mem = m.metrics?.mem_total
                 ? Math.round(((m.metrics.mem_used || 0) / m.metrics.mem_total) * 100)
@@ -756,9 +864,14 @@ export function AdminServers() {
                       <option value="public">公开显示</option><option value="admin">仅管理员</option><option value="hidden">不显示</option>
                     </Select> : <Switch aria-label={m.name + '首页公开可见'} checked={Boolean(m.public_visible)} onCheckedChange={(v) => void saveVisibility(m, v)} />}
                   </div>
+                  {isRemoteProbe(m) && <div className="space-y-1 text-xs">
+                    <p>探针版本：{m.probe_version || '尚未上报'}{m.probe_outdated && m.probe_target_version ? ` · 可升级到 ${m.probe_target_version}` : ''}</p>
+                    {probePending ? <p role="status">探针任务已提交，正在等待安装结果。</p> : m.probe_upgrade_error ? <p role="alert">探针安装失败。请先检查服务器 SSH 状态及面板访问地址，再决定是否重试。</p> : m.probe_upgraded_at ? <p role="status">探针安装任务已完成，完成时间：{fmtDateTime(m.probe_upgraded_at)}。以最新上报确认版本和在线状态。</p> : null}
+                  </div>}
                   <div className="qzmon-actions">
                     {selectedId == null && <Button size="sm" variant="outline" onClick={() => navigate(`/admin/monitor/${m.id}`)}>查看详情<ArrowRight size={14} /></Button>}
                     <Button size="sm" variant="outline" onClick={() => openAssets(m)}>编辑资产</Button>
+                    {isRemoteProbe(m) && <Button size="sm" variant="outline" aria-label={`${probeTaskLabel(m)}：${m.name}`} disabled={probePending || probeSubmitting} onClick={() => setProbeTarget(m)}>{probePending ? '探针任务处理中' : probeTaskLabel(m)}</Button>}
                   </div>
                 </article>
               )
@@ -847,6 +960,8 @@ export function AdminServers() {
         finally { setConfirmBusy(false) }
       }} />
 
+      <ServerCycleTraffic target={cycleTarget} onClose={() => setCycleTarget(null)} />
+      <ConfirmDialog open={calibrationConfirm} loading={assetsSaving} onOpenChange={setCalibrationConfirm} title="确认校准机器周期流量？" description="只按当前已保存的计费周期校准，不会保存抽屉中其余修改，也不会改动用户套餐扣量。" onConfirm={applyCalibration} />
       <Sheet open={!!assets} onOpenChange={(open) => { if (!open) setAssets(null) }}>
         <SheetContent size="md">
           <SheetHeader><SheetTitle>编辑资产：{assets?.name}</SheetTitle><SheetDescription>维护机器资料和首页可公开的信息。</SheetDescription></SheetHeader>
@@ -855,11 +970,32 @@ export function AdminServers() {
             <div className="space-y-1.5"><Label htmlFor="asset-expiry">到期时间</Label><Input id="asset-expiry" type="datetime-local" value={toLocalDatetimeInput(assets.form.expiry_date)} onChange={(e) => setAssetField('expiry_date', e.target.value ? Math.floor(new Date(e.target.value).getTime() / 1000) : 0)} /></div>
             <div className="space-y-1.5"><Label htmlFor="asset-price">月费 (¥)</Label><Input id="asset-price" type="number" min={0} step="0.01" value={assets.form.price} onChange={(e) => setAssetField('price', +e.target.value)} /></div>
             <div className="space-y-1.5"><Label htmlFor="asset-cap">周期流量上限 (GB)</Label><Input id="asset-cap" type="number" min={0} value={(assets.form.traffic_limit_bytes || 0) / 1024 ** 3} onChange={(e) => setAssetField('traffic_limit_bytes', Math.round(+e.target.value * 1024 ** 3))} /></div>
+            <div className="space-y-1.5"><Label htmlFor="asset-reset-day">每月流量重置日</Label><Input id="asset-reset-day" type="number" min={1} max={31} value={assets.form.traffic_reset_day} onChange={e=>setAssetField('traffic_reset_day', +e.target.value)} /></div>
+            <div className="space-y-1.5"><Label htmlFor="asset-reset-time">流量重置时间（服务器时区）</Label><Input id="asset-reset-time" type="time" value={(() => { const m=assets.form.traffic_reset_minute ?? 0; return String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0') })()} onChange={e=>{const [h,m]=e.target.value.split(':').map(Number);if(Number.isFinite(h)&&Number.isFinite(m))setAssetField('traffic_reset_minute',h*60+m)}} /></div>
+            <div className="space-y-1.5"><Label htmlFor="asset-accounting">流量计费口径</Label><Select id="asset-accounting" value={assets.form.traffic_accounting_mode} onChange={e=>setAssetField('traffic_accounting_mode',e.target.value as AssetsDraft['traffic_accounting_mode'])}><option value="sum">入站 + 出站</option><option value="max">入站与出站取较大值</option><option value="rx">仅入站</option><option value="tx">仅出站</option></Select></div>
+            <div className="space-y-1.5"><Label htmlFor="asset-alert-percent">流量告警阈值 (%)</Label><Input id="asset-alert-percent" type="number" min={1} max={100} value={assets.form.traffic_alert_percent} onChange={e=>setAssetField('traffic_alert_percent', +e.target.value)} /></div>
+            <div className="flex items-center justify-between gap-2 sm:col-span-2"><Label htmlFor="asset-expiry-notify">资产到期提醒</Label><Switch id="asset-expiry-notify" checked={assets.form.expiry_notify_enabled} onCheckedChange={v=>setAssetField('expiry_notify_enabled',v)} /></div>
+            {assets.form.expiry_notify_enabled && <>
+              <div className="space-y-1.5"><Label htmlFor="asset-notify-days">提前提醒天数</Label><Input id="asset-notify-days" type="number" min={1} max={365} value={assets.form.expiry_notify_days} onChange={e=>setAssetField('expiry_notify_days', +e.target.value)} /></div>
+              <div className="space-y-1.5"><Label htmlFor="asset-notify-mode">提醒方式</Label><Select id="asset-notify-mode" value={assets.form.expiry_notify_mode} onChange={e=>setAssetField('expiry_notify_mode',e.target.value === 'daily' ? 'daily' : 'count')}><option value="count">限制次数</option><option value="daily">每日提醒</option></Select></div>
+              {assets.form.expiry_notify_mode !== 'daily' && <div className="space-y-1.5"><Label htmlFor="asset-notify-count">最多提醒次数</Label><Input id="asset-notify-count" type="number" min={1} max={365} value={assets.form.expiry_notify_count} onChange={e=>setAssetField('expiry_notify_count', +e.target.value)} /></div>}
+            </>}
+            <div className="space-y-1.5 border-t pt-2 sm:col-span-2"><Label htmlFor="asset-calibration">校准当前周期已用流量 (GiB)</Label><div className="flex items-center gap-2"><Input id="asset-calibration" type="number" min={0} step="any" value={calibration} onChange={e=>setCalibration(e.target.value)} /><Button size="sm" variant="outline" disabled={assetsSaving || !calibration.trim()} onClick={()=>setCalibrationConfirm(true)}>校准流量</Button></div></div>
             {(['public_show_traffic','public_show_price','probe_enabled'] as const).map((key,i) => assets.local && key === 'probe_enabled' ? null : <div className="flex items-center justify-between gap-2" key={key}><Label htmlFor={'asset-'+key}>{['公开流量', '公开价格', '启用探针'][i]}</Label><Switch id={'asset-'+key} checked={Boolean(assets.form[key])} onCheckedChange={(v) => setAssetField(key, v)} /></div>)}
           </SheetBody>}
           <SheetFooter><Button variant="outline" onClick={() => setAssets(null)}>取消</Button><Button onClick={() => void saveAssets()} disabled={assetsSaving}>{assetsSaving ? '保存中…' : '保存资产'}</Button></SheetFooter>
         </SheetContent>
       </Sheet>
+
+      <ConfirmDialog
+        open={!!probeTarget}
+        onOpenChange={open => { if (!open && !probeWriteLock.current) setProbeTarget(null) }}
+        loading={probeSubmitting}
+        title={probeTarget ? `确认${probeTaskLabel(probeTarget)}？` : '确认探针操作？'}
+        description={probeTarget ? `目标：${probeTarget.name}（${probeTarget.host || '已配置的服务器'}）。面板将通过现有 SSH 配置安装内置探针、开启该机器的监控采样，安装时采样可能短暂停顿。` : undefined}
+        confirmText="确认提交探针任务"
+        onConfirm={submitProbe}
+      />
 
       <ConfirmDialog open={tcpConfirm} onOpenChange={setTCPConfirm} title="检测已启用的服务器？" confirmText="开始检测" description={`依次检测 ${tcpTargets.length} 台已启用服务器的已配置入站，不修改服务器配置；可随时停止剩余检测。`} onConfirm={() => checkTCP(tcpTargets, true)} />
       <ConfirmDialog open={confirmAlerts} onOpenChange={setConfirmAlerts} title="忽略全部未读告警？" loading={confirmBusy} description="此操作会将当前未读机器告警标记为已处理，不会改变机器采样或配置。" onConfirm={async () => {

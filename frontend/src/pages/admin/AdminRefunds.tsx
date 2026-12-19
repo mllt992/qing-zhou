@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ArrowRight, Check, RefreshCw, X } from 'lucide-react'
 import { apiGet, apiPost } from '@/api'
@@ -19,7 +19,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
-import { EmptyState, LoadingState } from '@/components/shared/EmptyState'
+import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
 
 interface RefundRequest {
   id: number
@@ -46,23 +46,48 @@ export function AdminRefunds() {
   const [items, setItems] = useState<RefundRequest[]>([])
   const [counts, setCounts] = useState<Record<string, number>>({})
   const [loading, setLoading] = useState(true)
+  const [readError, setReadError] = useState('')
 
   const [reviewing, setReviewing] = useState<RefundRequest | null>(null)
   const [reviewAction, setReviewAction] = useState<'approve' | 'reject'>('approve')
   const [mode, setMode] = useState<'prorated' | 'full'>('prorated')
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
+  const writeLock = useRef(false)
+  const [quote, setQuote] = useState<{orderId:number; mode:'prorated'|'full'; points:number} | null>(null)
+  const [quoteError, setQuoteError] = useState('')
+  const [quoteRefresh, reloadQuote] = useState(0)
+
+  useEffect(() => {
+    if (!reviewing || reviewAction !== 'approve') return
+    const ctrl = new AbortController()
+    void apiGet<{refund_points:number;already_refunded?:boolean}>(`/api/admin/orders/${reviewing.order_id}/refund-preview?mode=${mode}`, {signal:ctrl.signal})
+      .then(data => {
+        if (ctrl.signal.aborted) return
+        if (data?.already_refunded || !Number.isFinite(data?.refund_points)) throw new Error('订单已经退款，或没有有效退款测算')
+        setQuote({orderId:reviewing.order_id,mode,points:data.refund_points})
+      })
+      .catch(e=>{if(!ctrl.signal.aborted) setQuoteError(e?.message || '读取退款测算失败')})
+    return ()=>ctrl.abort()
+  },[mode,quoteRefresh,reviewAction,reviewing])
+
+  const clearQuote = () => {setQuote(null);setQuoteError('')}
+  const chooseMode = (next: typeof mode) => { if (next!==mode) {clearQuote();setMode(next)} }
+  const quoteReady = !!reviewing && quote?.orderId === reviewing.order_id && quote.mode === mode
+
 
   const load = async () => {
     setLoading(true)
+    setReadError('')
     try {
       const res = await apiGet<{ items?: RefundRequest[]; counts?: Record<string, number> }>(
         '/api/admin/refund-requests',
       )
-      setItems(res?.items || [])
-      setCounts(res?.counts || {})
-    } catch {
-      setItems([])
+      if (!Array.isArray(res?.items)) throw new Error('退款申请接口未返回有效列表')
+      setItems(res.items)
+      setCounts(res.counts || {})
+    } catch (e: any) {
+      setReadError(e?.message || '读取退款申请失败')
     } finally {
       setLoading(false)
     }
@@ -73,6 +98,7 @@ export function AdminRefunds() {
   }, [])
 
   const openReview = (r: RefundRequest, action: 'approve' | 'reject') => {
+    clearQuote()
     setReviewing(r)
     setReviewAction(action)
     setMode('prorated')
@@ -80,7 +106,8 @@ export function AdminRefunds() {
   }
 
   const submitReview = async () => {
-    if (!reviewing) return
+    if (!reviewing || writeLock.current || (reviewAction === 'approve' && !quoteReady)) return
+    writeLock.current = true
     setBusy(true)
     try {
       if (reviewAction === 'approve') {
@@ -100,6 +127,7 @@ export function AdminRefunds() {
     } catch (e: any) {
       toast.error(e?.message || '处理失败')
     } finally {
+      writeLock.current = false
       setBusy(false)
     }
   }
@@ -108,6 +136,7 @@ export function AdminRefunds() {
   const processed = items.filter((r) => r.status !== 'pending')
 
   if (loading && items.length === 0) return <LoadingState text="加载退款审批…" />
+  if (readError) return <ErrorState message={readError} onRetry={load} />
 
   return (
     <div className="space-y-4">
@@ -219,7 +248,7 @@ export function AdminRefunds() {
         </TabsContent>
       </Tabs>
 
-      <Sheet open={!!reviewing} onOpenChange={(o) => !o && setReviewing(null)}>
+      <Sheet open={!!reviewing} onOpenChange={(o) => { if (!o && !writeLock.current) setReviewing(null) }}>
         <SheetContent size="sm">
           <SheetHeader>
             <SheetTitle>
@@ -243,7 +272,7 @@ export function AdminRefunds() {
                     type="button"
                     variant={mode === 'prorated' ? 'default' : 'outline'}
                     size="sm"
-                    onClick={() => setMode('prorated')}
+                    disabled={busy} onClick={() => chooseMode('prorated')}
                   >
                     按剩余比例
                   </Button>
@@ -251,11 +280,13 @@ export function AdminRefunds() {
                     type="button"
                     variant={mode === 'full' ? 'default' : 'outline'}
                     size="sm"
-                    onClick={() => setMode('full')}
+                    disabled={busy} onClick={() => chooseMode('full')}
                   >
                     全额退回
                   </Button>
                 </div>
+                {quoteReady && <p role="status">按当前方式预计退还 {quote?.points} 积分，并回收对应权益。</p>}
+                {quoteError ? <div><p role="alert">{quoteError}</p><Button size="sm" variant="outline" onClick={() => {clearQuote();reloadQuote(n=>n+1)}}>重试退款测算</Button></div> : !quoteReady && <p role="status">读取当前退款测算…</p>}
               </div>
             )}
             <div className="space-y-1.5">
@@ -270,10 +301,10 @@ export function AdminRefunds() {
             </div>
           </SheetBody>
           <SheetFooter>
-            <Button variant="outline" onClick={() => setReviewing(null)}>取消</Button>
+            <Button variant="outline" disabled={busy} onClick={() => setReviewing(null)}>取消</Button>
             <Button
               variant={reviewAction === 'reject' ? 'destructive' : 'default'}
-              disabled={busy}
+              disabled={busy || (reviewAction === 'approve' && !quoteReady)}
               onClick={submitReview}
             >
               {busy ? '处理中…' : reviewAction === 'approve' ? '确认批准并退款' : '确认驳回'}

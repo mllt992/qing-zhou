@@ -121,6 +121,8 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
   const [reading, setReading] = useState<ReadableNotice | null>(null)
   const noticeOpener = useRef<HTMLButtonElement | null>(null)
 
+  const ticketOpener = useRef<HTMLButtonElement | null>(null)
+
   const [createOpen, setCreateOpen] = useState(false)
   const [newSubject, setNewSubject] = useState('')
   const [newCategory, setNewCategory] = useState('node')
@@ -137,9 +139,9 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
     setErrors({})
     try {
       const [aRes, iRes, tRes] = await Promise.allSettled([
-        apiGet<Announcement[] | { announcements?: Announcement[] }>('/api/user/announcements'),
-        apiGet<{ items?: InAppNotice[]; unread_count?: number }>('/api/user/notifications'),
-        apiGet<{ items?: Ticket[] }>('/api/user/tickets'),
+        ticketsOnly ? Promise.resolve(undefined) : apiGet<Announcement[] | { announcements?: Announcement[] }>('/api/user/announcements'),
+        ticketsOnly ? Promise.resolve(undefined) : apiGet<{ items?: InAppNotice[]; unread_count?: number }>('/api/user/notifications'),
+        ticketsOnly ? apiGet<{ items?: Ticket[] }>('/api/user/tickets') : Promise.resolve(undefined),
       ])
       setErrors({
         announcements: aRes.status === 'rejected' ? aRes.reason?.message || '读取公告失败' : undefined,
@@ -340,7 +342,7 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
         )
       )}
 
-      {tab === 'tickets' && (
+      {!error && tab === 'tickets' && (
         tickets.length === 0 ? (
           <EmptyState
             title="暂无工单"
@@ -358,8 +360,7 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
               return (
                 <Card
                   key={t.id}
-                  className="cursor-pointer p-4 transition-colors hover:bg-muted/30"
-                  onClick={() => openTicket(t)}
+                  className="relative p-4 transition-colors hover:bg-muted/30 focus-within:ring-2 focus-within:ring-ring"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
@@ -368,9 +369,15 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
                       <Badge variant="outline">{CATEGORY_LABEL[t.category] || t.category}</Badge>
                       <h2 className="text-sm font-semibold">{t.subject}</h2>
                     </div>
-                    <span className="text-xs text-muted-foreground tabular-nums">
-                      更新于 {formatDateTime(t.updated_at)}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs text-muted-foreground tabular-nums">
+                        更新于 {formatDateTime(t.updated_at)}
+                      </span>
+                      <Button size="sm" variant="outline" aria-label={`查看工单：${t.subject}`} onClick={event => {
+                        ticketOpener.current = event.currentTarget
+                        void openTicket(t)
+                      }} className="after:absolute after:inset-0">查看详情<ArrowRight size={14}/></Button>
+                    </div>
                   </div>
                   {t.last_message && (
                     <p className="mt-1.5 line-clamp-2 text-xs text-muted-foreground">{t.last_message}</p>
@@ -484,7 +491,11 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
 
       {/* 工单会话抽屉 */}
       <Sheet open={!!activeTicket} onOpenChange={(o) => { if (!o) { ticketRequest.current++; setActiveTicket(null) } }}>
-        <SheetContent size="md">
+        <SheetContent size="md" onCloseAutoFocus={event => {
+          const opener = ticketOpener.current
+          ticketOpener.current = null
+          if (opener?.isConnected) { event.preventDefault(); opener.focus() }
+        }}>
           <SheetHeader>
             <SheetTitle>
               #{activeTicket?.id} {activeTicket?.subject}
