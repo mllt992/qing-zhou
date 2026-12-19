@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type MouseEvent } from 'react'
+import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Activity,
@@ -19,6 +19,7 @@ import { BrandMark } from '@/components/shared/BrandMark'
 import { AuthDialog } from '@/components/shared/AuthDialog'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { fmtBytes, fmtDateTime, fmtUptime } from '@/utils/format'
 import { groupHealthCells, healthCellLabel, rangeSeconds, type PublicHealthTimeline } from '@/utils/monitorTimeline'
 
@@ -53,6 +54,7 @@ interface PublicServer {
   last_seen?: number
   cpu_trend?: Array<number | null>
   days_left?: number | null
+  expired?: boolean
   metrics?: PublicServerMetrics | null
   traffic?: {
     used_bytes: number
@@ -105,8 +107,6 @@ function MachineCPUTrend({ samples }: { samples?: Array<number | null> }) {
 }
 
 function PublicMachineCard({ server: s }: { server: PublicServer }) {
-  const detailsId = useId()
-  const [detailsOpen, setDetailsOpen] = useState(false)
   const online = s.status === 'online' || s.online === true
   const m = s.metrics
   const t = s.traffic
@@ -126,6 +126,8 @@ function PublicMachineCard({ server: s }: { server: PublicServer }) {
     ['交换分区', capacity(m?.swap_used, m?.swap_total)],
   ].filter((entry): entry is [string, string] => entry[1] !== undefined)
   const metadata = [s.location, s.provider, s.spec].filter(Boolean)
+  const remainingDays = isMetric(s.days_left) && s.days_left > 0 ? s.days_left : null
+  const expiryLabel = s.expired === true ? '已到期' : remainingDays !== null ? `剩余 ${remainingDays} 天` : null
   return <article className="flex min-w-0 flex-col gap-3 rounded-[8px] border border-border bg-card p-3.5 text-xs">
     <header className="flex min-w-0 items-start gap-2.5">
       <Server size={16} className="mt-0.5 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -133,9 +135,9 @@ function PublicMachineCard({ server: s }: { server: PublicServer }) {
       <Badge variant={online ? 'ok' : 'danger'} className="shrink-0">{online ? '在线' : '离线'}</Badge>
     </header>
     {metadata.length > 0 && <p className="break-words text-muted-foreground">{metadata.join(' · ')}</p>}
-    {(isMetric(s.price) && s.price > 0 || isMetric(s.days_left)) && <div className="flex flex-wrap gap-2">
+    {(isMetric(s.price) && s.price > 0 || expiryLabel) && <div className="flex flex-wrap gap-2">
       {isMetric(s.price) && s.price > 0 && <Badge variant="outline">¥{s.price.toFixed(2)} / 月</Badge>}
-      {isMetric(s.days_left) && <Badge variant={s.days_left <= 7 ? 'warn' : 'outline'}>{s.days_left === 0 ? '剩余不足 1 天或已到期' : `剩余 ${s.days_left} 天`}</Badge>}
+      {expiryLabel && <Badge variant={s.expired ? 'danger' : remainingDays !== null && remainingDays <= 7 ? 'warn' : 'outline'}>{expiryLabel}</Badge>}
     </div>}
     {m ? <div className="grid gap-2.5">
       {!online && <p className="text-muted-foreground">机器离线，以下为最后一次采样</p>}
@@ -152,16 +154,17 @@ function PublicMachineCard({ server: s }: { server: PublicServer }) {
         ? <small>数据自 {fmtDateTime(t.coverage_start)} 起</small> : null}
     </div>}
     <footer className="mt-auto grid gap-1.5 border-t border-border pt-2">
-      {details.length > 0 && <>
-        <Button type="button" variant="outline" size="sm" className="w-fit" aria-expanded={detailsOpen} aria-controls={detailsId} onClick={() => setDetailsOpen(open => !open)}>
-          <Activity size={14} aria-hidden="true" /> {detailsOpen ? '收起监控详情' : '监控详情'}
-        </Button>
-        <div id={detailsId}>
-          {detailsOpen && <dl className="mt-1 grid grid-cols-2 gap-2">
+      {details.length > 0 && <Dialog>
+        <DialogTrigger asChild>
+          <Button type="button" variant="outline" size="sm" className="w-fit"><Activity size={14} aria-hidden="true" /> 监控详情</Button>
+        </DialogTrigger>
+        <DialogContent>
+          <DialogHeader><DialogTitle>{s.name} · 监控详情</DialogTitle><DialogDescription>查看这台机器公开的最近一次采样。</DialogDescription></DialogHeader>
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
             {details.map(([label, value]) => <div className="min-w-0" key={label}><dt className="text-muted-foreground">{label}</dt><dd className="break-words tabular-nums">{value}</dd></div>)}
-          </dl>}
-        </div>
-      </>}
+          </dl>
+        </DialogContent>
+      </Dialog>}
       <small>{s.last_seen && s.last_seen > 0 ? `最后采样 ${fmtDateTime(s.last_seen)}` : '暂无采样时间'}</small>
     </footer>
   </article>
@@ -516,7 +519,7 @@ export function PublicHome() {
               {statusLoading ? <p className="qzmon-empty">正在加载公开机器…</p>
                 : statusError ? <p className="qzmon-empty">公开机器暂不可用。</p>
                 : publicServers.length === 0 ? <p className="qzmon-empty">暂无允许在访客首页显示的机器。</p>
-                : <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                : <div className="grid grid-cols-1 items-stretch gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {publicServers.map((server, idx) => <PublicMachineCard key={server.id ?? `${server.name}-${idx}`} server={server} />)}
                 </div>}
             </section>

@@ -1109,6 +1109,7 @@ func (a *API) handleMonitorPublic(w http.ResponseWriter, r *http.Request) {
 		Provider string      `json:"provider"`
 		Spec     string      `json:"spec"`
 		DaysLeft *int        `json:"days_left"`
+		Expired  *bool       `json:"expired,omitempty"`
 		Metrics  *pubMetrics `json:"metrics"`
 		Price    *float64    `json:"price,omitempty"`
 		Traffic  *pubTraffic `json:"traffic,omitempty"`
@@ -1179,12 +1180,16 @@ func (a *API) handleMonitorPublic(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		var dl *int
+		var expired *bool
 		if sv.ExpiryDate > 0 {
-			d := int(time.Unix(sv.ExpiryDate, 0).Sub(now).Hours() / 24)
-			if d < 0 {
-				d = 0
+			remaining := sv.ExpiryDate - now.Unix()
+			past := remaining <= 0
+			days := 0
+			if !past {
+				const secondsPerDay = 24 * 60 * 60
+				days = int((remaining-1)/secondsPerDay + 1)
 			}
-			dl = &d
+			dl, expired = &days, &past
 		}
 		var price *float64
 		if sv.PublicShowPrice {
@@ -1209,6 +1214,7 @@ func (a *API) handleMonitorPublic(w http.ResponseWriter, r *http.Request) {
 			Provider: sv.Provider,
 			Spec:     sv.Spec,
 			DaysLeft: dl,
+			Expired:  expired,
 			Metrics:  pm,
 			Price:    price,
 			Traffic:  traffic,

@@ -235,3 +235,45 @@ func TestPublicTrafficTimelineRespectsEveryVisibilityGate(t *testing.T) {
 		t.Fatalf("overlong public request: status=%d", w.Code)
 	}
 }
+
+func TestPublicMachineExpirySeparatesActiveFromExpired(t *testing.T) {
+	a, st := newNodeUpgradeAPI(t)
+	now := time.Now()
+	for n, spec := range []struct {
+		name   string
+		expiry int64
+	}{
+		{"expired", now.Add(-time.Hour).Unix()},
+		{"short", now.Add(time.Hour).Unix()},
+		{"long", now.Add(49 * time.Hour).Unix()},
+		{"unset", 0},
+	} {
+		if _, err := st.CreateServer(store.Server{Name: spec.name, Host: fmt.Sprintf("192.0.2.%d", n+1), Enabled: true, ProbeEnabled: true, PublicVisible: true, ExpiryDate: spec.expiry}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type expiryRow struct {
+		Name    string `json:"name"`
+		Days    *int   `json:"days_left"`
+		Expired *bool  `json:"expired"`
+	}
+	var body struct {
+		Data struct {
+			Servers []expiryRow `json:"servers"`
+		} `json:"data"`
+	}
+	getJSON(t, a.handleMonitorPublic, "/api/public/monitor/servers", &body)
+	rows := map[string]expiryRow{}
+	for _, row := range body.Data.Servers {
+		rows[row.Name] = row
+	}
+	for name, want := range map[string]int{"expired": 0, "short": 1, "long": 3} {
+		got := rows[name]
+		if got.Days == nil || *got.Days != want || got.Expired == nil || *got.Expired != (name == "expired") {
+			t.Fatalf("%s: incorrect expiry: %+v", name, got)
+		}
+	}
+	if unset, ok := rows["unset"]; !ok || unset.Days != nil || unset.Expired != nil {
+		t.Fatalf("unset expiry must not produce a status: %+v", unset)
+	}
+}

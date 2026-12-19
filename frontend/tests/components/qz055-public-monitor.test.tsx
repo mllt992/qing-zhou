@@ -102,17 +102,36 @@ describe('真实监控契约', () => {
     monitorDetails.focus()
     await user.keyboard('{Enter}')
     expect(monitorDetails).toHaveAttribute('aria-expanded', 'true')
-    expect(within(card).getByText('TCP 连接')).toBeVisible()
-    expect(within(card).getByText('Linux')).toBeVisible()
-    expect(within(card).queryByText('上行')).not.toBeInTheDocument()
+    const details = within(await screen.findByRole('dialog', { name: '已公开机器 · 监控详情' }))
+    expect(details.getByText('TCP 连接')).toBeVisible()
+    expect(details.getByText('Linux')).toBeVisible()
+    expect(details.queryByText('上行')).not.toBeInTheDocument()
     expect(within(card).queryByText('周期流量')).not.toBeInTheDocument()
-    await user.keyboard(' ')
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(monitorDetails).toHaveFocus()
     expect(monitorDetails).toHaveAttribute('aria-expanded', 'false')
     expect(within(card).queryByText('TCP 连接')).not.toBeInTheDocument()
     const empty = screen.getByRole('heading', { name: '无采样机器' }).closest('article')!
     expect(within(empty).getByText('暂无资源采样')).toBeVisible()
     expect(within(empty).getByText('该时段暂无 CPU 采样')).toBeVisible()
     expect(within(empty).queryByRole('progressbar')).not.toBeInTheDocument()
+  })
+
+  it('区分已到期、仍有效、不设到期及旧接口无法分辨的记录', async () => {
+    config.homepage_server_cards = true
+    vi.stubGlobal('fetch', vi.fn(async () => json({ servers: [
+      { name: '已到期机器', days_left: 0, expired: true },
+      { name: '当天仍有效机器', days_left: 1, expired: false },
+      { name: '旧接口的零天机器', days_left: 0 },
+      { name: '未设到期机器', days_left: null },
+    ] })))
+    render(<MemoryRouter><PublicHome /></MemoryRouter>)
+    const card = async (name: string) => within((await screen.findByRole('heading', { name })).closest('article')!)
+    expect((await card('已到期机器')).getByText('已到期')).toBeVisible()
+    expect((await card('当天仍有效机器')).getByText('剩余 1 天')).toBeVisible()
+    expect((await card('旧接口的零天机器')).queryByText(/已到期|剩余 0 天/)).not.toBeInTheDocument()
+    expect((await card('未设到期机器')).queryByText(/已到期|剩余/)).not.toBeInTheDocument()
   })
 
   it('公开卡片开关已打开但没有符合条件的机器时明确提示', async () => {
