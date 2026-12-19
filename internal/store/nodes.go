@@ -271,6 +271,22 @@ func (s *Store) UpdateGroup(g NodeGroup) error {
 	return err
 }
 
+// UpdateGroupMetadata keeps the stored legacy flag unchanged even when older
+// clients submit false alongside unrelated field edits.
+func (s *Store) UpdateGroupMetadata(g NodeGroup, updateOrder bool) (bool, error) {
+	var legacy bool
+	err := s.db.QueryRow(`UPDATE node_groups
+		SET name=?, description=?, sort_order=CASE WHEN ? THEN ? ELSE sort_order END
+		WHERE id=? AND (NOT ? OR is_ai<>0)
+		RETURNING is_ai`, g.Name, g.Description, updateOrder, g.SortOrder, g.ID, g.IsAI).Scan(&legacy)
+	if errors.Is(err, sql.ErrNoRows) && g.IsAI {
+		return false, ErrLegacyAIGroup
+	}
+	return legacy, err
+}
+
+var ErrLegacyAIGroup = errors.New("AI 专用分组已停用新增")
+
 func (s *Store) DeleteGroup(id int64) error {
 	tx, err := s.db.Begin()
 	if err != nil {

@@ -81,8 +81,12 @@ func TestTypedPolicyPreviewUsesExplicitActionsWhenDefaultAIUnavailable(t *testin
 		t.Fatal(err)
 	}
 	rules := []routing.AdminEntry{{Type: "domain", Value: "inherit.example"}, {Type: "domain", Value: "explicit.example", Action: "block"}}
-	_, version, err := st.CreateRoutingPolicy(RoutingWrite{Name: "mixed default AI", Action: "ai", Entries: &rules, UserControl: "locked_on"})
+	legacy, version, err := st.CreateRoutingPolicy(RoutingWrite{Name: "mixed default AI", Action: "proxy", Entries: &rules, UserControl: "locked_on"})
 	if err != nil {
+		t.Fatal(err)
+	}
+	// Seed the pre-retirement action independently of the current write path.
+	if _, err := st.db.Exec("UPDATE routing_policies SET action='ai' WHERE id=?", legacy); err != nil {
 		t.Fatal(err)
 	}
 	fallback := "DOMAIN,inherit.example"

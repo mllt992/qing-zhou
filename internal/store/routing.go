@@ -533,7 +533,7 @@ func (s *Store) UpdateRoutingPolicy(id int64, in RoutingWrite) (int64, error) {
 		}
 		nextAction := action
 		if strings.TrimSpace(in.Action) != "" {
-			nextAction, err = normalizeAction(in.Action)
+			nextAction, err = normalizeActionWrite(in.Action, action)
 			if err != nil {
 				return err
 			}
@@ -1198,7 +1198,7 @@ func findDuplicate(tx *sql.Tx, sum string, exceptID int64) (int64, string, bool)
 }
 
 func insertPolicy(tx *sql.Tx, setID int64, in RoutingWrite, presetKey string) (int64, error) {
-	action, err := normalizeAction(firstNonEmpty(in.Action, "proxy"))
+	action, err := normalizeActionWrite(firstNonEmpty(in.Action, "proxy"), "")
 	if err != nil {
 		return 0, err
 	}
@@ -1291,6 +1291,16 @@ func tierFor(control string) string {
 	default:
 		return "admin_locked"
 	}
+}
+
+// Existing policies may retain the retired action, but a write must not add it
+// to another policy or reintroduce it after an explicit switch away.
+func normalizeActionWrite(action, previous string) (string, error) {
+	next, err := normalizeAction(action)
+	if err == nil && next == "ai" && previous != "ai" {
+		return "", routingErr(400, "AI 专用动作已停用新增，请选择其他动作")
+	}
+	return next, err
 }
 
 func normalizeAction(action string) (string, error) {

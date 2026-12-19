@@ -79,7 +79,7 @@ const ACTION_LABELS: Record<string, string> = {
   direct: '直连',
   reject: '屏蔽',
   block: '屏蔽',
-  ai: 'AI 专用',
+  ai: '历史 AI 专用',
 }
 
 const ENTRY_LABELS: Record<string, string> = {
@@ -199,7 +199,7 @@ export function UserRouting() {
   }
 
   const handleSave = async (previewOnly = false, allowDuplicate = false) => {
-    if (!editable || saving || detailBusy || detailError || (action === 'ai' && policy?.has_ai_nodes !== true && !editing)) return
+    if (!editable || saving || detailBusy || detailError) return
     if (!previewOnly && !name.trim()) {
       toast.error('请填写规则名称')
       return
@@ -499,7 +499,7 @@ export function UserRouting() {
                   <option value="proxy">走代理</option>
                   <option value="direct">直连</option>
                   <option value="block">屏蔽</option>
-                  <option value="ai" disabled={!policy?.has_ai_nodes && editing?.action!=='ai'}>AI 专用</option>
+                  {editing?.action==='ai' && <option value="ai" disabled>历史 AI 专用</option>}
                 </Select>
               </div>
             </div>

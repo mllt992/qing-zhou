@@ -73,7 +73,7 @@ interface RoutingSettings {
   limits: { user: RoutingQuota; admin: RoutingQuota }
 }
 interface ImportResult { preview_id: string; rejected: boolean; reject_reason?: string; issues?: unknown; sample?: unknown; stats?: unknown }
-const actions = [['proxy', '走代理'], ['direct', '直连'], ['block', '屏蔽'], ['ai', 'AI 节点']]
+const actions = [['proxy', '走代理'], ['direct', '直连'], ['block', '屏蔽']]
 const controls = [['optional_on', '用户可关闭（默认开启）'], ['optional_off', '用户可开启（默认关闭）'], ['locked_on', '强制开启'], ['locked_off', '强制关闭']]
 const quotaFields: [keyof RoutingQuota, string][] = [['max_rule_sets', '规则集数量'], ['max_entries', '规则条数'], ['max_import_bytes', '导入字节数'], ['url_imports_per_hour', '每小时 URL 导入次数']]
 const tierOf = (p: RoutingPolicyItem) => p.tier || (p.user_control?.startsWith('locked') ? 'admin_locked' : 'admin_optional')
@@ -393,7 +393,7 @@ export function AdminRouting() {
                     <div className="net87-row-main">
                       <b>{p.name}</b>
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge variant="outline">默认：{actions.find(([key]) => key === p.action)?.[1] || p.action}</Badge>
+                        <Badge variant="outline">默认：{p.action === "ai" ? "历史 AI 专用" : actions.find(([key]) => key === p.action)?.[1] || p.action}</Badge>
                         <Badge variant={tierOf(p) === 'admin_locked' ? 'warn' : 'default'}>
                           {controls.find(([key]) => key === p.user_control)?.[1] || p.user_control}
                         </Badge>
@@ -510,6 +510,7 @@ export function AdminRouting() {
               <div className="net87-field">
                 <Label htmlFor="ap-act">策略默认动作</Label>
                 <Select id="ap-act" value={action} onChange={(e) => setAction(e.target.value)}>
+                  {editing?.action === 'ai' && <option value="ai" disabled>历史 AI 专用</option>}
                   {actions.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
                 </Select>
               </div>

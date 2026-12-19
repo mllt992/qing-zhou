@@ -99,7 +99,7 @@ export function AdminNodes() {
         toast.success(`已导入 ${res.imported} 个节点`)
       } else {
         const path = {group:'/api/admin/node-groups',node:'/api/admin/nodes',source:'/api/admin/node-sources'}[editor]
-        const body = editor==='group' ? {name,description:form.description||'',is_ai:!!form.is_ai,sort_order:Number(form.sort_order||0)}
+        const body = editor==='group' ? {name,description:form.description||'',sort_order:Number(form.sort_order||0)}
           : editor==='source' ? {name,url:String(form.url||'').trim(),enabled:form.enabled!==false,group_ids:form.group_ids||[]}
           : {name,type:form.type,remark:form.remark||'',enabled:form.enabled!==false,group_ids:form.group_ids||[],source_id:form.source_id||0,
             ...(form.type==='self_built'?{protocol:inbounds.find(i=>i.tag===form.inbound_tag)?.type||form.protocol,inbound_tag:form.inbound_tag,route_upstream_inbound_id:form.route_upstream_inbound_id||0,output_v4:form.output_v4!==false,output_v6:form.output_v6!==false}
@@ -365,7 +365,7 @@ export function AdminNodes() {
           <SheetHeader><SheetTitle>{editor==='import'?'批量导入节点':(form.id?'编辑':'添加')+({node:'节点',group:'分组',source:'订阅源'}[editor as 'node'|'group'|'source']||'')}</SheetTitle><SheetDescription>修改完成后保存，或返回当前列表。</SheetDescription></SheetHeader>
           <SheetBody className="space-y-3">
             {editor!=='import'&&<label className="grid gap-1.5 text-sm">名称<Input value={form.name||''} placeholder={editor==='node' && !form.id && form.type==='external' ? '留空从分享链接读取' : undefined} onChange={e=>set('name',e.target.value)}/></label>}
-            {editor==='group'&&<><label className="grid gap-1.5 text-sm">描述<Textarea value={form.description||''} onChange={e=>set('description',e.target.value)}/></label><label className="grid gap-1.5 text-sm">排序<Input type="number" value={form.sort_order??0} onChange={e=>set('sort_order',e.target.value)}/></label><div className="flex items-center justify-between text-sm">AI 分组<Switch aria-label="AI 分组" checked={!!form.is_ai} onCheckedChange={v=>set('is_ai',v)}/></div></>}
+            {editor==='group'&&<><label className="grid gap-1.5 text-sm">描述<Textarea value={form.description||''} onChange={e=>set('description',e.target.value)}/></label><label className="grid gap-1.5 text-sm">排序<Input type="number" value={form.sort_order??0} onChange={e=>set('sort_order',e.target.value)}/></label>{form.is_ai&&<p className="text-sm text-muted-foreground">历史 AI 分组。保存不会变更原有路由。</p>}</>}
             {editor==='source'&&<label className="grid gap-1.5 text-sm">订阅 URL<Input type="url" autoComplete="off" value={form.url||''} onChange={e=>set('url',e.target.value)}/></label>}
             {editor==='node'&&<>
               <label className="grid gap-1.5 text-sm">节点类型<Select disabled={!!form.id} value={form.type||'self_built'} onChange={e=>set('type',e.target.value)}><option value="self_built">自建节点</option><option value="external">外部节点</option></Select></label>

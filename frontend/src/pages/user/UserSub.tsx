@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom'
 import QRCode from 'qrcode'
 import {
   Activity,
-  ArrowRight,
   ChevronDown,
   CircleCheck,
   CircleMinus,
@@ -26,6 +25,7 @@ import {
   Workflow,
   X,
 } from 'lucide-react'
+import { NodePathDialog } from '@/components/shared/NodePathDialog'
 import { apiGet, apiPost, apiPut } from '@/api'
 import { copyText } from '@/utils/clipboard'
 import { formatBytes, formatDate, toLocalDatetimeInput } from '@/utils/format'
@@ -213,6 +213,7 @@ export function UserSub() {
   const [loadWarnings, setLoadWarnings] = useState<string[]>([])
   const [renewing, setRenewing] = useState<number[]>([])
   const [nodePath, setNodePath] = useState<UserNode|null>(null)
+  const nodePathTrigger = useRef<HTMLButtonElement | null>(null)
 
   const [showPass, setShowPass] = useState(false)
   const [showProxyPass, setShowProxyPass] = useState<Record<string, boolean>>({})
@@ -996,7 +997,7 @@ export function UserSub() {
                         {n.latency} ms
                       </Badge>
                     )}
-                    {n.topo?.hops?.length ? <Button variant="ghost" size="sm" onClick={()=>setNodePath(n)}><Workflow aria-hidden="true" className="size-4" /> 查看链路</Button> : null}
+                    {n.topo?.hops?.length ? <Button variant="ghost" size="sm" onClick={event => { nodePathTrigger.current = event.currentTarget; setNodePath(n) }}><Workflow aria-hidden="true" className="size-4" /> 查看链路</Button> : null}
                   </div>
                 </div>
               ))}</div></section>)}
@@ -1018,17 +1019,13 @@ export function UserSub() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!nodePath} onOpenChange={open=>{if(!open)setNodePath(null)}}>
-        <DialogContent className="max-w-sm">
-          <DialogHeader><DialogTitle>{nodePath?.name} · 链路方向</DialogTitle><DialogDescription>按流量经过的顺序显示链路名称，不公开落地地址。</DialogDescription></DialogHeader>
-          <ol className="flex flex-wrap items-center gap-2" aria-label="链路顺序">{nodePath?.topo?.hops?.map((hop,i)=><li key={i} className="inline-flex min-w-0 items-center gap-2">
-            {i > 0 && <ArrowRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />}
-            <div className="break-words rounded-md bg-muted px-3 py-2 text-sm">{hop.name}{hop.location ? ` · ${hop.location}` : ''}</div>
-          </li>)}</ol>
-          {nodePath?.topo?.warn&&<p className="text-sm text-[var(--status-warn)]">原定{nodePath.topo.warn==='landing'?'落地':'出口'}不可用，实际出口可能不同。</p>}
-          <DialogFooter><Button variant="outline" onClick={()=>setNodePath(null)}>返回节点列表</Button></DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <NodePathDialog name={nodePath?.name}
+        description="按流量经过的顺序显示链路名称，不公开落地地址。"
+        hops={(nodePath?.topo?.hops ?? []).map(hop => hop.location ? `${hop.name} · ${hop.location}` : hop.name)}
+        warning={nodePath?.topo?.warn ? `原定${nodePath.topo.warn === 'landing' ? '落地' : '出口'}不可用，实际出口可能不同。` : undefined}
+        returnLabel="返回节点列表" onClose={() => setNodePath(null)}
+        returnFocus={() => nodePathTrigger.current}
+      />
 
       {/* 配置预览抽屉 */}
       <Sheet open={!!previewCfg} onOpenChange={(o) => !o && setPreviewCfg(null)}>

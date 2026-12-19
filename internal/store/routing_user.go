@@ -929,7 +929,7 @@ func parseUserManual(tx *sql.Tx, in UserRuleWrite) (routing.Document, string, er
 }
 
 func insertUserPolicy(tx *sql.Tx, userID, setID int64, in UserRuleWrite) (int64, error) {
-	action, err := normalizeAction(firstNonEmpty(in.Action, "proxy"))
+	action, err := normalizeActionWrite(firstNonEmpty(in.Action, "proxy"), "")
 	if err != nil {
 		return 0, err
 	}
@@ -960,7 +960,7 @@ func nextUserPolicy(tx *sql.Tx, policyID int64, in UserRuleWrite) (string, int, 
 		return "", 0, err
 	}
 	if strings.TrimSpace(in.Action) != "" {
-		action, err = normalizeAction(in.Action)
+		action, err = normalizeActionWrite(in.Action, action)
 		if err != nil {
 			return "", 0, err
 		}
