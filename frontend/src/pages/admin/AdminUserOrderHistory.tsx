@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { apiGet, apiList, apiPost } from '@/api'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Select } from '@/components/ui/select'
 import { Pagination } from '@/components/shared/Pagination'
@@ -7,7 +8,39 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyS
 import { fmtDateTime } from '@/utils/format'
 import { useToast } from '@/contexts/ToastContext'
 
-type Order = {id: number; user_id?: number; name: string; status: string; price_points: number; created_at: number; refunded_points: number; refund_ratio: number}
+type Order = {id: number; user_id?: number; name: string; status: string; price_points: number; created_at: number; refunded_points: number; refund_ratio: number; entitlement_status?: string; entitlement_expires_at?: number; order_source?: string; source_operator_id?: number}
+const entitlementTags: Record<string, { label: string; variant: 'ok' | 'info' | 'warn' | 'default'; title?: string }> = {
+  active: { label: '生效中', variant: 'ok' },
+  queued: { label: '排队中', variant: 'info' },
+  expired: { label: '已到期', variant: 'default' },
+  ended: { label: '已结束', variant: 'default' },
+  exhausted: { label: '额度耗尽', variant: 'warn' },
+  refunded: { label: '已撤销', variant: 'default' },
+  shared_pool: { label: '共享流量包', variant: 'default', title: '计入共享流量池，不单独跟踪每笔订单的套餐状态' },
+  unknown: { label: '状态未知', variant: 'default', title: '未找到可确认的一对一套餐记录，可能为历史合并或已移除的权益' },
+}
+
+const sourceLabels: Record<string, string> = {
+  admin_grant: '管理员分配',
+  purchase: '用户购买',
+  auto_renew: '自动续订',
+}
+export function OrderSourceTag({ source, operatorId }: { source?: string; operatorId?: number }) {
+  const label = source ? sourceLabels[source] : undefined
+  return <Badge variant={label ? 'info' : 'default'} title={source === 'admin_grant' && operatorId ? `操作人 ID：${operatorId}` : undefined}>
+    {label || '来源未记录'}
+  </Badge>
+}
+
+function OrderEntitlement({ order }: { order: Order }) {
+  const meta = (order.entitlement_status && entitlementTags[order.entitlement_status]) || entitlementTags.unknown
+  return <div className="flex flex-wrap items-center gap-1.5 text-xs">
+    <span className="text-muted-foreground">套餐状态</span>
+    <Badge variant={meta.variant} title={meta.title}>{meta.label}</Badge>
+    {order.entitlement_expires_at ? <span className="text-muted-foreground">到期：{fmtDateTime(order.entitlement_expires_at)}</span> : null}
+  </div>
+}
+
 type Mode = 'prorated' | 'full'
 type Quote = { refund_points: number; already_refunded?: boolean }
 
@@ -79,7 +112,7 @@ export function AdminUserOrderHistory({ userId, onRefunded }: { userId: number; 
     <label className="grid max-w-xs gap-1">用户订单状态<Select value={filter} onChange={e => {setFilter(e.target.value); setPage(1)}}><option value="">全部</option><option value="success">成功</option><option value="refunded">已退款</option></Select></label>
     {matched.length === 0 ? <EmptyState title={rows.length ? '没有匹配的订单' : '暂无订单'} /> :
       <ul className="divide-y divide-border">{matched.slice((shownPage-1)*size, shownPage*size).map(o => <li key={o.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-        <div><strong>{o.name || '—'}</strong><p className="text-xs">#{o.id} · {fmtDateTime(o.created_at)}</p><p className="text-xs">{o.price_points} 积分 · {o.status === 'refunded' ? `已退 ${o.refunded_points} 积分` : o.status === 'success' ? '成功' : o.status}</p></div>
+        <div className="min-w-0 space-y-1"><div className="flex flex-wrap items-center gap-1.5"><strong className="break-words">{o.name || '—'}</strong><OrderSourceTag source={o.order_source} operatorId={o.source_operator_id} /></div><p className="text-xs text-muted-foreground">#{o.id} · {fmtDateTime(o.created_at)}</p><OrderEntitlement order={o} /><p className="text-xs">{o.price_points} 积分 · 订单{o.status === 'refunded' ? `已退款 · 已退 ${o.refunded_points} 积分` : o.status === 'success' ? '成功' : `状态：${o.status}`}</p></div>
         {o.status === 'success' && <Button size="sm" variant="outline" aria-label={`退款订单 #${o.id}`} onClick={() => {resetQuote(); setMode('prorated'); setOrder(o)}}>退款</Button>}
       </li>)}</ul>}
     {matched.length > 0 && <Pagination page={shownPage} pageSize={size} total={matched.length} onPageChange={setPage} onPageSizeChange={n=>{setSize(n); setPage(1)}} />}

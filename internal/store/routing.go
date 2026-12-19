@@ -145,6 +145,7 @@ type RoutingSettingsPatch struct {
 // RoutingWrite is a create or update of an admin policy, optionally with new
 // match content. Nil pointers mean "leave unchanged" on update.
 type RoutingWrite struct {
+	CreatorUserID  int64                 `json:"-"` // trusted server-side actor for creation only
 	Version        int64                 `json:"version"`
 	Name           string                `json:"name"`
 	Description    string                `json:"description"`
@@ -1222,8 +1223,8 @@ func insertPolicy(tx *sql.Tx, setID int64, in RoutingWrite, presetKey string) (i
 	}
 	now := time.Now().Unix()
 	res, err := tx.Exec(`INSERT INTO routing_policies(
-		rule_set_id, owner_type, action, tier, user_control, sort_order, enabled, customized, created_at, updated_at)
-		VALUES(?,'admin',?,?,?,?,?,?,?,?)`, setID, action, tier, control, order, enabled, customized, now, now)
+		rule_set_id, owner_type, action, tier, user_control, sort_order, enabled, customized, created_at, updated_at, creator_user_id)
+		VALUES(?,'admin',?,?,?,?,?,?,?,?,NULLIF(?,0))`, setID, action, tier, control, order, enabled, customized, now, now, in.CreatorUserID)
 	if err != nil {
 		return 0, err
 	}

@@ -148,7 +148,7 @@ export function AdminSingbox() {
   const [importPreview,setImportPreview] = useState<EgressParse|null>(null)
   const [importBusy,setImportBusy] = useState(false)
   const importLock = useRef(false)
-  const askBatch = (action: BatchAction, ids: number[]) => { setBatchAction(action); setRemoveIds(ids) }
+  const askBatch = (action: BatchAction, ids: number[]) => { setBatchAction(action); setRemoveIds(action.endsWith('remove') ? [...new Set(ids)] : ids) }
   const closeDrawer = () => { if(egressSaveLock.current)return; egressEpoch.current++; setEgressAddress(''); setEgressParsing(false); setEgForm({}); setImportText(''); setImportPreview(null); setDrawerType(null) }
   const parseEgress = async () => {
     if (!importText.trim() || importLock.current) return
@@ -1114,6 +1114,7 @@ export function AdminSingbox() {
       <ConfirmDialog open={removeIds.length>0} onOpenChange={o=>{if(!o&&!batchLock.current)setRemoveIds([])}} destructive={batchAction.endsWith('remove')} loading={removing}
         title={`确认${batchAction==='enable'?'启用':batchAction==='disable'?'停用':'删除'} ${removeIds.length} 个${batchAction==='egress-remove'?'代理出口':'入站'}？`}
         description={batchAction==='egress-remove'?'正在被入站使用的出口不会删除。':'此操作可能影响所选入站关联的节点或中转，包括其他筛选结果中的选项。'}
+        confirmText={batchAction.endsWith('remove')?'确认删除':'确认'}
         onConfirm={async()=>{
           if(batchLock.current)return
           batchLock.current=true;setRemoving(true)

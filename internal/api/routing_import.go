@@ -265,6 +265,8 @@ func (a *API) confirmImport(w http.ResponseWriter, r *http.Request, uid int64, a
 	}
 	if !admin {
 		in.UserID = uid
+	} else {
+		in.CreatorUserID = uid
 	}
 	if in.UserControl == "" && fields["user_control"] != "" {
 		in.UserControl = fields["user_control"]

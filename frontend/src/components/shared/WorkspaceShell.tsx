@@ -270,7 +270,8 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
       ? [ADMIN_WORKSPACE_NAV, ...adminGroups.flatMap((g) => g.items)].find((it) => isActive(it))?.label || '工作台'
       : USER_NAV_ITEMS.find((it) => isActive(it))?.label || '总览'
 
-  const avatarInitial = (user?.username || '用户').slice(0, 1).toUpperCase()
+  const displayName = user?.nickname || user?.username || '用户'
+  const avatarInitial = Array.from(displayName)[0].toUpperCase()
   const customNav = effectiveSiteTheme.layout.nav === 'top' ? 'top' : undefined
   const customDensity = effectiveSiteTheme.layout.density
   const customWidth = effectiveSiteTheme.layout.width === 'narrow' ? 'reading' : effectiveSiteTheme.layout.width
@@ -482,7 +483,7 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
                 {avatarInitial}
               </span>
               <span className="hidden max-w-[8em] truncate sm:inline">
-                {user?.username || '用户'}
+                {displayName}
               </span>
             </Link>
           </div>

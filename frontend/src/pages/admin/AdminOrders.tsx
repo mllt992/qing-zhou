@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { RefreshCw, RotateCcw, Search, Trash2 } from 'lucide-react'
 import { apiDelete, apiGet, apiPost } from '@/api'
 import { formatDateTime } from '@/utils/format'
@@ -63,7 +63,8 @@ export function AdminOrders() {
   const [deleteTarget, setDeleteTarget] = useState<AdminOrder | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [refunding, setRefunding] = useState(false)
-  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
+  const [batchDeleteTargets, setBatchDeleteTargets] = useState<number[]>([])
+  const batchDeleteLock = useRef(false)
 
   const load = () => refresh(n => n + 1)
   useEffect(() => {
@@ -146,21 +147,24 @@ export function AdminOrders() {
   }
 
   const handleBatchDelete = async () => {
-    if (deleting) return
+    if (deleting || batchDeleteLock.current || !batchDeleteTargets.length) return
+    batchDeleteLock.current = true
+    const targets = batchDeleteTargets
     setDeleting(true)
     const failed: number[] = []
-    for (const id of selectedIds) {
+    for (const id of targets) {
       try {
         await apiDelete(`/api/admin/orders/${id}`)
       } catch {
         failed.push(id)
       }
     }
-    const deleted = selectedIds.length - failed.length
+    const deleted = targets.length - failed.length
     if (deleted > 0) toast.success(`已删除 ${deleted} 条订单`)
     if (failed.length) toast.error(`${failed.length} 条订单未删除，已保留勾选`)
-    setSelectedIds(failed)
-    setBatchDeleteOpen(false)
+    setSelectedIds(prev => prev.filter(id => !targets.includes(id) || failed.includes(id)))
+    setBatchDeleteTargets([])
+    batchDeleteLock.current = false
     setDeleting(false)
     load()
   }
@@ -198,7 +202,7 @@ export function AdminOrders() {
           <option value="price_points:desc">积分 · 高到低</option><option value="price_points:asc">积分 · 低到高</option>
         </Select>
         {!loading && !error && selectedIds.length > 0 && (
-          <Button variant="destructive" size="sm" onClick={() => setBatchDeleteOpen(true)}>
+          <Button variant="destructive" size="sm" onClick={() => setBatchDeleteTargets([...new Set(selectedIds)])}>
             <Trash2 className="h-3.5 w-3.5" /> 批量删除 ({selectedIds.length})
           </Button>
         )}
@@ -392,9 +396,9 @@ export function AdminOrders() {
         loading={deleting}
       />
       <ConfirmDialog
-        open={batchDeleteOpen}
-        onOpenChange={setBatchDeleteOpen}
-        title={`确认批量删除 ${selectedIds.length} 条订单？`}
+        open={batchDeleteTargets.length > 0}
+        onOpenChange={open => { if (!open && !batchDeleteLock.current) setBatchDeleteTargets([]) }}
+        title={`确认批量删除 ${batchDeleteTargets.length} 条订单？`}
         description="仅删除订单记录，不会自动退款或恢复积分。"
         confirmText="确认删除"
         destructive

@@ -131,6 +131,7 @@ export function AdminSettings() {
   const [tokenScopes, setTokenScopes] = useState<string[]>(['mcp:read'])
   const [tokenDays, setTokenDays] = useState('30')
   const [tokenBusy, setTokenBusy] = useState(false)
+  const [editMcp, setEditMcp] = useState<{ id: number; name: string; scopes: string[]; expected: string[] } | null>(null)
   const [revokeToken, setRevokeToken] = useState<{ id: number; name: string } | null>(null)
   const [auditItems, setAuditItems] = useState<Array<{ id: number; tool_name: string; status?: string; created_at: number }>>([])
   const [auditError, setAuditError] = useState(false)
@@ -1099,30 +1100,65 @@ export function AdminSettings() {
                   </div>
                 )}
                 {mcpConfig && <div className="sys87-code space-y-2"><div className="flex flex-wrap items-center justify-between gap-2"><strong className="text-xs">MCP 客户端配置（含令牌）</strong><Button size="sm" variant="outline" onClick={() => void copyText(mcpConfig).then(() => toast.success('已复制 MCP 配置')).catch(() => toast.error('复制失败'))}>复制配置</Button></div><pre className="overflow-auto text-xs">{mcpConfig}</pre></div>}
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-sm text-muted-foreground">已签发的令牌无法重新复制；遗失时请签发新令牌，更新客户端后再吊销旧令牌。</p>
+                  {tokens.some(tk => (tk.scopes || []).some((scope: string) => scope.startsWith('mcp:'))) && <Button size="sm" variant="outline" onClick={() => {
+                    const template = { mcpServers: { qingzhou: { type: 'http', url: window.location.origin + '/mcp', headers: { Authorization: 'Bearer <填入你已保存的令牌>' } } } }
+                    void copyText(JSON.stringify(template, null, 2)).then(() => toast.success('已复制配置模板，不含令牌')).catch(() => toast.error('复制失败'))
+                  }}>复制配置模板（不含令牌）</Button>}
+                </div>
+                {editMcp && <section aria-label="编辑 MCP 权限" className="space-y-3 rounded-md border p-3">
+                  <h3 className="font-semibold">编辑 {editMcp.name} 的 MCP 权限</h3>
+                  <p className="text-sm text-muted-foreground">保存后会影响所有使用此令牌的客户端，不会更换令牌，也不影响已有非 MCP 权限。</p>
+                  <div className="flex flex-wrap gap-3">{TOKEN_SCOPES.filter(scope => scope.startsWith('mcp:')).map(scope => <label key={scope} className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={tokenBusy} checked={editMcp.scopes.includes(scope)} onChange={e => { const checked = e.target.checked; setEditMcp(current => current && ({ ...current, scopes: checked ? [...current.scopes, scope] : current.scopes.filter(item => item !== scope) })) }} /><code>{scope}</code>{scope === 'mcp:settings' && <small>高权限</small>}</label>)}</div>
+                  <div className="flex gap-2">
+                    <Button size="sm" variant="outline" disabled={tokenBusy} onClick={() => setEditMcp(null)}>取消编辑</Button>
+                    <Button size="sm" disabled={tokenBusy || !editMcp.scopes.length} onClick={async () => {
+                      setTokenBusy(true)
+                      try {
+                        const result = await apiPut<{ id: number; scopes: string[] }>(`/api/admin/tokens/${editMcp.id}/mcp-scopes`, { scopes: editMcp.scopes, expected_mcp_scopes: editMcp.expected })
+                        setTokens(items => items.map(item => item.id === result.id ? { ...item, scopes: result.scopes } : item))
+                        setEditMcp(null)
+                        toast.success('MCP 权限已更新')
+                      } catch (error) {
+                        toast.error(error instanceof Error ? error.message : '更新 MCP 权限失败')
+                      } finally {
+                        setTokenBusy(false)
+                      }
+                    }}>保存权限</Button>
+                  </div>
+                </section>}
                 {tokens.length === 0 && !accessFailures.includes('tokens') ? (
                   <EmptyState title="暂无已签发的 API Token" />
                 ) : (
                   <div className="sys87-rows">
-                    {tokens.map((tk) => (
-                      <div key={tk.id}>
-                        <div>
-                          <strong className="text-sm">{tk.name}</strong>
-                          <small>
-                            {tk.prefix ? `${tk.prefix}•••• · ` : ''}创建于 {fmtDateTime(tk.created_at)} · {tk.revoked_at ? '已吊销' : tk.expires_at ? '到期 ' + fmtDateTime(tk.expires_at) : '长期有效'}
-                            <br />{(tk.scopes || []).join('、')}
-                          </small>
+                    {tokens.map((tk) => {
+                      const mcpScopes: string[] = (tk.scopes || []).filter((scope: string) => scope.startsWith('mcp:'))
+                      const canEditMcp = !tk.revoked_at && (!tk.expires_at || tk.expires_at * 1000 > Date.now()) && mcpScopes.length > 0
+                      return (
+                        <div key={tk.id}>
+                          <div>
+                            <strong className="text-sm">{tk.name}</strong>
+                            <small>
+                              {tk.prefix ? `${tk.prefix}•••• · ` : ''}创建于 {fmtDateTime(tk.created_at)} · {tk.revoked_at ? '已吊销' : tk.expires_at ? '到期 ' + fmtDateTime(tk.expires_at) : '长期有效'}
+                              <br />{(tk.scopes || []).join('、')}
+                            </small>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            {canEditMcp && <Button size="sm" variant="outline" disabled={tokenBusy} onClick={() => setEditMcp({ id: tk.id, name: tk.name, scopes: mcpScopes, expected: mcpScopes })}>编辑 MCP 权限</Button>}
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              aria-label={`吊销 ${tk.name}`}
+                              disabled={tokenBusy || Boolean(tk.revoked_at)}
+                              onClick={() => setRevokeToken({ id: tk.id, name: tk.name })}
+                            >
+                              <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
+                            </Button>
+                          </div>
                         </div>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          aria-label={`吊销 ${tk.name}`}
-                          disabled={tokenBusy || Boolean(tk.revoked_at)}
-                          onClick={() => setRevokeToken({ id: tk.id, name: tk.name })}
-                        >
-                          <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
-                        </Button>
-                      </div>
-                    ))}
+                      )
+                    })}
                   </div>
                 )}
                 <div className="space-y-2"><h3 className="font-semibold">近期 MCP 操作</h3>

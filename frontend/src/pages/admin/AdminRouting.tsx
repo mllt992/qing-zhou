@@ -34,6 +34,7 @@ interface RoutingPolicyItem {
   enabled: boolean
   entry_count?: number
   source_kind?: string
+  creator_name?: string
 }
 
 type RuleEntry = { type: string; value: string; action?: string }
@@ -53,7 +54,8 @@ const editableEntry = (row: RuleEntry) => ruleTypes.some(([key]) => key === row.
   && (row.type !== 'geoip' || geoRegions.some(([code]) => code === row.value.toLowerCase()))
 const entryPayload = (rows: RuleEntry[]) => rows.map(row => ({ type: row.type, value: row.value.trim(), action: row.action || 'inherit' }))
 interface RoutingLibraryItem { id:number; name:string; description?:string; source_kind:string; source_format?:string; preset_key?:string; ref_count:number; entry_count:number; opaque?:boolean; fetch_error?:string; text?:string; entries?:RuleEntry[] }
-const librarySource:Record<string,string>={manual:'手工维护',text:'文本导入',file:'文件导入',url:'URL 导入',preset:'内置预设'}
+const librarySource:Record<string,string>={manual:'手工维护',text:'文本导入',file:'文件导入',url:'链接导入',preset:'内置预设'}
+const routingSourceLabel = (kind: string) => Object.prototype.hasOwnProperty.call(librarySource, kind) ? librarySource[kind] : '其他来源'
 function readableRefreshError(error:string) {
   if(error.includes('超时'))return '上次刷新下载超时'
   if(error.includes('内部网络')||error.includes('内网地址'))return '上次刷新被地址安全检查拦截'
@@ -399,7 +401,8 @@ export function AdminRouting() {
                           <small>{p.entry_count} 条规则</small>
                         )}
                         {typeof adoption[p.id] === 'number' && <Badge variant="outline" title="按有效普通账号及策略开关统计。不代表客户端已刷新、使用了智能分流或产生流量。">已启用 {adoption[p.id]} 人</Badge>}
-                        {p.source_kind && <small>来源：{p.source_kind}</small>}
+                        <small className="break-all">创建人：{p.creator_name || '未记录'}</small>
+                        {p.source_kind && <small className="text-muted-foreground">来源：{routingSourceLabel(p.source_kind)}</small>}
                       </div>
                     </div>
                     <div className="net87-actions">
@@ -431,7 +434,7 @@ export function AdminRouting() {
             <p className="mb-3 text-sm text-muted-foreground">包含独立规则集、共享规则集与预设。刷新 URL 来源会更新引用该规则集的全部策略。</p>
             {libraryError?<ErrorState message={libraryError} onRetry={load}/>:!library.length?<EmptyState title="暂无规则集"/>:
               <div className="net87-rows">{library.map(item=><div className="net87-row" key={item.id}>
-                <div className="net87-row-main"><b>{item.name}</b><div className="flex flex-wrap items-center gap-2"><Badge variant="outline">{librarySource[item.source_kind]||'其他来源'}</Badge><small>{item.entry_count} 条 · {item.ref_count} 个策略引用{item.source_format?` · ${item.source_format}`:''}</small></div>
+                <div className="net87-row-main"><b>{item.name}</b><div className="flex flex-wrap items-center gap-2"><Badge variant="outline">{routingSourceLabel(item.source_kind)}</Badge><small>{item.entry_count} 条 · {item.ref_count} 个策略引用{item.source_format?` · ${item.source_format}`:''}</small></div>
                 {item.description&&<small>{item.description}</small>}{item.fetch_error&&<small role="status">{readableRefreshError(item.fetch_error)}</small>}</div>
                 <div className="net87-actions"><Button size="sm" variant="outline" onClick={()=>showEntries(item.id,item.name)}>查看条目</Button>
                 {item.source_kind==='url'&&<Button size="sm" variant="outline" disabled={refreshBusy||loading} aria-label={`刷新来源 ${item.name}`} onClick={()=>setRefreshTarget(item)}>刷新来源</Button>}</div>

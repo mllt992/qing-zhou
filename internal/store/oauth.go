@@ -11,7 +11,7 @@ import (
 type OAuthState struct {
 	StateHash, BrowserHash, Nonce, Verifier, ConfigHash, SessionID, EmailChange string
 	UserID                                                                      int64
-	ExpiresAt                                                                   int64
+	ExpiresAt, BindRevision                                                     int64
 }
 
 func (s *Store) CreateOAuthState(ctx context.Context, v OAuthState) error {
@@ -30,7 +30,7 @@ func (s *Store) CreateOAuthState(ctx context.Context, v OAuthState) error {
 	if count >= 4096 {
 		return fmt.Errorf("登录请求过多，请稍后再试")
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO oauth_states(state_hash,browser_hash,nonce,verifier,config_hash,user_id,session_id,expires_at,email_change) VALUES(?,?,?,?,?,?,?,?,?)`, v.StateHash, v.BrowserHash, v.Nonce, s.encrypt(v.Verifier), v.ConfigHash, v.UserID, v.SessionID, v.ExpiresAt, v.EmailChange)
+	_, err = tx.ExecContext(ctx, `INSERT INTO oauth_states(state_hash,browser_hash,nonce,verifier,config_hash,user_id,session_id,expires_at,email_change,bind_revision) VALUES(?,?,?,?,?,?,?,?,?,?)`, v.StateHash, v.BrowserHash, v.Nonce, s.encrypt(v.Verifier), v.ConfigHash, v.UserID, v.SessionID, v.ExpiresAt, v.EmailChange, v.BindRevision)
 	if err != nil {
 		return err
 	}
@@ -40,7 +40,7 @@ func (s *Store) CreateOAuthState(ctx context.Context, v OAuthState) error {
 // Browser binding, expiry and single consumption are checked by one statement.
 func (s *Store) ConsumeOAuthState(ctx context.Context, stateHash, browserHash string) (*OAuthState, error) {
 	v := &OAuthState{}
-	err := s.db.QueryRowContext(ctx, `DELETE FROM oauth_states WHERE state_hash=? AND browser_hash=? AND expires_at>? RETURNING nonce,verifier,config_hash,user_id,session_id,expires_at,email_change`, stateHash, browserHash, time.Now().Unix()).Scan(&v.Nonce, &v.Verifier, &v.ConfigHash, &v.UserID, &v.SessionID, &v.ExpiresAt, &v.EmailChange)
+	err := s.db.QueryRowContext(ctx, `DELETE FROM oauth_states WHERE state_hash=? AND browser_hash=? AND expires_at>? RETURNING nonce,verifier,config_hash,user_id,session_id,expires_at,email_change,bind_revision`, stateHash, browserHash, time.Now().Unix()).Scan(&v.Nonce, &v.Verifier, &v.ConfigHash, &v.UserID, &v.SessionID, &v.ExpiresAt, &v.EmailChange, &v.BindRevision)
 	if err != nil {
 		return nil, err
 	}
@@ -119,14 +119,27 @@ func (s *Store) OAuthLoginUser(ctx context.Context, issuer, subject string, nu *
 }
 
 func (s *Store) BindOAuthIdentity(ctx context.Context, userID int64, issuer, subject string) error {
+	return s.bindOAuthIdentity(ctx, userID, issuer, subject, nil)
+}
+
+// BindOAuthIdentityAtRevision rejects callbacks from a superseded bind flow.
+func (s *Store) BindOAuthIdentityAtRevision(ctx context.Context, userID int64, issuer, subject string, expectedRevision int64) error {
+	return s.bindOAuthIdentity(ctx, userID, issuer, subject, &expectedRevision)
+}
+
+func (s *Store) bindOAuthIdentity(ctx context.Context, userID int64, issuer, subject string, expectedRevision *int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	var status string
-	if err = tx.QueryRowContext(ctx, `SELECT status FROM users WHERE id=?`, userID).Scan(&status); err != nil {
+	var revision int64
+	if err = tx.QueryRowContext(ctx, `SELECT status,oauth_bind_revision FROM users WHERE id=?`, userID).Scan(&status, &revision); err != nil {
 		return err
+	}
+	if expectedRevision != nil && revision != *expectedRevision {
+		return ErrOAuthBindingChanged
 	}
 	if status != "active" {
 		return fmt.Errorf("账号不可用")
@@ -145,6 +158,46 @@ func (s *Store) BindOAuthIdentity(ctx context.Context, userID int64, issuer, sub
 	_, err = tx.ExecContext(ctx, `INSERT INTO oauth_identities(issuer,subject,user_id,provisioned) VALUES(?,?,?,1)`, issuer, subject, userID)
 	if err != nil {
 		return fmt.Errorf("账号已有绑定，不能覆盖")
+	}
+	return tx.Commit()
+}
+
+var ErrOAuthBindingChanged = errors.New("登录方式或绑定已变更，请刷新后再试")
+
+// UnbindOAuthIdentity removes one issuer from the authenticated owner. The
+// password hash was verified by the HTTP handler; reread it and check the
+// owning session in the write transaction to eliminate stale authorizations.
+func (s *Store) UnbindOAuthIdentity(ctx context.Context, userID int64, issuer, subject, passwordHash, jti string) error {
+	if userID <= 0 || issuer == "" || subject == "" || passwordHash == "" || passwordHash == "!oauth2" || jti == "" {
+		return ErrOAuthBindingChanged
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	check, err := tx.ExecContext(ctx, `UPDATE users SET oauth_bind_revision=oauth_bind_revision+1
+		WHERE id=? AND password_hash=? AND status='active'
+		AND EXISTS (SELECT 1 FROM sessions WHERE jti=? AND user_id=?)`, userID, passwordHash, jti, userID)
+	if err != nil {
+		return err
+	}
+	if n, err := check.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return ErrOAuthBindingChanged
+	}
+	row, err := tx.ExecContext(ctx, `DELETE FROM oauth_identities WHERE user_id=? AND issuer=? AND subject=?`, userID, issuer, subject)
+	if err != nil {
+		return err
+	}
+	if n, err := row.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return ErrOAuthBindingChanged
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_states WHERE user_id=?`, userID); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

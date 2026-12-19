@@ -132,6 +132,28 @@ BEGIN
 END;`)
 			return err
 		}},
+		{30, "private_user_profile", func(tx *sql.Tx) error {
+			for _, col := range []string{"nickname", "contact_qq", "contact_wechat", "contact_telegram"} {
+				if err := execLegacyStatement(tx, "ALTER TABLE users ADD COLUMN "+col+" TEXT NOT NULL DEFAULT ''"); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
+		{31, "oauth_binding_revision", func(tx *sql.Tx) error {
+			for _, statement := range []string{
+				"ALTER TABLE users ADD COLUMN oauth_bind_revision INTEGER NOT NULL DEFAULT 0",
+				"ALTER TABLE oauth_states ADD COLUMN bind_revision INTEGER NOT NULL DEFAULT 0",
+			} {
+				if err := execLegacyStatement(tx, statement); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
+		{32, "routing_policy_creator", func(tx *sql.Tx) error {
+			return execLegacyStatement(tx, `ALTER TABLE routing_policies ADD COLUMN creator_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL`)
+		}},
 	}
 }
 

@@ -6,8 +6,8 @@ import { AdminRouting } from '@/pages/admin/AdminRouting'
 
 function setup() {
   const policies = [
-    { id: 1, name: '锁定', action: 'block', tier: 'admin_locked', user_control: 'locked_on', enabled: true },
-    { id: 2, name: '规则甲', rule_set_id: 32, action: 'ai', tier: 'admin_optional', user_control: 'optional_off', enabled: true },
+    { id: 1, creator_name: 'ops（ops@example.invalid）', name: '锁定', action: 'block', tier: 'admin_locked', user_control: 'locked_on', enabled: true },
+    { id: 2, creator_name: '系统', name: '规则甲', rule_set_id: 32, action: 'ai', tier: 'admin_optional', user_control: 'optional_off', enabled: true },
     { id: 3, name: '规则乙', action: 'proxy', tier: 'admin_optional', user_control: 'optional_on', enabled: true },
   ]
   const preset = { key: 'base', name: '示例预设', enabled: false, description: '说明' }
@@ -34,6 +34,12 @@ function setup() {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('AdminRouting matches versioned Go API contracts', () => {
+  it('uses creator identity from the administrator response, not from source kind', async () => {
+    setup()
+    expect(await screen.findByText('创建人：ops（ops@example.invalid）')).toBeVisible()
+    expect(screen.getByText('创建人：系统')).toBeVisible()
+    expect(screen.getByText('创建人：未记录')).toBeVisible()
+  })
   it('previews a specific user and reads paginated entries', async () => {
     const { user, sent } = setup()
     await user.click(await screen.findByRole('button', { name: '订阅预览' }))
