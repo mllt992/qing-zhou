@@ -1,7 +1,9 @@
 package store
 
 import (
+	"fmt"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -166,6 +168,28 @@ func TestUserStats_Filters(t *testing.T) {
 	}
 	if rows[0].Packages != "P" {
 		t.Errorf("packages=%q, want P", rows[0].Packages)
+	}
+}
+
+func TestUserStats_PackageNamesGroupExactNames(t *testing.T) {
+	st := newStatsStore(t)
+	uid, err := st.CreateUser(NewUser{Username: "names", PasswordHash: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, name := range []string{"跨区、套餐", "其他套餐", "跨区、套餐"} {
+		if _, err := insertBucket(st.DB(), &Bucket{UserID: uid, Kind: "plan", Name: name, ClientName: fmt.Sprintf("qz_names_%d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, total, err := st.UserStats(UserStatFilter{})
+	if err != nil || total != 1 || len(rows) != 1 {
+		t.Fatalf("unexpected report: %v %d %v", rows, total, err)
+	}
+	got := rows[0].PackageNames
+	want := []UserStatPackageName{{Name: "跨区、套餐", Count: 2}, {Name: "其他套餐", Count: 1}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("package names = %#v, want %#v", got, want)
 	}
 }
 

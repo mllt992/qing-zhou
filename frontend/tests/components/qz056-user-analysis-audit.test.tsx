@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import { AdminOverview } from '@/pages/admin/AdminOverview'
@@ -7,7 +7,7 @@ const api = vi.hoisted(()=>({ apiGet:vi.fn(), apiList:vi.fn() }))
 vi.mock('@/api',()=>api)
 afterEach(()=>{cleanup();vi.resetAllMocks()})
 const user = { id:9, username:'测试用户', status:'active', packages:'套餐甲', range_traffic:8192, traffic:10000, traffic_limit:20000, expiry_at:0, last_online_at:0, online:true, spend:12, points:20, created_at:1720000000 }
-const launch=()=>{
+const launch=(row = user)=>{
   api.apiList.mockImplementation(async (path:string) => path.endsWith('/stats/packages') ?
     [{package_id:1,name:'套餐甲',revenue:90,traffic:102400,buckets:2,orders:7},{package_id:2,name:'套餐乙',revenue:30,traffic:2048,buckets:0,orders:3}]
     : path.endsWith('/usage/packages') ? [{id:1,name:'套餐甲'}]
@@ -15,7 +15,7 @@ const launch=()=>{
   api.apiGet.mockImplementation(async (path:string) => {
     if (!path.includes('/stats/users?')) return {}
     const q = new URLSearchParams(path.split('?')[1])
-    return { rows:[user], total:22,range_days:Number(q.get('range')?.slice(0,-1)) }
+    return { rows:[row], total:22,range_days:Number(q.get('range')?.slice(0,-1)) }
   })
   render(<MemoryRouter><AdminOverview/></MemoryRouter>)
 }
@@ -49,4 +49,29 @@ it('uses server filters, returns to page 1 on range change, and requests actual 
   fireEvent.click(screen.getByRole('button',{name:'查看 测试用户 的逐日流量'}))
   expect(await screen.findByText('2024-07-03')).toBeVisible()
   expect(api.apiList).toHaveBeenCalledWith('/api/admin/stats/user/9/traffic?range=90d&observed=1',expect.objectContaining({signal:expect.any(AbortSignal)}))
+})
+
+
+it('keeps filters in a responsive toolbar and shows package summaries without expanding table rows', async () => {
+  launch({ ...user, packages:'不要渲染旧的套餐长串', package_names:[
+    { name:'跨区、长名称的套餐甲', count:2 }, { name:'套餐乙', count:1 }, { name:'套餐丙', count:4 },
+  ] } as typeof user)
+  fireEvent.mouseDown(await screen.findByRole('tab',{name:'用户分析'}),{button:0,ctrlKey:false})
+  const toolbar=within(screen.getByRole('group',{name:'用户分析筛选'}))
+  expect(toolbar.getByRole('textbox',{name:'用户名或邮箱'})).toHaveClass('h-9')
+  expect(toolbar.getByRole('button',{name:'搜索'})).toHaveClass('h-9')
+  expect(toolbar.getAllByRole('combobox').every(control => control.classList.contains('h-9'))).toBe(true)
+  const summary=await screen.findByRole('button',{name:'查看 测试用户 的套餐'})
+  expect(summary).toHaveTextContent('跨区、长名称的套餐甲')
+  expect(summary).toHaveTextContent('2 份')
+  expect(summary).toHaveTextContent('另 2 种')
+  expect(screen.queryByText('套餐丙')).not.toBeInTheDocument()
+  expect(screen.queryByText('不要渲染旧的套餐长串')).not.toBeInTheDocument()
+  fireEvent.click(summary)
+  const dialog=within(await screen.findByRole('dialog',{name:'测试用户 的套餐'}))
+  expect(dialog.getByText('跨区、长名称的套餐甲')).toBeVisible()
+  expect(dialog.getByText('套餐乙')).toBeVisible()
+  expect(dialog.getByText('套餐丙')).toBeVisible()
+  expect(dialog.getByText('4 份')).toBeVisible()
+  expect(api.apiGet.mock.calls.some(([path])=>path.includes('/stats/user/'))).toBe(false)
 })
