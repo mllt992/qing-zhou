@@ -184,3 +184,16 @@
   .g87-cards.qz055-product-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 .topbar.qz055-topbar { padding-block: 5px; }
+
+/* Keep narrow views usable independently of the site layout selection. */
+.frame[data-custom-width=wide] .content { max-width: none; }
+.qzpublic[data-custom-width=wide] .qzpublic-shell { max-width: min(100%, 1440px); }
+.frame[data-custom-density=spacious] .content { padding-top: 30px; }
+.frame[data-custom-cards=single] .qz055-product-cards { grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 768px) {
+  .frame[data-custom-cards=double] .qz055-product-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (min-width: 1152px) {
+  .frame[data-custom-cards=triple] :is(.tiles,.grid2,.user-tiles82,.qzmon-cards,.qz055-product-cards),
+  .qzpublic[data-custom-cards=triple] :is(.qzpublic-steps,.qzpublic-machines ul) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}

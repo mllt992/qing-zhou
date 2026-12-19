@@ -6,7 +6,6 @@ import {
   KeyRound,
   Plus,
   RefreshCw,
-  RotateCcw,
   Save,
   Search,
   Trash2,
@@ -16,13 +15,6 @@ import { apiDelete, apiDownload, apiGet, apiList, apiPost, apiPut } from '@/api'
 import { copyText } from '@/utils/clipboard'
 import { fmtBytes, fmtDateTime } from '@/utils/format'
 import { useConfig } from '@/contexts/ConfigContext'
-import {
-  DEFAULT_SITE_THEME,
-  SITE_BASES,
-  useTheme,
-  validateSiteTheme,
-  type SiteThemeBase,
-} from '@/contexts/ThemeContext'
 import { useToast } from '@/contexts/ToastContext'
 import { BrandMark } from '@/components/shared/BrandMark'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
@@ -33,6 +25,7 @@ import { Select } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { EmptyState, LoadingState } from '@/components/shared/EmptyState'
+import { AdminSiteLayout055 } from './AdminSiteLayout055'
 import { AdminThemePackages055 } from './AdminThemePackages055'
 import { cn } from '@/lib/utils'
 
@@ -94,17 +87,6 @@ export function AdminSettings() {
   const location = useLocation()
   const toast = useToast()
   const { fetchConfig } = useConfig()
-  const {
-    siteTheme,
-    trialSiteTheme,
-    hasSiteRollback,
-    applySiteTheme,
-    startTrialSiteTheme,
-    stopTrialSiteTheme,
-    rollbackSiteTheme,
-    resetSiteTheme,
-  } = useTheme()
-
   const [section, setSection] = useState<SectionKey>(
     location.pathname.includes('api-tokens') ? 'tokens' : 'site',
   )
@@ -124,8 +106,6 @@ export function AdminSettings() {
   const [createdToken, setCreatedToken] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [themeJsonText, setThemeJsonText] = useState('')
-  const [confirmThemeApply, setConfirmThemeApply] = useState<any>(null)
   const iconFileRef = useRef<HTMLInputElement>(null)
 
   const load = async () => {
@@ -557,86 +537,7 @@ export function AdminSettings() {
               </section>
             )}
 
-            {section === 'appearance' && (<div className="sys87-stack">
-              <AdminThemePackages055 />
-              <section className="sys87-panel">
-                <div className="sys87-head">
-                  <div>
-                    <h2>本浏览器外观预览</h2>
-                    <p>本区的预置配色与 JSON 仅应用于当前浏览器；要切换站点默认主题，请使用上方站点主题包。</p>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                  {SITE_BASES.map((b) => (
-                    <button
-                      key={b.id}
-                      type="button"
-                      onClick={() => setConfirmThemeApply({ ...siteTheme, base: b.id as SiteThemeBase })}
-                      className={cn(
-                        'flex items-center gap-2 rounded-md border p-2.5 text-left text-xs',
-                        siteTheme.base === b.id ? 'border-primary bg-accent font-semibold' : 'border-border bg-card',
-                      )}
-                    >
-                      <span className="h-5 w-5 shrink-0 rounded border border-border" style={{ backgroundColor: b.bg }} />
-                      <span className="truncate">{b.name}</span>
-                    </button>
-                  ))}
-                </div>
-                <div className="sys87-field sys87-full pt-2">
-                  <Label htmlFor="site-theme-preview">本机外观配置 (v1 JSON)</Label>
-                  <Textarea
-                    id="site-theme-preview"
-                    rows={5}
-                    className="font-mono text-xs"
-                    value={themeJsonText}
-                    onChange={(e) => setThemeJsonText(e.target.value)}
-                    placeholder={JSON.stringify(DEFAULT_SITE_THEME, null, 2)}
-                  />
-                </div>
-                <div className="sys87-actions">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      try {
-                        const cfg = validateSiteTheme(JSON.parse(themeJsonText))
-                        startTrialSiteTheme(cfg)
-                        toast.info(`正在试用「${cfg.name}」`)
-                      } catch (e: any) {
-                        toast.error(e?.message || '主题 JSON 格式错误')
-                      }
-                    }}
-                  >
-                    试用主题包
-                  </Button>
-                  {trialSiteTheme && (
-                    <Button variant="ghost" size="sm" onClick={stopTrialSiteTheme}>
-                      结束试用
-                    </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      try {
-                        setConfirmThemeApply(validateSiteTheme(JSON.parse(themeJsonText)))
-                      } catch (e: any) {
-                        toast.error(e?.message || '主题 JSON 格式错误')
-                      }
-                    }}
-                  >
-                    应用到本浏览器
-                  </Button>
-                  {hasSiteRollback && (
-                    <Button variant="outline" size="sm" onClick={rollbackSiteTheme}>
-                      <RotateCcw className="h-3.5 w-3.5" /> 回滚
-                    </Button>
-                  )}
-                  <Button variant="ghost" size="sm" onClick={resetSiteTheme}>
-                    恢复内置
-                  </Button>
-                </div>
-              </section></div>
-            )}
+            {section === 'appearance' && <div className="sys87-stack"><AdminSiteLayout055 /><AdminThemePackages055 /></div>}
 
             {section === 'oauth' && (
               <section className="sys87-panel">
@@ -1082,20 +983,7 @@ export function AdminSettings() {
         </div>
       </div>
 
-      <ConfirmDialog
-        open={!!confirmThemeApply}
-        onOpenChange={(o) => !o && setConfirmThemeApply(null)}
-        title="确认应用到当前浏览器？"
-        description="只改变当前浏览器中的配色与布局，不会切换站点默认主题。"
-        confirmText="确认启用"
-        onConfirm={() => {
-          if (confirmThemeApply) {
-            applySiteTheme(confirmThemeApply)
-            toast.success('已应用到当前浏览器')
-          }
-          setConfirmThemeApply(null)
-        }}
-      />
+
     </div>
   )
 }

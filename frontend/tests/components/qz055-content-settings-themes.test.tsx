@@ -67,6 +67,24 @@ describe('v0.5.5 内容与系统契约', () => {
     fireEvent.click(screen.getByRole('button', { name: '返回正文' }))
     expect(screen.getByText('正文', { exact: true })).toBeVisible()
   })
+  it('定时通知核对本地时间和明确选择的接收人，再提交时间戳', async () => {
+    const calls = fakeFetch()
+    wrap(<AdminContent />, '/admin/manual-notifications')
+    fireEvent.click(await screen.findByRole('button', { name: '新建通知' }))
+    fireEvent.change(screen.getByLabelText('标题'), { target: { value: '定时测试' } })
+    fireEvent.change(screen.getByLabelText('正文（支持 Markdown）'), { target: { value: '不实际发送' } })
+    fireEvent.click(await screen.findByRole('checkbox', { name: '唯一接收人' }))
+    fireEvent.change(screen.getByLabelText('发送时间'), { target: { value: 'scheduled' } })
+    const future = new Date(Date.now() + 3600000)
+    const localDate = new Date(future.getTime() - future.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+    fireEvent.change(screen.getByLabelText('计划发送时间（本地时间）'), { target: { value: localDate } })
+    fireEvent.click(screen.getByRole('button', { name: '核对接收范围' }))
+    expect(calls.some(c => c.method === 'POST' && c.url === '/api/admin/manual-notifications')).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: '确认排期' }))
+    await waitFor(() => expect(calls.find(c => c.method === 'POST' && c.url === '/api/admin/manual-notifications')?.body).toMatchObject({
+      scheduled_at: Math.floor(Date.parse(localDate) / 1000), target_type: 'selected', user_ids: [7], channel: 'in_app',
+    }))
+  })
   it('先核对接收范围再发送，指定用户不变成全部用户', async () => {
     const calls = fakeFetch()
     wrap(<AdminContent />, '/admin/manual-notifications')

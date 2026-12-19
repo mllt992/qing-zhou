@@ -59,3 +59,41 @@ export function groupHealthCells(cells: HealthCell[], limit = 48): HealthDisplay
   }
   return result
 }
+
+export interface TrafficStatus {
+  server_id: number
+  from: number
+  to: number
+  bucket_sec: number
+  sample_count: number
+  delta_samples: number
+  rx_bytes: number
+  tx_bytes: number
+  peak_connections: number
+  points: { ts: number; rx_bytes: number; tx_bytes: number; connections: number; samples: number; totals_valid: boolean }[]
+  gaps: { from: number; to: number; seconds: number }[]
+}
+
+export function trafficDisplaySlots(report: TrafficStatus, limit = 48) {
+  const bucket = Math.max(1, report.bucket_sec)
+  const start = Math.floor(report.from / bucket) * bucket
+  const step = bucket * Math.max(1, Math.ceil((report.to - start) / bucket / limit))
+  const slots = Array.from({ length: Math.ceil((report.to - start) / step) }, (_, i) => ({
+    from: Math.max(report.from, start + i * step),
+    to: Math.min(report.to, start + (i + 1) * step),
+    gap: false, rx: null as number | null, tx: null as number | null,
+    connections: null as number | null, known: 0, samples: 0,
+  }))
+  for (const point of report.points) {
+    const slot = slots[Math.floor((point.ts - start) / step)]
+    if (!slot || point.samples < 1) continue
+    slot.samples++
+    slot.connections = Math.max(slot.connections ?? 0, point.connections)
+    if (!point.totals_valid) continue
+    slot.known++
+    slot.rx = (slot.rx ?? 0) + point.rx_bytes
+    slot.tx = (slot.tx ?? 0) + point.tx_bytes
+  }
+  for (const slot of slots) slot.gap = report.gaps.some(gap => gap.from < slot.to && gap.to > slot.from)
+  return slots
+}

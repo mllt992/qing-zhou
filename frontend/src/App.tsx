@@ -1,8 +1,8 @@
 import React, { lazy, Suspense } from 'react'
 import { HashRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { AuthProvider, useAuth } from '@/contexts/AuthContext'
-import { ConfigProvider } from '@/contexts/ConfigContext'
-import { ThemeProvider } from '@/contexts/ThemeContext'
+import { ConfigProvider, useConfig } from '@/contexts/ConfigContext'
+import { ThemeProvider, useTheme } from '@/contexts/ThemeContext'
 import { ToastProvider } from '@/contexts/ToastContext'
 import { WorkspaceShell } from '@/components/shared/WorkspaceShell'
 import { LoadingState } from '@/components/shared/EmptyState'
@@ -132,10 +132,22 @@ export function AppRoutes() {
   )
 }
 
+function SiteLayoutBridge() {
+  const { config } = useConfig()
+  const { syncSiteTheme } = useTheme()
+  React.useEffect(() => {
+    if (config.site_layout !== undefined) {
+      try { syncSiteTheme(config.site_layout) } catch { syncSiteTheme(null) }
+    }
+  }, [config.site_layout, syncSiteTheme])
+  return null
+}
+
 export default function App() {
   return (
     <ThemeProvider>
       <ConfigProvider>
+        <SiteLayoutBridge />
         <AuthProvider>
           <ToastProvider>
             <HashRouter>

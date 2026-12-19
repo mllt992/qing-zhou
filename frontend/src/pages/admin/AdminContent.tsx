@@ -55,7 +55,7 @@ interface EmailTpl {
 
 interface NoticeUser { id: number; username: string; email?: string }
 interface NoticeVar { key: string; desc: string }
-interface NoticeDelivery { notification: { title: string }; recipients: { id?: number; user_id?: number; username?: string; status?: string; error?: string; error_message?: string }[] }
+interface NoticeDelivery { notification: { title: string; scheduled_at?: number }; recipients: { id?: number; user_id?: number; username?: string; status?: string; error?: string; error_message?: string }[] }
 
 export function announcementTimeValue(ts?: number) {
   if (!ts) return ''
@@ -168,6 +168,8 @@ export function AdminContent() {
   const [noticeVars, setNoticeVars] = useState<NoticeVar[]>([])
   const [recipientError, setRecipientError] = useState('')
   const [confirmSend, setConfirmSend] = useState(false)
+  const [sendMode, setSendMode] = useState<'now' | 'scheduled'>('now')
+  const [sendAt, setSendAt] = useState('')
   const [delivery, setDelivery] = useState<NoticeDelivery | null>(null)
   const [deleteAction, setDeleteAction] = useState<{ path: string; label: string; onDeleted?: () => void } | null>(null)
 
@@ -230,6 +232,8 @@ export function AdminContent() {
     setTitle('')
     setContent('')
     setNotifyChannel('in_app')
+    setSendMode('now')
+    setSendAt('')
     setNotifyTarget('selected')
     setSelectedRecipients([])
     setRecipientSearch('')
@@ -308,7 +312,14 @@ export function AdminContent() {
       toast.error('请填写标题')
       return
     }
+    let scheduledAt = 0
     if (drawerMode === 'notify') {
+      if (sendMode === 'scheduled') {
+        scheduledAt = Math.floor(Date.parse(sendAt) / 1000)
+        const now = Math.floor(Date.now() / 1000)
+        if (!Number.isSafeInteger(scheduledAt) || scheduledAt <= now) { toast.error('请选择晚于当前时间的发送时间'); return }
+        if (scheduledAt > now + 365 * 86400) { toast.error('定时发送时间最多可提前 365 天设置'); return }
+      }
       if (!content.trim()) { toast.error('请填写通知正文'); return }
       if (notifyTarget === 'selected' && !selectedRecipients.length) { toast.error('请选择至少一位接收人'); return }
       if (!confirmSend) { setConfirmSend(true); return }
@@ -330,9 +341,10 @@ export function AdminContent() {
           content,
           target_type: notifyTarget,
           channel: notifyChannel,
+          ...(scheduledAt ? { scheduled_at: scheduledAt } : {}),
           user_ids: notifyTarget === 'selected' ? selectedRecipients.map((u) => u.id) : [],
         })
-        toast.success('通知任务已提交')
+        toast.success(scheduledAt ? '定时通知已排期' : '通知任务已提交')
       } else if (drawerMode === 'help') {
         const body = { title: title.trim(), content, category: docCategory.trim(), published, sort_order: Number(docOrder) }
         if (editId) await apiPut(`/api/admin/help/${editId}`, body)
@@ -509,7 +521,11 @@ export function AdminContent() {
                       </Badge>
                     </div>
                     <p className="text-muted-foreground tabular-nums">
-                      共 {n.total ?? 0} · 成功 {n.sent ?? 0} · 失败 {n.failed ?? 0} · 跳过 {n.skipped ?? 0} · {fmtDateTime(n.created_at)}
+                      共 {n.total ?? 0} · 待处理 {n.pending ?? 0} · 成功 {n.sent ?? 0} · 失败 {n.failed ?? 0} · 跳过 {n.skipped ?? 0} · 创建于 {fmtDateTime(n.created_at)}
+                    </p>
+                    <p className="text-muted-foreground">
+                      {n.scheduled_at > 0 ? `定时发送 · ${fmtDateTime(n.scheduled_at)}` : '立即发送'}
+                      {n.scheduled_at * 1000 > Date.now() && n.pending > 0 && ' · 等待执行'}
                     </p>
                   </div>
                   <Button size="sm" variant="outline" onClick={() => openDelivery(n.id)}>发送明细</Button>
@@ -722,10 +738,12 @@ export function AdminContent() {
             <SheetDescription>关闭保留列表筛选，取消不保存</SheetDescription>
           </SheetHeader>
           <SheetBody className="space-y-3 text-xs">
-            {drawerMode === 'notify' && confirmSend ? <section className="space-y-2" aria-label="核对即将发送的通知">
+            {drawerMode === 'notify' && confirmSend ? <section className="space-y-2" aria-label="核对通知发送设置">
               <h3 className="text-sm font-semibold">{title}</h3>
               <p>接收范围：{notifyTarget === 'all' ? '全部正常用户' : selectedRecipients.map((u) => u.username).join('、')}</p>
               <p>渠道：{({ in_app: '站内通知', telegram: 'Telegram', email: '邮件', both: 'Telegram + 邮件' })[notifyChannel]}</p>
+              <p>发送时间：{sendMode === 'scheduled' ? fmtDateTime(Math.floor(Date.parse(sendAt) / 1000)) : '立即发送'}</p>
+              {sendMode === 'scheduled' && <p>现在确定接收名单，到点投递；已停用或更换联系方式的接收人会被跳过。</p>}
               <div className="md-body rounded-md border border-border p-3" dangerouslySetInnerHTML={{ __html: mdToHtml(content) }} />
             </section> : <>
             <div className="space-y-1">
@@ -754,6 +772,9 @@ export function AdminContent() {
               <div className="flex items-center gap-2"><Switch id="cnt-pin" checked={pinned} onCheckedChange={setPinned} /><Label htmlFor="cnt-pin">置顶公告</Label></div>
             </div>}
             {drawerMode === 'notify' && !confirmSend && <div className="grid gap-2">
+              <Label htmlFor="cnt-send-mode">发送时间</Label>
+              <select id="cnt-send-mode" className="h-9 rounded-md border border-input bg-background px-2" value={sendMode} onChange={e => setSendMode(e.target.value as 'now' | 'scheduled')}><option value="now">立即发送</option><option value="scheduled">定时发送</option></select>
+              {sendMode === 'scheduled' && <div><Label htmlFor="cnt-send-at">计划发送时间（本地时间）</Label><Input id="cnt-send-at" type="datetime-local" max={announcementTimeValue(Math.floor(Date.now() / 1000) + 365 * 86400).slice(0, 16)} value={sendAt} onChange={e => setSendAt(e.target.value)} /></div>}
               <Label htmlFor="cnt-target">接收范围</Label><select id="cnt-target" className="h-9 rounded-md border border-input bg-background px-2" value={notifyTarget} onChange={(e) => setNotifyTarget(e.target.value as 'selected' | 'all')}><option value="selected">指定用户</option><option value="all">全部正常用户</option></select>
               {notifyTarget === 'selected' && <><Input aria-label="搜索通知接收人" placeholder="按用户名搜索" value={recipientSearch} onChange={(e) => setRecipientSearch(e.target.value)} /><p>已选 {selectedRecipients.length} 人{selectedRecipients.length > 0 && '：' + selectedRecipients.map((u) => u.username).join('、')}</p><div aria-label="通知接收人" className="grid max-h-40 gap-1 overflow-y-auto">
                 {recipientOptions.map((u) => <label key={u.id} className="flex items-center gap-2"><input type="checkbox" checked={selectedRecipients.some((x) => x.id === u.id)} onChange={(e) => setSelectedRecipients((old) => e.target.checked ? [...old, u] : old.filter((x) => x.id !== u.id))} />{u.username}</label>)}
@@ -792,17 +813,17 @@ export function AdminContent() {
             </>}
           </SheetBody>
           <SheetFooter>
-            {drawerMode === 'notify' && confirmSend && <p role="status">确认向{notifyTarget === 'all' ? '全部正常用户' : '所选 ' + selectedRecipients.length + ' 位用户'}发送此通知。</p>}
+            {drawerMode === 'notify' && confirmSend && <p role="status">{sendMode === 'scheduled' ? '定时向' : '确认向'}{notifyTarget === 'all' ? '全部正常用户' : '所选 ' + selectedRecipients.length + ' 位用户'}发送此通知。</p>}
             <Button variant="outline" disabled={saving} onClick={() => confirmSend && drawerMode === 'notify' ? setConfirmSend(false) : setDrawerMode(null)}>{confirmSend && drawerMode === 'notify' ? '返回编辑' : '返回列表'}</Button>
             <Button disabled={saving} onClick={handleSave}>
-              {saving ? '提交中…' : drawerMode === 'notify' ? (confirmSend ? '确认发送' : '核对接收范围') : '保存'}
+              {saving ? '提交中…' : drawerMode === 'notify' ? (confirmSend ? (sendMode === 'scheduled' ? '确认排期' : '确认发送') : '核对接收范围') : '保存'}
             </Button>
           </SheetFooter>
         </SheetContent>
       </Sheet>
 
       <Sheet open={drawerMode === 'delivery'} onOpenChange={(o) => !o && setDrawerMode(null)}>
-        <SheetContent size="md"><SheetHeader><SheetTitle>{delivery?.notification?.title || '通知发送明细'}</SheetTitle><SheetDescription>逐个接收人查看任务结果</SheetDescription></SheetHeader>
+        <SheetContent size="md"><SheetHeader><SheetTitle>{delivery?.notification?.title || '通知发送明细'}</SheetTitle><SheetDescription>{delivery?.notification.scheduled_at ? `计划发送：${fmtDateTime(delivery.notification.scheduled_at)}` : '逐个接收人查看任务结果'}</SheetDescription></SheetHeader>
           <SheetBody className="text-sm">
             {delivery?.recipients?.length ? delivery.recipients.map((r, i) => <div className="flex flex-wrap items-center gap-2 border-b border-border py-2" key={r.id ?? i}><strong>{r.username || '用户 #' + r.user_id}</strong><span>{({ sent: '成功', failed: '失败', skipped: '跳过', pending: '待发送' } as Record<string, string>)[r.status || ''] || r.status || '未知'}</span>{(r.error || r.error_message) && <span className="text-muted-foreground">{r.error || r.error_message}</span>}</div>) : <p>暂无发送明细。</p>}
           </SheetBody><SheetFooter><Button variant="outline" onClick={() => setDrawerMode(null)}>返回发送记录</Button></SheetFooter>

@@ -225,16 +225,10 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
 
   const avatarInitial = (user?.username || '用户').slice(0, 1).toUpperCase()
   const customNav = effectiveSiteTheme.layout.nav === 'top' ? 'top' : undefined
-  const customDensity =
-    effectiveSiteTheme.layout.density === 'compact' ? 'compact' : undefined
-  const customWidth =
-    effectiveSiteTheme.layout.width === 'narrow' ? 'reading' : undefined
-  const customCards =
-    effectiveSiteTheme.layout.cards === '2'
-      ? 'double'
-      : effectiveSiteTheme.layout.cards === '3'
-        ? undefined
-        : undefined
+  const customDensity = effectiveSiteTheme.layout.density
+  const customWidth = effectiveSiteTheme.layout.width === 'narrow' ? 'reading' : effectiveSiteTheme.layout.width
+  const customCards = ({ '1': 'single', '2': 'double', '3': 'triple', auto: undefined } as const)[effectiveSiteTheme.layout.cards]
+
 
   const renderBrandCard = () => (
     <Link to="/" className="brand-card82 block text-inherit no-underline">

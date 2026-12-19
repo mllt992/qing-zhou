@@ -107,6 +107,7 @@ func (a *API) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "读取配置失败")
 		return
 	}
+	delete(all, siteLayoutKey) // managed via /api/admin/site-layout
 	// Surface the effective value when an env var overrides the DB setting, so
 	// env-configured sing-box / SMTP shows up in the panel instead of looking empty.
 	var envKeys []string

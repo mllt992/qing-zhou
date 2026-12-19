@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -395,7 +396,18 @@ func (a *API) handleAdminUserPlans(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pkgNames, _ := a.st.PackageNames()
-	ok(w, buildPlanViews(buckets, pkgNames))
+	views := buildPlanViews(buckets, pkgNames)
+	now := time.Now().Unix()
+	manual := make(map[int64]bool)
+	for _, bucket := range buckets {
+		if bucket.IsEditableManualEntitlement(now) {
+			manual[bucket.ID] = true
+		}
+	}
+	for i := range views {
+		views[i].ManualEditable = manual[views[i].ID]
+	}
+	ok(w, views)
 }
 
 // DELETE /api/admin/users/{id}/plans/{planID} — revoke one of a user's份.

@@ -442,6 +442,7 @@ func (a *API) Router() http.Handler {
 		ar.Get("/api/admin/orders", a.handleAdminListOrders)
 		ar.Get("/api/admin/users/{id}/orders", a.handleAdminUserOrders)
 		ar.Get("/api/admin/users/{id}/plans", a.handleAdminUserPlans)
+		ar.Post("/api/admin/users/{id}/plans/{planID}/entitlement", a.handleAdminEditManualEntitlement)
 		ar.Delete("/api/admin/users/{id}/plans/{planID}", a.handleAdminDeleteUserPlan)
 		ar.Post("/api/admin/users/{id}/plans/{planID}/traffic", a.handleAdminAdjustUserPlanTraffic)
 		ar.Put("/api/admin/users/{id}/plan-lines/advance", a.handleAdminSetLineAdvance)
@@ -637,6 +638,8 @@ func (a *API) Router() http.Handler {
 		ar.Get("/api/admin/manual-notifications/{id}", a.handleAdminManualNotificationDetail)
 
 		// Pluggable frontend theme packages (install, trial, activate, rollback, delete)
+		ar.Get("/api/admin/site-layout", a.handleAdminSiteLayout)
+		ar.Put("/api/admin/site-layout", a.handleAdminSiteLayout)
 		ar.Get("/api/admin/themes", a.handleAdminThemesList)
 		ar.Get("/api/admin/themes/catalog", a.handleAdminThemesCatalog)
 		ar.Post("/api/admin/themes/upload", a.handleAdminThemeUpload)

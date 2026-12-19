@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   ArrowRight,
@@ -92,7 +92,6 @@ interface SbEgress {
   host?: string
   port?: number
   username?: string
-  enabled?: boolean
   udp_mode?: string
   password?: string
   connect_timeout_ms?: number
@@ -101,6 +100,10 @@ interface SbEgress {
   tls_cert_id?: number
   sni?: string
 }
+
+type EgressCandidate = Pick<SbEgress, 'name' | 'type' | 'host' | 'port' | 'username' | 'password' | 'tls_enabled' | 'sni'> & { type_guessed?: boolean }
+type EgressParse = { items: EgressCandidate[]; errors: { line: number }[]; truncated: number }
+type BatchAction = 'enable' | 'disable' | 'remove' | 'egress-remove'
 
 export function AdminSingbox() {
   const navigate = useNavigate()
@@ -123,10 +126,58 @@ export function AdminSingbox() {
   const [inboundScope,setInboundScope] = useState<number|null>(null)
   const [removeIds,setRemoveIds] = useState<number[]>([])
   const [removing,setRemoving] = useState(false)
+  const [batchAction,setBatchAction] = useState<BatchAction>('remove')
+  const batchLock = useRef(false)
+  const [selectedEgressIds,setSelectedEgressIds] = useState<number[]>([])
+  const [importText,setImportText] = useState('')
+  const [importPreview,setImportPreview] = useState<EgressParse|null>(null)
+  const [importBusy,setImportBusy] = useState(false)
+  const importLock = useRef(false)
+  const askBatch = (action: BatchAction, ids: number[]) => { setBatchAction(action); setRemoveIds(ids) }
+  const closeDrawer = () => { setImportText(''); setImportPreview(null); setDrawerType(null) }
+  const parseEgress = async () => {
+    if (!importText.trim() || importLock.current) return
+    importLock.current = true
+    setImportBusy(true)
+    setImportPreview(null)
+    try {
+      const parsed = await apiPost<EgressParse>('/api/admin/sb/egresses/parse', { text: importText })
+      setImportPreview(parsed)
+      setImportText('')
+    } catch { toast.error('解析失败，请检查链接格式。') }
+    finally { importLock.current = false; setImportBusy(false) }
+  }
+  const importEgress = async () => {
+    if (!importPreview?.items.length || importLock.current) return
+    const existing = new Set(egresses.map(e=>e.name.trim()))
+    const candidates = importPreview.items.map(item=>({...item,name:item.name.trim()}))
+    for (const item of candidates) {
+      if (!item.name || existing.has(item.name)) return toast.error('请填写出口名称并移除重名。')
+      existing.add(item.name)
+    }
+    importLock.current = true
+    setImportBusy(true)
+    let done = 0
+    try {
+      for (const {type_guessed: _guessed,...item} of candidates) {
+        try {
+          const result = await apiPost<{id:number}>('/api/admin/sb/egresses', { ...item, tls_insecure: false })
+          if (!result?.id) break
+          done++
+        } catch { break }
+      }
+      if (done === candidates.length) { closeDrawer(); toast.success(`已导入 ${done} 项出口`) }
+      else {
+        setImportPreview({...importPreview,items:candidates.slice(done)})
+        toast.error(`已导入 ${done} 项，剩余 ${candidates.length-done} 项未确认；请核对列表后重试。`)
+      }
+      await load()
+    } finally { importLock.current = false; setImportBusy(false) }
+  }
 
 
   // 单一抽屉：inbound / tls / egress
-  const [drawerType, setDrawerType] = useState<null | 'inbound' | 'tls' | 'egress'>(null)
+  const [drawerType, setDrawerType] = useState<null | 'inbound' | 'tls' | 'egress' | 'import'>(null)
   const [inForm, setInForm] = useState<Partial<SbInbound>>({})
   const [tlsForm, setTlsForm] = useState<Partial<SbTls>>({})
   const [egForm, setEgForm] = useState<Partial<SbEgress>>({})
@@ -215,7 +266,7 @@ export function AdminSingbox() {
   }
 
   const openEgressDrawer = (item?: SbEgress) => {
-    setEgForm(item ? { ...item } : { name: '', type: 'socks', host: '', port: 1080, enabled: true })
+    setEgForm(item ? { ...item } : { name: '', type: 'socks', host: '', port: 1080 })
     setDrawerType('egress')
   }
 
@@ -315,7 +366,7 @@ export function AdminSingbox() {
 
   const toggleInbound = async (item: SbInbound) => {
     try {
-      await apiPut(`/api/admin/sb/inbounds/${item.id}`, { ...item, enabled: !item.enabled })
+      await apiPut(`/api/admin/sb/inbounds/${item.id}`, { enabled: !item.enabled })
       setInbounds((prev) =>
         prev.map((x) => (x.id === item.id ? { ...x, enabled: !x.enabled } : x)),
       )
@@ -375,7 +426,7 @@ export function AdminSingbox() {
         if (!row) return {labels:[...labels,'落地不可用'],active:false}
       } else if (row.egress_id) {
         const eg=egressMap.get(row.egress_id)
-        return eg&&eg.enabled!==false ? {labels:[...labels,eg.name,'互联网'],active:true} : {labels:[...labels,eg?.name||'代理出口','代理出口不可用'],active:false}
+        return eg ? {labels:[...labels,eg.name,'互联网'],active:true} : {labels:[...labels,'代理出口','代理出口不可用'],active:false}
       } else return {labels:[...labels,'直连出网'],active:true}
     }
     return {labels:[...labels,'入口不可用'],active:false}
@@ -530,13 +581,14 @@ export function AdminSingbox() {
               <Select aria-label="筛选服务器" value={inboundScope===null?'all':String(inboundScope)} onChange={e=>setInboundScope(e.target.value==='all'?null:Number(e.target.value))}><option value="all">所有服务器</option><option value="0">面板本机</option>{servers.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</Select>
             </div>
             <div className="flex items-center gap-2">
-              {selectedIds.length > 0 && <><Button size="sm" variant="ghost" onClick={()=>setSelectedIds([])}>清除选择</Button><Button variant="destructive" size="sm" onClick={()=>setRemoveIds(selectedIds)}><Trash2 size={14}/> 批量删除 ({selectedIds.length})</Button></>}
+              {selectedIds.length > 0 && <><Button size="sm" variant="ghost" onClick={()=>setSelectedIds([])}>清除选择</Button><DropdownMenu><DropdownMenuTrigger asChild><Button size="sm" variant="outline">批量操作（{selectedIds.length}）</Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={()=>askBatch('enable',selectedIds)}>批量启用</DropdownMenuItem><DropdownMenuItem onSelect={()=>askBatch('disable',selectedIds)}>批量停用</DropdownMenuItem><DropdownMenuSeparator/><DropdownMenuItem onSelect={()=>askBatch('remove',selectedIds)}>批量删除</DropdownMenuItem></DropdownMenuContent></DropdownMenu></>}
               <Button size="sm" onClick={() => openInboundDrawer()}>
                 <Plus className="h-3.5 w-3.5" /> 新建入站
               </Button>
             </div>
           </div>
 
+          {!!visibleInbounds.length && <label className="flex items-center gap-2 text-sm"><Checkbox checked={visibleInbounds.every(i=>selectedIds.includes(i.id))} onCheckedChange={on=>{const ids=visibleInbounds.map(i=>i.id);setSelectedIds(prev=>on?[...new Set([...prev,...ids])]:prev.filter(id=>!ids.includes(id)))}}/>全选当前结果</label>}
           {visibleInbounds.length === 0 ? (
             <EmptyState
               title={inbounds.length ? "没有符合条件的入站" : "暂无入站配置"}
@@ -627,15 +679,7 @@ export function AdminSingbox() {
                         <DropdownMenuSeparator />
                         <DropdownMenuItem
                           destructive
-                          onClick={async () => {
-                            try {
-                              await apiDelete(`/api/admin/sb/inbounds/${item.id}`)
-                              toast.success('已删除入站')
-                              load()
-                            } catch (e: any) {
-                              toast.error(e?.message || '删除失败')
-                            }
-                          }}
+                          onSelect={()=>askBatch('remove',[item.id])}
                         >
                           <Trash2 className="h-3.5 w-3.5" /> 删除入站
                         </DropdownMenuItem>
@@ -704,9 +748,9 @@ export function AdminSingbox() {
             <div className="text-xs text-muted-foreground">
               箭头指示下一跳方向；有效链路显示单光点动效（不代表实时流量），停用或缺失链路保持静态
             </div>
-            <Button size="sm" onClick={() => openEgressDrawer()}>
+            <div className="flex flex-wrap items-center gap-2"><Button variant="outline" size="sm" onClick={()=>setDrawerType('import')}>粘贴批量导入</Button><Button size="sm" onClick={() => openEgressDrawer()}>
               <Plus className="h-3.5 w-3.5" /> 新建代理出口
-            </Button>
+            </Button></div>
           </div>
 
           <Card className="p-4 space-y-3">
@@ -725,65 +769,42 @@ export function AdminSingbox() {
             </>}
           </Card>
 
+          {egresses.length>0 && <div className="flex flex-wrap items-center gap-3 text-sm"><label className="flex items-center gap-2"><Checkbox checked={egresses.every(eg=>selectedEgressIds.includes(eg.id))} onCheckedChange={on=>setSelectedEgressIds(on?egresses.map(eg=>eg.id):[])}/>全选出口</label>{selectedEgressIds.length>0&&<><Button size="sm" variant="ghost" onClick={()=>setSelectedEgressIds([])}>清除出口选择</Button><Button size="sm" variant="outline" onClick={()=>askBatch('egress-remove',selectedEgressIds)}>删除所选出口（{selectedEgressIds.length}）</Button></>}</div>}
           {egresses.length > 0 && (
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               {egresses.map((eg) => (
-                <Card key={eg.id} className="flex items-center justify-between gap-3 p-4 text-xs">
-                  <div>
+                <Card key={eg.id} className="flex flex-wrap items-center justify-between gap-3 p-4 text-xs">
+                  <Checkbox aria-label={`选择出口 ${eg.name}`} checked={selectedEgressIds.includes(eg.id)} onCheckedChange={on=>setSelectedEgressIds(prev=>on?[...prev,eg.id]:prev.filter(id=>id!==eg.id))}/>
+                  <div className="min-w-0 flex-1 break-all">
                     <div className="font-semibold text-sm">{eg.name}</div>
                     <div className="text-muted-foreground font-mono">
                       {eg.type}://{eg.host}:{eg.port}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={async () => {
-                        try {
-                          const res = await apiPost<any>(`/api/admin/sb/egresses/${eg.id}/test`, {})
-                          toast.success(res?.ok === false ? `测试失败：${res?.error}` : `出口连通正常${res?.latency_ms ? ` (${res.latency_ms}ms)` : ''}`)
-                        } catch (e: any) {
-                          toast.error(e?.message || '出口测试失败')
-                        }
-                      }}
-                    >
-                      测试
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={async () => {
-                        try {
-                          await apiPost(`/api/admin/sb/egresses/${eg.id}/clone`, {})
-                          toast.success('已克隆出口代理')
-                          load()
-                        } catch (e: any) {
-                          toast.error(e?.message || '克隆失败')
-                        }
-                      }}
-                    >
-                      克隆
-                    </Button>
-                    <Button variant="outline" size="sm" onClick={() => openEgressDrawer(eg)}>
-                      编辑
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      aria-label={`删除出口 ${eg.name}`}
-                      onClick={async () => {
-                        try {
-                          await apiDelete(`/api/admin/sb/egresses/${eg.id}`)
-                          toast.success('已删除出口')
-                          load()
-                        } catch (e: any) {
-                          toast.error(e?.message || '删除失败')
-                        }
-                      }}
-                    >
-                      <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
-                    </Button>
+                    <Button variant="outline" size="sm" onClick={()=>openEgressDrawer(eg)}>编辑</Button>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={`${eg.name} 更多操作`}><MoreHorizontal className="h-4 w-4"/></Button></DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem onSelect={async()=>{
+                          try {
+                            const result=await apiPost<{ok:boolean;latency_ms?:number}>(`/api/admin/sb/egresses/${eg.id}/test`,{})
+                            if(result?.ok===true) toast.success(`出口连通正常${typeof result.latency_ms==='number'?`（${result.latency_ms} 毫秒）`:''}`)
+                            else toast.error('出口连通检测未通过。')
+                          }catch{toast.error('无法完成出口连通检测。')}
+                        }}>连通检测</DropdownMenuItem>
+                        <DropdownMenuItem onSelect={async()=>{
+                          try {
+                            const cloned=await apiPost<{id:number}>(`/api/admin/sb/egresses/${eg.id}/clone`,{})
+                            if(!cloned?.id) return toast.error('未确认克隆结果，请刷新列表核对。')
+                            toast.success('已克隆出口代理')
+                            await load()
+                          }catch{toast.error('克隆失败。')}
+                        }}>克隆</DropdownMenuItem>
+                        <DropdownMenuSeparator/>
+                        <DropdownMenuItem destructive onSelect={()=>askBatch('egress-remove',[eg.id])}>删除</DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   </div>
                 </Card>
               ))}
@@ -807,21 +828,31 @@ export function AdminSingbox() {
         </TabsContent>
       </Tabs>
 
-      <ConfirmDialog open={removeIds.length>0} onOpenChange={o=>{if(!o&&!removing)setRemoveIds([])}} destructive loading={removing}
-        title={`确认删除 ${removeIds.length} 个入站？`} description="删除可能影响所选入站关联的节点或中转，请核对所选记录。"
+      <ConfirmDialog open={removeIds.length>0} onOpenChange={o=>{if(!o&&!batchLock.current)setRemoveIds([])}} destructive={batchAction.endsWith('remove')} loading={removing}
+        title={`确认${batchAction==='enable'?'启用':batchAction==='disable'?'停用':'删除'} ${removeIds.length} 个${batchAction==='egress-remove'?'代理出口':'入站'}？`}
+        description={batchAction==='egress-remove'?'正在被入站使用的出口不会删除。':'此操作可能影响所选入站关联的节点或中转，包括其他筛选结果中的选项。'}
         onConfirm={async()=>{
-          if(removing)return
-          setRemoving(true)
+          if(batchLock.current)return
+          batchLock.current=true;setRemoving(true)
           const failed:number[]=[]
+          const egress=batchAction==='egress-remove'
+          const deleting=batchAction.endsWith('remove')
           try{
-            for (const id of removeIds) {try{await apiDelete(`/api/admin/sb/inbounds/${id}`)}catch{failed.push(id)}}
-            if(failed.length)toast.error(`已删除 ${removeIds.length-failed.length} 项，失败 ${failed.length} 项。`)
-            else toast.success(`已删除 ${removeIds.length} 项`)
-            setSelectedIds(failed);setRemoveIds([]);await load()
-          }finally{setRemoving(false)}
+            for (const id of removeIds) {
+              try{
+                const path=`/api/admin/sb/${egress?'egresses':'inbounds'}/${id}`
+                if(deleting) await apiDelete(path)
+                else await apiPut(path,{enabled:batchAction==='enable'})
+              }catch{failed.push(id)}
+            }
+            if(failed.length)toast.error(`已处理 ${removeIds.length-failed.length} 项，失败 ${failed.length} 项。`)
+            else toast.success(`已处理 ${removeIds.length} 项`)
+            const selection=egress?setSelectedEgressIds:setSelectedIds
+            selection(prev=>prev.filter(id=>!removeIds.includes(id)||failed.includes(id)))
+            setRemoveIds([]);await load()
+          }finally{batchLock.current=false;setRemoving(false)}
         }}/>
-      {/* 单一独立抽屉：入站 / TLS / 出口编辑 */}
-      <Sheet open={drawerType !== null} onOpenChange={(o) => !o && setDrawerType(null)}>
+      <Sheet open={drawerType !== null} onOpenChange={o=>{if(!o&&!importLock.current)closeDrawer()}}>
         <SheetContent size="lg">
           {drawerType === 'inbound' && (
             <>
@@ -939,6 +970,17 @@ export function AdminSingbox() {
             </>
           )}
 
+          {drawerType === 'import' && <>
+            <SheetHeader><SheetTitle>粘贴导入代理出口</SheetTitle><SheetDescription>先解析，再核对类型和名称。未通过解析的行不会导入。</SheetDescription></SheetHeader>
+            <SheetBody className="space-y-3">
+              <label className="grid gap-1.5 text-sm">代理出口链接或地址列表<Textarea value={importText} disabled={importBusy} autoComplete="off" onChange={e=>{setImportText(e.target.value);setImportPreview(null)}}/></label>
+              <Button variant="outline" disabled={importBusy||!importText.trim()} onClick={parseEgress}>解析</Button>
+              {importPreview?.errors.map(x=><p key={x.line} className="text-sm">第 {x.line} 行：无法解析</p>)}
+              {!!importPreview?.truncated&&<p className="text-sm">超出的 {importPreview.truncated} 行未解析，请另行导入。</p>}
+              {importPreview?.items.map((item,index)=><div key={index} className="space-y-1 rounded-md border p-3 text-sm"><label className="grid gap-1.5">出口名称 · 第 {index+1} 项<Input disabled={importBusy} value={item.name} onChange={e=>setImportPreview(prev=>prev&&({...prev,items:prev.items.map((x,i)=>i===index?{...x,name:e.target.value}:x)}))}/></label><p className="break-all">{item.type}{item.type_guessed?'（推断）':''} · {item.host}:{item.port}{item.tls_enabled?' · TLS':''}</p></div>)}
+            </SheetBody>
+            <SheetFooter><Button variant="outline" disabled={importBusy} onClick={closeDrawer}>取消</Button><Button disabled={importBusy||!importPreview?.items.length} onClick={importEgress}>确认导入 {importPreview?.items.length||0} 条</Button></SheetFooter>
+          </>}
           {drawerType === 'egress' && (
             <>
               <SheetHeader>

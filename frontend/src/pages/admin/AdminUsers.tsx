@@ -12,7 +12,7 @@ import {
   Users,
 } from 'lucide-react'
 import { apiDelete, apiGet, apiList, apiPost, apiPut } from '@/api'
-import { fmtBytes, fmtDate, fmtDateTime } from '@/utils/format'
+import { fmtBytes, fmtDate, fmtDateTime, toLocalDatetimeInput } from '@/utils/format'
 import { useToast } from '@/contexts/ToastContext'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -85,8 +85,9 @@ interface UserPlan {
   period_quota?: number
   advance_override?: number
   order_id?: number
+  manual_editable?: boolean
 }
-type PlanAction = { userId: number; plan: UserPlan; kind: 'remove' | 'quota' | 'monthly' | 'advance' | 'convert' }
+type PlanAction = { userId: number; plan: UserPlan; kind: 'remove' | 'quota' | 'monthly' | 'advance' | 'convert' | 'reset-used' | 'expiry'; operationId?: string }
 const GB = 1024 ** 3
 function bytesFromGiB(raw: string) {
   if (!raw.trim()) return null
@@ -557,9 +558,11 @@ export function AdminUsers() {
 
   const selectPlanAction = (plan: UserPlan, kind: PlanAction['kind']) => {
     if (plansUserId === undefined || !plansLoaded || planWriteLock.current) return
-    setPlanAction({ userId: plansUserId, plan, kind })
+    const operationId = kind === 'reset-used' || kind === 'expiry'
+      ? Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('') : undefined
+    setPlanAction({ userId: plansUserId, plan, kind, operationId })
     setPlanInput(kind === 'monthly' && plan.period_quota ? String(plan.period_quota / GB)
-      : kind === 'advance' ? String(plan.advance_override ?? -1) : '')
+      : kind === 'advance' ? String(plan.advance_override ?? -1) : kind === 'expiry' ? toLocalDatetimeInput(plan.expiry_at) : '')
     setPlanWriteError('')
   }
 
@@ -569,6 +572,19 @@ export function AdminUsers() {
     const base = `/api/admin/users/${userId}`
     if (kind === 'remove') {
       await runPlanWrite(() => apiDelete(`${base}/plans/${plan.id}`), '已撤销套餐')
+      return
+    }
+    if (kind === 'reset-used' || kind === 'expiry') {
+      if (!plan.manual_editable || !planAction.operationId) return
+      const expiry = planInput ? Math.floor(new Date(planInput).getTime() / 1000) : 0
+      if (kind === 'expiry' && planInput && (!Number.isSafeInteger(expiry) || expiry <= Date.now() / 1000)) {
+        setPlanWriteError('请输入未来日期；留空代表长期。')
+        return
+      }
+      await runPlanWrite(() => apiPost(`${base}/plans/${plan.id}/entitlement`, {
+        expected_used: plan.used, expected_expiry: plan.expiry_at, operation_id: planAction.operationId,
+        ...(kind === 'reset-used' ? { reset_used: true } : { expiry_at: expiry }),
+      }), kind === 'reset-used' ? '已清零本份管理员额度的已用量' : '已更新本份到期时间')
       return
     }
     if (kind === 'quota' || kind === 'monthly') {
@@ -1229,6 +1245,10 @@ export function AdminUsers() {
                       </dl>
                       <div className="flex flex-wrap gap-1.5">
                         {pl.kind !== 'free' && pl.status !== 'expired' && <Button variant="outline" size="sm" disabled={planWriteBusy} onClick={() => selectPlanAction(pl, 'quota')}>调整额度</Button>}
+                        {pl.manual_editable && <>
+                          <Button variant="outline" size="sm" disabled={planWriteBusy} onClick={() => selectPlanAction(pl, 'expiry')}>调整到期</Button>
+                          <Button variant="outline" size="sm" disabled={planWriteBusy || pl.used <= 0} onClick={() => selectPlanAction(pl, 'reset-used')}>清零本份用量</Button>
+                        </>}
                         {pl.kind === 'plan' && pl.queue_key && pl.status !== 'expired' && (pl.periodic ? <>
                           <Button variant="outline" size="sm" disabled={planWriteBusy} onClick={() => selectPlanAction(pl, 'monthly')}>每月额度</Button>
                           <Button variant="outline" size="sm" disabled={planWriteBusy} onClick={() => selectPlanAction(pl, 'advance')}>预支设置</Button>
@@ -1238,6 +1258,10 @@ export function AdminUsers() {
                       {planAction?.plan.id === pl.id && planAction.userId === activeUser.id && (
                         <section aria-label="确认套餐操作" className="space-y-2 rounded-md border border-border bg-muted/40 p-2.5">
                           {planAction.kind === 'remove' && <p>确认撤销「{activeUser.username}」的「{pl.name}」？权益将移除，可能立即影响可用节点；不退还积分、不改变原订单。</p>}
+                          {planAction.kind === 'reset-used' && <p>确认清零「{activeUser.username}」此份管理员额度的已用量？保留历史统计，不修改订单、月度权益或其他套餐。</p>}
+                          {planAction.kind === 'expiry' && <label className="grid gap-1">本份到期时间（按本机时区，留空为长期）
+                            <Input type="datetime-local" value={planInput} disabled={planWriteBusy} onChange={e => setPlanInput(e.target.value)} />
+                          </label>}
                           {planAction.kind === 'convert' && <p>确认将「{activeUser.username}」在此续期线的整期套餐转换为按月重置？本操作影响同一续期线的适用权益。</p>}
                           {(planAction.kind === 'quota' || planAction.kind === 'monthly') && <label className="grid gap-1">
                             {planAction.kind === 'quota' ? '变动额度（GiB，正数增加、负数扣减）' : '每月额度（GiB）'}
@@ -1251,8 +1275,8 @@ export function AdminUsers() {
                           {planWriteError && <p role="alert" className="text-[var(--status-danger)]">{planWriteError}</p>}
                           <div className="flex flex-wrap gap-2">
                             <Button variant="outline" size="sm" disabled={planWriteBusy} onClick={resetPlanAction}>取消</Button>
-                            <Button size="sm" disabled={planWriteBusy} variant={planAction.kind === 'remove' ? 'destructive' : 'default'} onClick={commitPlanAction}>
-                              {planWriteBusy ? '处理中…' : planAction.kind === 'remove' ? '确认撤销' : planAction.kind === 'convert' ? '确认转换' : '确认保存'}
+                            <Button size="sm" disabled={planWriteBusy} variant={planAction.kind === 'remove' || planAction.kind === 'reset-used' ? 'destructive' : 'default'} onClick={commitPlanAction}>
+                              {planWriteBusy ? '处理中…' : planAction.kind === 'remove' ? '确认撤销' : planAction.kind === 'convert' ? '确认转换' : planAction.kind === 'reset-used' ? '确认清零' : '确认保存'}
                             </Button>
                           </div>
                         </section>

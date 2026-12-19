@@ -115,6 +115,7 @@ func (a *API) handleConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	helpURL, _ := a.st.GetSetting("help_docs_url")
 	brandIcon, _ := a.st.GetSetting(brandIconSetting)
+	layout, _ := a.readSiteLayout()
 	ok(w, J{
 		"oauth2_enabled":        oauth.Enabled,
 		"oauth2_name":           oauth.Name,
@@ -128,21 +129,22 @@ func (a *API) handleConfig(w http.ResponseWriter, r *http.Request) {
 		"email_enabled": a.mailerConfigured(),
 		// Same non-secret as email_enabled: anyone can observe it by talking
 		// to the bot. The account page uses it to hide a dead bind card.
-		"telegram_enabled":        a.telegramConfigured(),
-		"points_per_cny":          rate,
-		"site_name":               siteName,
-		"site_description":        siteDesc,
+		"telegram_enabled":         a.telegramConfigured(),
+		"points_per_cny":           rate,
+		"site_name":                siteName,
+		"site_description":         siteDesc,
 		"homepage_mode":            homeMode,
 		"homepage_url":             homeURL,
 		"homepage_machine_health":  homeHealth,
 		"homepage_network_monitor": homeNetMon,
 		"homepage_server_cards":    homeServerCards,
-		"help_docs_mode":          helpMode,
-		"help_docs_url":           helpURL,
-		"brand_icon_data_uri":     brandIcon,
-		"app_version":             version.Current(),
+		"help_docs_mode":           helpMode,
+		"help_docs_url":            helpURL,
+		"brand_icon_data_uri":      brandIcon,
+		"app_version":              version.Current(),
 		// Additive capability map. Missing on older panels means unsupported.
 		// apiContract stays 1; themes probe this instead of a contract bump.
+		"site_layout":  layout.Current,
 		"capabilities": themes.PanelCapabilities,
 	})
 }

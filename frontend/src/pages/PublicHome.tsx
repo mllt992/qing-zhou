@@ -140,7 +140,10 @@ export function PublicHome() {
   const canRegister = config.registration_open !== false && config.register_mode !== 'closed'
 
   return (
-    <div className="qzpublic" data-site-theme="neutral">
+    <div className="qzpublic" data-site-theme={config.site_layout?.base ?? 'neutral'}
+      data-custom-width={config.site_layout?.layout.width === 'narrow' ? 'reading' : config.site_layout?.layout.width}
+      data-custom-density={config.site_layout?.layout.density}
+      data-custom-cards={config.site_layout ? ({ '1':'single', '2':'double', '3':'triple', auto:undefined } as const)[config.site_layout.layout.cards] : undefined}>
       <a className="qzpublic-skip" href="#qzpublic-main">
         跳到正文
       </a>

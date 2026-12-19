@@ -204,6 +204,11 @@ func TestMigrateManualNotificationChannelsRebuildsLegacyPrimaryKey(t *testing.T)
 		}
 	}
 	rewindVersionedBaseline(t, st)
+	// This fixture rebuilt the notification tables from pre-scheduling DDL,
+	// so the scheduling migration must be replayed as well.
+	if _, err := st.db.Exec(`DELETE FROM schema_migrations WHERE version='000028_manual_notification_schedule'`); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.Migrate(); err != nil {
 		t.Fatalf("migrate legacy manual notifications: %v", err)
 	}

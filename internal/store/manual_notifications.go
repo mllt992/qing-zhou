@@ -9,25 +9,27 @@ import (
 )
 
 const (
-	ManualNotifyTelegram = "telegram"
-	ManualNotifyEmail    = "email"
-	ManualNotifyBoth     = "both"
-	ManualNotifyInApp    = "in_app"
+	ManualNotifyTelegram      = "telegram"
+	ManualNotifyEmail         = "email"
+	ManualNotifyBoth          = "both"
+	ManualNotifyInApp         = "in_app"
+	maxManualNotificationLead = 365 * 24 * time.Hour
 )
 
 type ManualNotification struct {
-	ID         int64  `json:"id"`
-	Title      string `json:"title"`
-	Content    string `json:"content"`
-	TargetType string `json:"target_type"`
-	Channel    string `json:"channel"`
-	CreatedBy  int64  `json:"created_by"`
-	CreatedAt  int64  `json:"created_at"`
-	Total      int64  `json:"total"`
-	Pending    int64  `json:"pending"`
-	Sent       int64  `json:"sent"`
-	Failed     int64  `json:"failed"`
-	Skipped    int64  `json:"skipped"`
+	ID          int64  `json:"id"`
+	Title       string `json:"title"`
+	Content     string `json:"content"`
+	TargetType  string `json:"target_type"`
+	Channel     string `json:"channel"`
+	CreatedBy   int64  `json:"created_by"`
+	CreatedAt   int64  `json:"created_at"`
+	ScheduledAt int64  `json:"scheduled_at"`
+	Total       int64  `json:"total"`
+	Pending     int64  `json:"pending"`
+	Sent        int64  `json:"sent"`
+	Failed      int64  `json:"failed"`
+	Skipped     int64  `json:"skipped"`
 }
 
 type ManualNotificationRecipient struct {
@@ -78,6 +80,12 @@ func (s *Store) CreateManualNotification(title, content, targetType string, user
 }
 
 func (s *Store) CreateManualNotificationWithChannel(title, content, targetType, channel string, userIDs []int64, createdBy int64) (*ManualNotification, error) {
+	return s.CreateManualNotificationScheduled(title, content, targetType, channel, userIDs, createdBy, 0)
+}
+
+// CreateManualNotificationScheduled persists the time and the exact recipient
+// snapshot together. Zero retains the existing immediate-queue behavior.
+func (s *Store) CreateManualNotificationScheduled(title, content, targetType, channel string, userIDs []int64, createdBy, scheduledAt int64) (*ManualNotification, error) {
 	title = strings.TrimSpace(title)
 	content = strings.TrimSpace(content)
 	if title == "" {
@@ -101,8 +109,14 @@ func (s *Store) CreateManualNotificationWithChannel(title, content, targetType, 
 	}
 	defer tx.Rollback()
 	now := time.Now().Unix()
-	res, err := tx.Exec(`INSERT INTO manual_notifications (title, content, target_type, channel, created_by, created_at) VALUES (?,?,?,?,?,?)`,
-		title, content, targetType, channel, createdBy, now)
+	if scheduledAt != 0 && scheduledAt <= now {
+		return nil, errors.New("定时发送时间必须晚于当前时间")
+	}
+	if scheduledAt > now+int64(maxManualNotificationLead/time.Second) {
+		return nil, errors.New("定时发送时间最多可提前 365 天设置")
+	}
+	res, err := tx.Exec(`INSERT INTO manual_notifications (title, content, target_type, channel, created_by, created_at, scheduled_at) VALUES (?,?,?,?,?,?,?)`,
+		title, content, targetType, channel, createdBy, now, scheduledAt)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +133,10 @@ func (s *Store) CreateManualNotificationWithChannel(title, content, targetType, 
 		uniq := make([]int64, 0, len(userIDs))
 		seen := map[int64]bool{}
 		for _, userID := range userIDs {
-			if userID > 0 && !seen[userID] {
+			if userID <= 0 {
+				return nil, errors.New("接收人无效")
+			}
+			if !seen[userID] {
 				seen[userID] = true
 				uniq = append(uniq, userID)
 			}
@@ -155,6 +172,10 @@ func (s *Store) CreateManualNotificationWithChannel(title, content, targetType, 
 		r.email = strings.TrimSpace(r.email)
 		recipients = append(recipients, r)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
@@ -189,7 +210,7 @@ func (s *Store) CreateManualNotificationWithChannel(title, content, targetType, 
 
 func scanManualNotification(sc scanner) (*ManualNotification, error) {
 	var n ManualNotification
-	err := sc.Scan(&n.ID, &n.Title, &n.Content, &n.TargetType, &n.Channel, &n.CreatedBy, &n.CreatedAt,
+	err := sc.Scan(&n.ID, &n.Title, &n.Content, &n.TargetType, &n.Channel, &n.CreatedBy, &n.CreatedAt, &n.ScheduledAt,
 		&n.Total, &n.Pending, &n.Sent, &n.Failed, &n.Skipped)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -197,7 +218,7 @@ func scanManualNotification(sc scanner) (*ManualNotification, error) {
 	return &n, err
 }
 
-const manualNotificationSelect = `SELECT n.id,n.title,n.content,n.target_type,n.channel,n.created_by,n.created_at,
+const manualNotificationSelect = `SELECT n.id,n.title,n.content,n.target_type,n.channel,n.created_by,n.created_at,n.scheduled_at,
 	COUNT(r.user_id),
 	COALESCE(SUM(CASE WHEN r.status IN ('pending','sending') THEN 1 ELSE 0 END),0),
 	COALESCE(SUM(CASE WHEN r.status='sent' THEN 1 ELSE 0 END),0),
@@ -248,16 +269,17 @@ func (s *Store) ListManualNotificationRecipients(notificationID int64) ([]*Manua
 }
 
 // ClaimManualNotificationRecipient atomically moves one item into sending.
-// This prevents two workers (or a restart scan racing a just-created goroutine)
-// from delivering the same pending row.
+// Future jobs cannot be claimed. Pending rows are claimed only once.
 func (s *Store) ClaimManualNotificationRecipient(notificationID int64) (*ManualNotificationRecipient, error) {
 	var r ManualNotificationRecipient
 	err := s.db.QueryRow(`UPDATE manual_notification_recipients SET status='sending'
 		WHERE rowid=(
 			SELECT rowid FROM manual_notification_recipients
-			WHERE notification_id=? AND status='pending' ORDER BY user_id, channel LIMIT 1
+			WHERE notification_id=? AND status='pending'
+              AND EXISTS (SELECT 1 FROM manual_notifications n WHERE n.id=manual_notification_recipients.notification_id AND n.scheduled_at<=?)
+            ORDER BY user_id, channel LIMIT 1
 		) AND status='pending'
-		RETURNING notification_id,user_id,username,channel,chat_id,email,status,error,sent_at`, notificationID).
+		RETURNING notification_id,user_id,username,channel,chat_id,email,status,error,sent_at`, notificationID, time.Now().Unix()).
 		Scan(&r.NotificationID, &r.UserID, &r.Username, &r.Channel, &r.ChatID, &r.Email, &r.Status, &r.Error, &r.SentAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -308,8 +330,11 @@ func (s *Store) FailInterruptedManualNotifications() error {
 }
 
 func (s *Store) ListPendingManualNotificationIDs() ([]int64, error) {
-	rows, err := s.db.Query(`SELECT DISTINCT notification_id FROM manual_notification_recipients
-		WHERE status='pending' ORDER BY notification_id`)
+	rows, err := s.db.Query(`SELECT n.id FROM (
+      SELECT DISTINCT notification_id FROM manual_notification_recipients WHERE status='pending'
+    ) q JOIN manual_notifications n ON n.id=q.notification_id
+    WHERE n.scheduled_at<=?
+    ORDER BY CASE WHEN n.scheduled_at=0 THEN n.created_at ELSE n.scheduled_at END,n.id`, time.Now().Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -324,3 +349,6 @@ func (s *Store) ListPendingManualNotificationIDs() ([]int64, error) {
 	}
 	return out, rows.Err()
 }
+
+// New job timestamps are append-only. Existing jobs default to immediately due.
+const manualNotificationScheduleIndex = `CREATE INDEX IF NOT EXISTS manual_notifications_pending_idx ON manual_notification_recipients(notification_id) WHERE status='pending'`

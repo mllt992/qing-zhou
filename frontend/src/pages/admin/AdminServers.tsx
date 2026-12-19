@@ -20,7 +20,7 @@ import {
 } from 'lucide-react'
 import { apiDelete, apiGet, apiList, apiPost, apiPut } from '@/api'
 import { fmtBytes, fmtDateTime, toLocalDatetimeInput } from '@/utils/format'
-import { availabilityLabel, groupHealthCells, healthCellLabel, rangeSeconds, type AvailabilityHeatmap, type HealthTimeline } from '@/utils/monitorTimeline'
+import { availabilityLabel, groupHealthCells, healthCellLabel, rangeSeconds, type AvailabilityHeatmap, type HealthTimeline, type TrafficStatus } from '@/utils/monitorTimeline'
 import { useToast } from '@/contexts/ToastContext'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -40,6 +40,7 @@ import {
 } from '@/components/ui/sheet'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
+import { MachineTrafficHistory } from './MachineTrafficHistory'
 
 interface ServerItem {
   id: number
@@ -106,7 +107,6 @@ type VersionReport = { nodes?: NodeVersion[]; min_supported?: string; current_re
 type DNSDraft = { s: ServerItem; domain: string; domain_v6: string; sync_v4: boolean; sync_v6: boolean }
 type RelayView = { enabled: boolean; per_user_enabled: boolean; cumulative_enabled: boolean }
 type MonitoringSummary = { total_servers?: number; online?: number; offline?: number; alerts_unread?: number; summary?: { total_mem_used?: number; total_mem_total?: number; total_disk_used?: number; total_disk_total?: number } }
-type MetricHistory = { data?: NonNullable<ServerItem['metrics']>[]; traffic_usage?: ServerItem['month_traffic'] }
 type AssetsDraft = Pick<ServerItem, 'provider' | 'location' | 'spec' | 'price' | 'notes' | 'expiry_date' | 'traffic_limit_bytes' | 'public_show_price' | 'public_show_traffic' | 'probe_enabled'>
 const displayBytes = (n?: number) => typeof n === 'number' && Number.isFinite(n) ? fmtBytes(n) : '—'
 const displayRate = (n?: number) => typeof n === 'number' && Number.isFinite(n) ? fmtBytes(n) + '/s' : '—'
@@ -128,7 +128,7 @@ export function AdminServers() {
   const [summary, setSummary] = useState<MonitoringSummary>()
   const [monitorError, setMonitorError] = useState('')
   const [chartError, setChartError] = useState('')
-  const [history, setHistory] = useState<MetricHistory>()
+  const [history, setHistory] = useState<TrafficStatus>()
   const [assets, setAssets] = useState<{ id: number; name: string; local?: boolean; form: AssetsDraft } | null>(null)
   const [assetsSaving, setAssetsSaving] = useState(false)
   const [confirmAlerts, setConfirmAlerts] = useState(false)
@@ -204,7 +204,7 @@ export function AdminServers() {
     Promise.allSettled([
       apiGet<HealthTimeline>(`/api/admin/monitor/health-timeline?from=${end - rangeSeconds[range]}&to=${end}`),
       apiGet<AvailabilityHeatmap>(`/api/admin/monitor/heatmap?range=${availableRange}`),
-      selectedId == null ? Promise.resolve(null) : apiGet<MetricHistory>(`/api/admin/monitor/servers/${selectedId}/metrics?range=${range}`),
+      selectedId == null ? Promise.resolve(null) : apiGet<TrafficStatus>(`/api/admin/monitor/servers/${selectedId}/traffic-status?from=${end - rangeSeconds[range]}&to=${end}`),
     ]).then(([flow, health, details]) => {
       if (token !== lastChart.current) return
       if (flow.status === 'fulfilled') setTimeline(flow.value)
@@ -539,9 +539,12 @@ export function AdminServers() {
           {selectedId != null && <div className="flex flex-wrap items-center gap-2"><Button size="sm" variant="outline" onClick={() => navigate('/admin/servers?tab=monitor')}><ArrowLeft size={14} /> 返回监控总览</Button><strong>{monList[0]?.name || '机器详情'}</strong></div>}
           {monitorError && <p role="status" className="qzmon-empty">{monitorError} <Button size="sm" variant="outline" onClick={() => setRefresh((r) => r + 1)}>重试</Button></p>}
           {selectedId == null ? <div className="qzmon-kpis">
+            <div className="qzmon-card"><span>服务器</span><strong>{summary?.total_servers ?? '—'}</strong></div>
+            <div className="qzmon-card"><span>在线 / 离线</span><strong>{summary?.online ?? '—'} / {summary?.offline ?? '—'}</strong></div>
+            <div className="qzmon-card"><span>未读告警</span><strong>{summary?.alerts_unread ?? '—'}</strong></div>
             <div className="qzmon-card"><span>内存总量</span><strong>{displayBytes(summary?.summary?.total_mem_used)} / {displayBytes(summary?.summary?.total_mem_total)}</strong></div>
             <div className="qzmon-card"><span>磁盘总量</span><strong>{displayBytes(summary?.summary?.total_disk_used)} / {displayBytes(summary?.summary?.total_disk_total)}</strong></div>
-          </div> : history && <section className="qzmon-panel"><h3>单机采样 · 近 {range}</h3><p>期间整机流量：{history.traffic_usage && (history.traffic_usage.sample_count > 0 || history.traffic_usage.calibrated) ? fmtBytes(history.traffic_usage.total) : '暂无有效数据'}</p><p>最近采样 TCP 连接数：{[...(history.data || [])].sort((a,b) => (b.ts ?? 0) - (a.ts ?? 0))[0]?.tcp_connections ?? '—'}</p></section>}
+          </div> : null}
 
           <section className="qzmon-panel">
             <div className="qzmon-head">
@@ -596,6 +599,7 @@ export function AdminServers() {
             })}
             {timeline?.machines.length === 0 && <p className="qzmon-empty">暂无网络监控采样</p>}
           </section>
+          {selectedId != null && history && <MachineTrafficHistory report={history} />}
           <section className="qzmon-panel" aria-label="机器可用性">
             <div className="qzmon-head"><div><h3>机器可用性</h3><p>负载分级，独立于网络采样和流量。</p></div><div className="qzmon-range">
               {(['1h', '6h', '24h', '7d'] as const).map((r) => <Button key={r} size="sm" variant={r === availableRange ? 'default' : 'outline'} onClick={() => setAvailableRange(r)}>近 {r}</Button>)}
@@ -614,6 +618,8 @@ export function AdminServers() {
           <div className="qzmon-cards">
             {monList.map((m) => {
               const online = m.status === 'online'
+              const trend = selectedId == null ? groupHealthCells((timeline?.machines || []).find(row => row.server_id === m.id)?.cells || [], 28) : []
+              const maxTrend = Math.max(1, ...trend.map(slot => slot.bytes ?? 0))
               const disabled = !m.local && m.probe_enabled === false
               const cpu = typeof m.metrics?.cpu_percent === 'number' ? Math.round(m.metrics.cpu_percent) : undefined
               const mem = m.metrics?.mem_total
@@ -671,6 +677,15 @@ export function AdminServers() {
                     {m.month_traffic && (m.month_traffic.sample_count > 0 || m.month_traffic.calibrated) && <p className="text-xs">周期已计量流量 {fmtBytes(m.month_traffic.total)}</p>}</div>
                   )}
 
+                  {trend.length > 0 && <div className="qzmon-trend">
+                    <h4 className="text-xs">整机流量趋势 · 近 {range}</h4>
+                    <div className="qzmon-cells" style={{ gridTemplateColumns: `repeat(${trend.length}, minmax(0,1fr))` }}>
+                      {trend.map(slot => {
+                        const kind = slot.state === 'gap' ? 'gap' : slot.state === 'online' && slot.known ? 'flow' : 'bridge'
+                        return <span key={slot.ts} className="qzmon-cell" data-kind={kind} title={fmtDateTime(slot.first) + ' · ' + healthCellLabel(slot) + (slot.known ? ' · ' + displayBytes(slot.bytes) : '')} style={kind === 'flow' ? { opacity: 0.3 + 0.7 * ((slot.bytes ?? 0) / maxTrend) } : undefined} />
+                      })}
+                    </div>
+                  </div>}
                   <div className="qzmon-actions justify-between border-t border-border pt-2">
                     <span className="text-xs text-muted-foreground">{m.local ? '本机首页显示' : '首页公开可见'}</span>
                     {m.local ? <Select aria-label="本机首页显示" value={m.home_visibility ?? 'admin'} onChange={(e) => { const v = e.target.value; if (v === 'public' || v === 'admin' || v === 'hidden') void saveVisibility(m, v) }}>
@@ -686,7 +701,7 @@ export function AdminServers() {
             })}
           </div>
 
-          <section className="qzmon-panel">
+          {selectedId == null && <section className="qzmon-panel">
             <div className="qzmon-head">
               <h3>
                 <AlertTriangle size={16} /> 未读告警 ({alerts.length})
@@ -733,7 +748,7 @@ export function AdminServers() {
                 ))}
               </div>
             )}
-          </section>
+          </section>}
         </TabsContent>
       </Tabs>
 

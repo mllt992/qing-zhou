@@ -77,4 +77,18 @@ describe('AdminUsers plan management targets the selected account only', () => {
     expect(await within(bobDrawer).findByText('Bob 专属套餐')).toBeVisible()
     expect(within(bobDrawer).queryByText('Alice 专属套餐')).not.toBeInTheDocument()
   })
+  it('lets an admin explicitly reset an eligible grant but never offers the operation on a paid monthly plan', async () => {
+    const manual = {...buck,id:23,package_id:0,name:'管理员额度',periodic:false,manual_editable:true,queue_key:''}
+    const {ui,open,writes}=setup(async()=>json([buck,manual]))
+    const drawer=await open('Alice')
+    expect(await within(drawer).findAllByRole('button',{name:'清零本份用量'})).toHaveLength(1)
+    await ui.click(within(drawer).getByRole('button',{name:'清零本份用量'}))
+    expect(writes).toHaveLength(0)
+    await ui.click(within(drawer).getByRole('button',{name:'确认清零'}))
+    await waitFor(()=>expect(writes[0]).toMatchObject({
+      method:'POST',path:'/api/admin/users/1/plans/23/entitlement',
+      body:{reset_used:true,expected_used:3,expected_expiry:manual.expiry_at,operation_id:expect.stringMatching(/^[a-f0-9]{32}$/)},
+    }))
+  })
+
 })

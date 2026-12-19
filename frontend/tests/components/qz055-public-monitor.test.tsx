@@ -102,7 +102,15 @@ describe('真实监控契约', () => {
       if (p === '/api/admin/monitor/dashboard') return json({ online: 1, offline: 0, alerts_unread: 0, summary: { total_mem_total: 1048576 } })
       if (p.includes('/heatmap?')) return json({ servers: [{ id: 9, name: '东京机房' }], buckets: [50, 60], matrix: [[2,3]] })
       if (p.includes('/health-timeline?')) return json({ machines: [{ server_id: 9, name: '东京机房', cells: [{ ts: 100, state: 'gap' }] }] })
-      if (p.includes('/9/metrics?')) return json({ data: [{ ts: 1, tcp_connections: 42 }], traffic_usage: { total: 1048576, sample_count: 1 } })
+      if (p.includes('/9/traffic-status?')) {
+        const q = new URLSearchParams(p.split('?')[1])
+        const from = Number(q.get('from')), to = Number(q.get('to'))
+        const first = Math.floor(from / 60) * 60
+        return json({ server_id: 9, from, to, bucket_sec: 60, sample_count: 1, delta_samples: 1,
+          rx_bytes: 1048576, tx_bytes: 0, peak_connections: 42,
+          points: [{ ts: first, samples: 1, rx_bytes: 1048576, tx_bytes: 0, connections: 42, totals_valid: true }],
+          gaps: [{ from: from + 60, to: from + 7200, seconds: 7140 }] })
+      }
       return json([])
     })
     vi.stubGlobal('fetch', fetch)
@@ -111,6 +119,15 @@ describe('真实监控契约', () => {
     expect(await screen.findByRole('img', { name: /探针中断/ })).toBeVisible()
     expect(await screen.findByRole('img', { name: '严重负载' })).toBeVisible()
     expect(await screen.findByText(/最近采样 TCP 连接数：42/)).toBeVisible()
+    expect(screen.getByText(/期间整机流量：1.00 MB/)).toBeVisible()
+    await user.click(screen.getByText('查看分段记录与中断时间'))
+    expect(screen.getByText(/^探针中断：/)).toBeVisible()
+    expect(screen.getAllByText(/流量未知/).length).toBeGreaterThan(0)
+    await user.click(screen.getByRole('button', { name: '近 30d' }))
+    await screen.findByText(/最近采样 TCP 连接数：42/)
+    const calls = fetch.mock.calls.filter(([p]) => p.includes('/9/traffic-status?'))
+    const q = new URLSearchParams(calls.at(-1)?.[0].split('?')[1])
+    expect(Number(q.get('to')) - Number(q.get('from'))).toBe(30 * 86400)
     expect(await screen.findByText(/本周期流量：2.00 MB/)).toBeVisible()
     await user.click(await screen.findByRole('button', { name: '编辑资产' }))
     expect(await screen.findByRole('dialog', { name: '编辑资产：东京机房' })).toBeVisible()

@@ -113,7 +113,7 @@ func main() {
 	// deferred st.Close() runs.
 	app.StartQueueAdvance(ctx, 2*time.Minute, &bgWG)
 	app.StartTelegram(ctx)
-	app.StartManualNotifications()
+	app.StartManualNotifications(ctx, &bgWG)
 
 	srv := &http.Server{
 		Addr:         cfg.ListenAddr,
