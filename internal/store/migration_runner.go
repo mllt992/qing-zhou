@@ -154,6 +154,7 @@ END;`)
 		{32, "routing_policy_creator", func(tx *sql.Tx) error {
 			return execLegacyStatement(tx, `ALTER TABLE routing_policies ADD COLUMN creator_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL`)
 		}},
+		{33, "shared_user_routing_library", migrateSharedRoutingLibrary},
 	}
 }
 

@@ -18,6 +18,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { UserRoutingLibrary } from './UserRoutingLibrary'
 import { UserRoutingImport56 } from './UserRoutingImport56'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
@@ -363,6 +364,7 @@ export function UserRouting() {
           <Button variant="outline" size="sm" onClick={load}>
             <RefreshCw className="h-3.5 w-3.5" /> 刷新
           </Button>
+          <UserRoutingLibrary rules={myRules} editable={editable} version={version} onSaved={load} />
           <UserRoutingImport56 version={version} allowText={editable && policy?.permissions?.user_import===true} allowURL={editable && policy?.permissions?.user_url_import===true} onSaved={load} />
           <Button size="sm" onClick={openCreate} disabled={!editable || saving}>
             <Plus className="h-3.5 w-3.5" /> 新建自定义规则

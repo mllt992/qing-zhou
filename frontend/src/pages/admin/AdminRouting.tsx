@@ -1,3 +1,4 @@
+import { AdminRoutingLibraryReview } from './AdminRoutingLibraryReview'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Eye, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { apiDelete, apiGet, apiPost, apiPut, apiUpload } from '@/api'
@@ -376,6 +377,7 @@ export function AdminRouting() {
           <TabsList>
             <TabsTrigger value="policies">策略 ({policies.length})</TabsTrigger>
             <TabsTrigger value="library">规则集库 ({library.length})</TabsTrigger>
+            <TabsTrigger value="submissions">社区投稿审核</TabsTrigger>
             <TabsTrigger value="presets">预设 ({presets.length})</TabsTrigger>
             <TabsTrigger value="limits">权限与限额</TabsTrigger>
           </TabsList>
@@ -440,6 +442,8 @@ export function AdminRouting() {
                 {item.source_kind==='url'&&<Button size="sm" variant="outline" disabled={refreshBusy||loading} aria-label={`刷新来源 ${item.name}`} onClick={()=>setRefreshTarget(item)}>刷新来源</Button>}</div>
               </div>)}</div>}
           </TabsContent>
+
+          <TabsContent value="submissions"><AdminRoutingLibraryReview /></TabsContent>
 
           <TabsContent value="presets">
             {presetNote && <p className="mb-3 text-xs text-muted-foreground">{presetNote}</p>}
