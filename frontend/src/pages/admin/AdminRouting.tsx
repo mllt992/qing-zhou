@@ -1,3 +1,4 @@
+import { useScopedRowDrag } from '@/components/shared/useScopedRowDrag'
 import { AdminRoutingLibraryReview } from './AdminRoutingLibraryReview'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Eye, Plus, RefreshCw, Trash2 } from 'lucide-react'
@@ -282,14 +283,24 @@ export function AdminRouting() {
       if (e?.status === 409) await load()
     } finally { setWriting(false) }
   }
+  const reorderPolicy = (from: RoutingPolicyItem['id'], to: RoutingPolicyItem['id'], tier: ReturnType<typeof tierOf>) => {
+    if (writing || loading || from === to) return
+    const ids = policies.filter(item => tierOf(item) === tier).map(item => item.id)
+    const at = ids.indexOf(from), target = ids.indexOf(to)
+    if (at < 0 || target < 0) return
+    ids.splice(at, 1)
+    ids.splice(target, 0, from)
+    void mutate(() => apiPost('/api/admin/routing/policies/reorder', { ids, tier, version }), '排序已保存')
+  }
+  const drag = useScopedRowDrag<RoutingPolicyItem['id']>((from, to, scope) => {
+    const row = policies.find(item => item.id === from)
+    if (row && tierOf(row) === scope) reorderPolicy(from, to, tierOf(row))
+  })
   const move = (p: RoutingPolicyItem, dir: -1 | 1) => {
     const tier = tierOf(p)
-    const ids = policies.filter((item) => tierOf(item) === tier).map((item) => item.id)
-    const i = ids.indexOf(p.id)
-    const target = i + dir
-    if (target < 0 || target >= ids.length) return
-    ;[ids[i], ids[target]] = [ids[target], ids[i]]
-    void mutate(() => apiPost('/api/admin/routing/policies/reorder', { ids, tier, version }), '排序已保存')
+    const peers = policies.filter(item => tierOf(item) === tier)
+    const target = peers[peers.findIndex(item => item.id === p.id) + dir]
+    if (target) reorderPolicy(p.id, target.id, tier)
   }
 
   const runPreview = async () => {
@@ -391,9 +402,9 @@ export function AdminRouting() {
                   const peers = policies.filter((item) => tierOf(item) === tierOf(p))
                   const idx = peers.findIndex((item) => item.id === p.id)
                   return (
-                  <div key={p.id} className="net87-row">
+                  <div key={p.id} className="net87-row" {...drag.target(p.id, tierOf(p), writing || loading)}>
                     <div className="net87-row-main">
-                      <b>{p.name}</b>
+                      <div className="flex items-center gap-1">{drag.grip(p.id, tierOf(p), writing || loading || peers.length < 2)}<b>{p.name}</b></div>
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Badge variant="outline">默认：{p.action === "ai" ? "历史 AI 专用" : actions.find(([key]) => key === p.action)?.[1] || p.action}</Badge>
                         <Badge variant={tierOf(p) === 'admin_locked' ? 'warn' : 'default'}>

@@ -172,16 +172,21 @@ it('显示完整分组链路与出口实际默认值，地址默认遮盖', asyn
 })
 
 it('keeps machine cards expanded and scopes group create, preview, and reorder',async()=>{
-  const rows=[{...inbound,id:1,tag:'甲一'},{...inbound,id:2,tag:'乙一',server_id:4},{...inbound,id:3,tag:'甲二'}]
+  let rows=[{...inbound,id:1,tag:'甲一'},{...inbound,id:2,tag:'乙一',server_id:4},{...inbound,id:3,tag:'甲二'}]
   api.apiList.mockImplementation(async (url:string)=>url.endsWith('/inbounds')?rows:url.endsWith('/servers')?[{id:2,name:'甲服务器'},{id:4,name:'乙服务器'}]:[])
-  api.apiPost.mockResolvedValue({count:3})
+  api.apiPost.mockImplementation(async (path:string, body:{server_id:number; previous_ids:number[]; ids:number[]})=>{
+    expect(path).toBe('/api/admin/sb/inbounds/reorder')
+    expect(body).toEqual({server_id:2,previous_ids:[1,3],ids:[3,1]})
+    rows=[rows[2]!,rows[1]!,rows[0]!]
+    return {count:2}
+  })
   api.apiGetRaw.mockResolvedValue({inbounds:[]})
   render(<MemoryRouter><AdminSingbox/></MemoryRouter>)
   const group=within(await screen.findByRole('region',{name:'甲服务器'}))
   expect(group.getByText('2 / 2 已启用')).toBeVisible()
   fireEvent.click(group.getByRole('button',{name:'下移 甲一'}))
-  await waitFor(()=>expect(api.apiPost).toHaveBeenCalledWith('/api/admin/sb/inbounds/reorder',{ids:[3,2,1]}))
-  await waitFor(()=>expect(group.getByRole('button',{name:'下移 甲一'})).toBeEnabled())
+  await waitFor(()=>expect(api.apiPost).toHaveBeenCalledWith('/api/admin/sb/inbounds/reorder',{server_id:2,previous_ids:[1,3],ids:[3,1]}))
+  await waitFor(()=>expect(group.getByRole('button',{name:'上移 甲一'})).toBeEnabled())
   fireEvent.click(group.getByRole('button',{name:'在 甲服务器 新建入站'}))
   const pane=within(await screen.findByRole('dialog'))
   expect(pane.getByLabelText('所属服务器')).toHaveValue('2')

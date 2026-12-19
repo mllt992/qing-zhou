@@ -22,7 +22,7 @@ it('node global order can be staged from a filtered group, then saves all node I
   fireEvent.click(drawer.getByRole('button', {name:'上移 乙'}))
   expect(api.apiPost).not.toHaveBeenCalled()
   fireEvent.click(drawer.getByRole('button', {name:'保存全局顺序'}))
-  await waitFor(()=>expect(api.apiPost).toHaveBeenCalledExactlyOnceWith('/api/admin/nodes/reorder',{ids:[3,1]}))
+  await waitFor(()=>expect(api.apiPost).toHaveBeenCalledExactlyOnceWith('/api/admin/nodes/reorder',{ids:[3,1],expected_ids:[1,3]}))
 })
 
 it('displays existing certificate checks and downloads real PEM, never rendering key material', async () => {
@@ -88,4 +88,31 @@ it('hydrates saved monitor asset policy and explicitly calibrates only the curre
   const dialog = within(await screen.findByRole('dialog',{name:'确认校准机器周期流量？'}))
   fireEvent.click(dialog.getByRole('button',{name:'确认'}))
   await waitFor(()=>expect(api.apiPut).toHaveBeenCalledExactlyOnceWith('/api/admin/servers/9/traffic-calibration',{used_bytes:1610612736}))
+})
+
+it('saves the full selected group independently of node search and reopens persisted group order', async () => {
+  let groups=[{id:2,name:'测试组'},{id:5,name:'其他组'}]
+  api.apiList.mockImplementation(async (path:string)=>path.endsWith('/nodes')?
+    [{id:1,name:'甲',group_ids:[2]},{id:3,name:'乙',group_ids:[5]},{id:4,name:'丙',group_ids:[2,5]}]:path.endsWith('/node-groups')?groups:[])
+  api.apiPost.mockImplementation(async (path:string,body:{ids:number[]})=>{
+    if(path.endsWith('/node-groups/reorder')) groups=body.ids.map(id=>groups.find(g=>g.id===id)!)
+    return {count:body.ids.length}
+  })
+  render(<AdminNodes />)
+  fireEvent.click(await screen.findByRole('button',{name:'测试组'}))
+  fireEvent.change(screen.getByRole('textbox',{name:'搜索节点'}),{target:{value:'甲'}})
+  fireEvent.click(screen.getByRole('button',{name:'组内节点排序'}))
+  let drawer=within(await screen.findByRole('dialog',{name:'组内节点排序'}))
+  expect(drawer.queryByRole('button',{name:'上移 乙'})).not.toBeInTheDocument()
+  fireEvent.click(drawer.getByRole('button',{name:'上移 丙'}))
+  fireEvent.click(drawer.getByRole('button',{name:'保存组内顺序'}))
+  await waitFor(()=>expect(api.apiPost).toHaveBeenCalledWith('/api/admin/nodes/reorder',{ids:[4,1],expected_ids:[1,4],group_id:2}))
+  fireEvent.click(await screen.findByRole('button',{name:'分组排序'}))
+  drawer=within(await screen.findByRole('dialog',{name:'分组排序'}))
+  fireEvent.click(drawer.getByRole('button',{name:'上移 其他组'}))
+  fireEvent.click(drawer.getByRole('button',{name:'保存分组顺序'}))
+  await waitFor(()=>expect(api.apiPost).toHaveBeenCalledWith('/api/admin/node-groups/reorder',{ids:[5,2],expected_ids:[2,5]}))
+  fireEvent.click(await screen.findByRole('button',{name:'分组排序'}))
+  drawer=within(await screen.findByRole('dialog',{name:'分组排序'}))
+  expect(drawer.getByRole('button',{name:'上移 其他组'})).toBeDisabled()
 })

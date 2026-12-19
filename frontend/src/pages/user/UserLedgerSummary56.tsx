@@ -1,3 +1,4 @@
+import { CategoryBars, chartDay, TimeChart } from '@/components/shared/ChartAxes'
 import { Card } from '@/components/ui/card'
 
 type LedgerItem = { date: number; label: string; value: number }
@@ -22,26 +23,20 @@ export function UserLedgerSummary56({ entries, ledger }: { entries: LedgerItem[]
   }
   const category=[...counts.entries()].sort((a,b)=>b[1]-a[1])
   const total=category.reduce((n,[,v])=>n+v,0)
-  const max=Math.max(1,...days.map(d=>Math.abs(d.net)))
   return <div className="grid min-w-0 gap-2 lg:grid-cols-2">
     <Card className="min-w-0 space-y-3 p-3">
       <h3 className="text-sm font-semibold">{ledger==='积分'?'收支构成':'消费构成'}</h3>
-      {!total?<p className="text-xs text-muted-foreground">当前范围暂无金额。</p>:<ul className="space-y-2">
-        {category.map(([label,value])=><li key={label} className="grid gap-1 text-xs">
-          <div className="flex flex-wrap justify-between gap-1"><span>{label}</span><b>{value} 积分</b></div>
-          <div aria-hidden="true" className="h-1.5 overflow-hidden rounded-full bg-muted"><i className="block h-full bg-primary" style={{width:`${100*value/total}%`}} /></div>
-        </li>)}
-      </ul>}
+      {!total ? <p className="text-xs text-muted-foreground">当前范围暂无金额。</p> :
+        <CategoryBars label={ledger==='积分' ? '收支构成' : '消费构成'} category="类型" valueLabel="金额" unit="积分"
+          rows={category.map(([name,value])=>({name,value,text:`${value} 积分`}))} />}
     </Card>
     <Card className="min-w-0 space-y-3 p-3">
       <h3 className="text-sm font-semibold">近 30 天趋势</h3>
-      {!days.some(d=>d.count)?<p className="text-xs text-muted-foreground">已读取的记录中，近 30 天暂无交易。</p>:<>
-        <svg role="img" aria-label={`近 30 天${ledger==='订单'?'消费':'积分净变动'}趋势`} viewBox="0 0 600 100" className="h-24 w-full">
-          <line x1="0" x2="600" y1="50" y2="50" stroke="var(--border)" vectorEffect="non-scaling-stroke"/>
-          {days.map((d,i)=>d.count>0&&<rect key={d.label} x={i*20+3} y={d.net>=0?50-45*Math.abs(d.net)/max:50} width={14} height={Math.max(2,45*Math.abs(d.net)/max)} rx={2} fill={d.net<0?'var(--status-warn)':'var(--primary)'}><title>{d.label}：{d.net} 积分（{d.count} 笔）</title></rect>)}
-        </svg>
-        <div className="flex justify-between text-xs text-muted-foreground"><span>{days[0].label}</span><span>{days[29].label}</span></div>
-      </>}
+      {!days.some(d=>d.count) ? <p className="text-xs text-muted-foreground">已读取的记录中，近 30 天暂无交易。</p> :
+        <TimeChart label={`近 30 天${ledger==='订单'?'消费':'积分净变动'}趋势`} xLabel="日期（按日）"
+          yLabel={ledger==='订单'?'消费':'净变动'} unit="积分" mode="bars"
+          domain={[chartDay(days[0].label), chartDay(days[29].label)]}
+          series={[{name:ledger,color:'var(--primary)',points:days.map(d=>({x:chartDay(d.label),value:d.count?d.net:null,title:`${d.label}：${d.net} 积分（${d.count} 笔）`}))}]}/>}
     </Card>
   </div>
 }

@@ -1,3 +1,4 @@
+import { chartDateLabel, HeatTimeAxis, TimeChart } from '@/components/shared/ChartAxes'
 import { FilterChoices } from '@/components/shared/FilterChoices'
 import { DisclosureSummary } from '@/components/shared/DisclosureSummary'
 import { useEffect, useRef, useState } from 'react'
@@ -885,6 +886,7 @@ export function AdminServers() {
             </div>
 
             {chartError && <p role="status" className="qzmon-empty">{chartError} <Button size="sm" variant="outline" onClick={() => setRefresh((r) => r + 1)}>重试</Button></p>}
+            <HeatTimeAxis times={timeline?.machines?.find(row=>row.cells?.length && (selectedId == null || row.server_id === selectedId))?.cells?.map(cell=>cell.ts*1000) ?? []} />
             {(timeline?.machines || []).filter((row) => selectedId == null || row.server_id === selectedId).map((row) => {
               const cells = groupHealthCells(row.cells || [])
               const maxBytes = Math.max(1, ...cells.map((cell) => cell.bytes ?? 0))
@@ -909,6 +911,7 @@ export function AdminServers() {
               {(['1h', '6h', '24h', '7d'] as const).map((r) => <Button key={r} size="sm" variant={r === availableRange ? 'default' : 'outline'} onClick={() => setAvailableRange(r)}>近 {r}</Button>)}
             </div></div>
             {availability?.servers.length === 0 && <p className="qzmon-empty">暂无机器负载记录</p>}
+            <HeatTimeAxis times={availability?.buckets?.map(ts=>ts*1000) ?? []} />
             {availability?.servers.map((row, i) => {
               if (selectedId != null && row.id !== selectedId) return null
               const states = availability.matrix[i] || []
@@ -924,7 +927,6 @@ export function AdminServers() {
             {monList.map((m) => {
               const online = m.status === 'online'
               const trend = selectedId == null ? groupHealthCells((timeline?.machines || []).find(row => row.server_id === m.id)?.cells || [], 28) : []
-              const maxTrend = Math.max(1, ...trend.map(slot => slot.bytes ?? 0))
               const disabled = !m.local && m.probe_enabled === false
               const probePending = isRemoteProbe(m) && (m.probe_upgrading || probeJobHints[m.id] != null)
               const cpu = typeof m.metrics?.cpu_percent === 'number' ? Math.round(m.metrics.cpu_percent) : undefined
@@ -985,12 +987,14 @@ export function AdminServers() {
 
                   {trend.length > 0 && <div className="qzmon-trend">
                     <h4 className="text-xs">整机流量趋势 · 近 {range}</h4>
-                    <div className="qzmon-cells" style={{ gridTemplateColumns: `repeat(${trend.length}, minmax(0,1fr))` }}>
-                      {trend.map(slot => {
-                        const kind = slot.state === 'gap' ? 'gap' : slot.state === 'online' && slot.known ? 'flow' : 'bridge'
-                        return <span key={slot.ts} className="qzmon-cell" data-kind={kind} title={fmtDateTime(slot.first) + ' · ' + healthCellLabel(slot) + (slot.known ? ' · ' + displayBytes(slot.bytes) : '')} style={kind === 'flow' ? { opacity: 0.3 + 0.7 * ((slot.bytes ?? 0) / maxTrend) } : undefined} />
-                      })}
-                    </div>
+                    <TimeChart label={`${m.name}整机流量趋势`} xLabel="时间（本地时区）" yLabel="整机流量" unit="bytes" mode="bars" compact
+                      step={Math.max(1, (trend[1]?.first ?? trend[0].last+1)-trend[0].first)*1000}
+                      formatX={(ts, span)=>chartDateLabel(ts, span)}
+                      bands={trend.flatMap(slot=>slot.state==='gap'||!slot.known ? [{from:slot.first*1000,to:slot.last*1000,color:slot.state==='gap'?'color-mix(in srgb,var(--status-danger) 14%,transparent)':'var(--muted)'}]:[])}
+                      series={[{name:'流量',color:'var(--primary)',points:trend.map(slot=>({
+                        x:slot.first*1000, value:slot.known ? slot.bytes ?? null : null,
+                        title:fmtDateTime(slot.first)+' · '+healthCellLabel(slot)+(slot.known ? ' · '+displayBytes(slot.bytes) : ''),
+                      }))}]} />
                   </div>}
                   <div className="qzmon-actions justify-between border-t border-border pt-2">
                     <span className="text-xs text-muted-foreground">{m.local ? '本机首页显示' : '首页公开可见'}</span>

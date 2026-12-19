@@ -607,6 +607,7 @@ func (a *API) Router() http.Handler {
 		ar.Delete("/api/admin/nodes/{id}", a.handleAdminDeleteNode)
 		ar.Get("/api/admin/node-groups", a.handleAdminListGroups)
 		ar.Post("/api/admin/node-groups", a.handleAdminCreateGroup)
+		ar.Post("/api/admin/node-groups/reorder", a.handleAdminReorderNodeGroups)
 		ar.Put("/api/admin/node-groups/{id}", a.handleAdminUpdateGroup)
 		ar.Delete("/api/admin/node-groups/{id}", a.handleAdminDeleteGroup)
 		ar.Get("/api/admin/node-sources", a.handleAdminListSources)

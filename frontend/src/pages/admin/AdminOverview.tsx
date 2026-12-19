@@ -1,3 +1,4 @@
+import { chartDay, TimeChart } from '@/components/shared/ChartAxes'
 import { PackageOverviewChart, type PackageOverviewRow } from './PackageOverviewChart'
 import { FilterChoices } from '@/components/shared/FilterChoices'
 import { AdminUpstreamOverview56 } from "./AdminUpstreamOverview56"
@@ -100,34 +101,13 @@ function addRecordedDays(lines: Line[]): UsageDay[] {
   return [...totals.values()].sort((a, b) => a.date.localeCompare(b.date))
 }
 function AnalysisChart({ lines }: { lines: Line[] }) {
-  const dates = [...new Set(lines.flatMap((line) => line.days.map((day) => day.date)))].sort()
-  if (!dates.length) return <p className="py-3 text-xs text-muted-foreground">暂无逐日记录。</p>
-  const time = (value: string) => Date.parse(value + 'T00:00:00Z')
-  const origin = time(dates[0])
-  const span = Math.max(86_400_000, time(dates[dates.length - 1]) - origin)
-  const peak = lines.reduce((max, line) => line.days.reduce((m, d) => Math.max(m, Number(d.up) + Number(d.down)), max), 1)
-  return <div className="space-y-1">
-    <div className="text-xs text-muted-foreground">流量（{fmtBytes(peak)}）</div>
-    <svg viewBox="0 0 700 110" preserveAspectRatio="none" className="h-28 w-full" role="img" aria-label="已记录每日流量对比">
-      {[10, 55, 100].map((y) => <path key={y} d={`M 4 ${y} H 696`} fill="none" stroke="var(--border)" />)}
-      {lines.map((line, i) => {
-        const days = [...line.days].sort((a, b) => a.date.localeCompare(b.date))
-        return <g key={line.name} aria-label={line.name} style={{ color: seriesColor[i % seriesColor.length] }}>
-          {days.map((day, j) => {
-            const x = 8 + (time(day.date) - origin) / span * 684
-            const y = 100 - (Number(day.up) + Number(day.down)) / peak * 88
-            const prev = days[j - 1]
-            return <g key={day.date}>
-              {prev && time(day.date) - time(prev.date) === 86_400_000 && <line x1={8 + (time(prev.date) - origin) / span * 684} y1={100 - (Number(prev.up) + Number(prev.down)) / peak * 88} x2={x} y2={y} stroke="currentColor" strokeWidth="1.8" vectorEffect="non-scaling-stroke" />}
-              <circle cx={x} cy={y} r={2.4} fill="currentColor"><title>{`${line.name} · ${day.date} · ${fmtBytes(Number(day.up) + Number(day.down))}`}</title></circle>
-            </g>
-          })}
-        </g>
-      })}
-    </svg>
-    <div className="flex justify-between text-xs text-muted-foreground"><span>{dates[0]}</span><span>{dates[dates.length - 1]}</span></div>
-    <ul className="flex flex-wrap gap-x-3 gap-y-1 text-xs">{lines.map((line, i) => <li key={line.name} className="inline-flex items-center gap-1"><span className="size-2 rounded-sm" style={{ backgroundColor: seriesColor[i % seriesColor.length] }} aria-hidden="true" />{line.name}</li>)}</ul>
-  </div>
+  if (!lines.some(line => line.days.length)) return <p className="py-3 text-xs text-muted-foreground">暂无逐日记录。</p>
+  return <TimeChart label="已记录每日流量对比" yLabel="流量" xLabel="日期（按日）" unit="bytes"
+    series={lines.map((line, i) => ({ name: line.name, color: seriesColor[i % seriesColor.length], points: line.days.map(day => ({
+      x: chartDay(day.date), value: Number(day.up) + Number(day.down),
+      title: `${line.name} · ${day.date} · ${fmtBytes(Number(day.up) + Number(day.down))}`,
+    })) }))}
+    notes={<p className="text-xs text-muted-foreground">折线断开处无采样，不按零流量计。</p>} />
 }
 export function AdminOverview() {
   const navigate = useNavigate()
@@ -509,10 +489,10 @@ export function AdminOverview() {
                 </div>
                 <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
                   <span className="inline-flex items-center gap-1">
-                    <span className="h-2 w-2 rounded-sm bg-foreground/80" /> 下行 {fmtBytes(sumDown)}
+                    <span className="h-2 w-2 rounded-sm bg-primary" /> 下行 {fmtBytes(sumDown)}
                   </span>
                   <span className="inline-flex items-center gap-1">
-                    <span className="h-2 w-2 rounded-sm bg-foreground/35" /> 上行 {fmtBytes(sumUp)}
+                    <span className="h-2 w-2 rounded-sm bg-[var(--status-ok)]" /> 上行 {fmtBytes(sumUp)}
                   </span>
                 </div>
               </CardHeader>
@@ -520,7 +500,6 @@ export function AdminOverview() {
                 {trafficSeries.length === 0 ? (
                   <EmptyState title="暂无流量趋势数据" description="产生节点流量采样后将自动绘制曲线。" />
                 ) : (() => {
-                  const maxVal = Math.max(1, ...trafficSeries.map((d) => (d.up || 0) + (d.down || 0)))
                   const peak = trafficSeries.reduce(
                     (best, d) => ((d.up || 0) + (d.down || 0) > (best.up || 0) + (best.down || 0) ? d : best),
                     trafficSeries[0],
@@ -528,33 +507,12 @@ export function AdminOverview() {
                   const avgDay = periodTraffic / Math.max(1, trafficSeries.length)
                   return (
                     <div className="space-y-2.5">
-                      <div className="flex h-40 items-end gap-1 rounded-md border border-border bg-muted/20 px-2 pb-2 pt-4">
-                        {trafficSeries.map((d) => {
-                          const total = (d.up || 0) + (d.down || 0)
-                          const hPct = Math.max(total > 0 ? 4 : 0, Math.round((total / maxVal) * 100))
-                          const upPct = total > 0 ? Math.round(((d.up || 0) / total) * 100) : 0
-                          return (
-                            <div
-                              key={d.date}
-                              title={`${d.date}\n下行: ${fmtBytes(d.down || 0)}\n上行: ${fmtBytes(d.up || 0)}`}
-                              className="group relative flex h-full flex-1 flex-col justify-end"
-                            >
-                              <div
-                                className="flex w-full flex-col overflow-hidden rounded-t-sm transition-opacity group-hover:opacity-80"
-                                style={{ height: `${hPct}%` }}
-                              >
-                                <div className="w-full bg-foreground/35" style={{ height: `${upPct}%` }} />
-                                <div className="w-full flex-1 bg-foreground/80" />
-                              </div>
-                            </div>
-                          )
-                        })}
-                      </div>
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
-                        <span>{trafficSeries[0]?.date}</span>
-                        <span>日均 {fmtBytes(avgDay)} · 峰值 {peak?.date}（{fmtBytes((peak?.up || 0) + (peak?.down || 0))}）</span>
-                        <span>{trafficSeries[trafficSeries.length - 1]?.date}</span>
-                      </div>
+                      <TimeChart label="每日上下行流量趋势" xLabel="日期（按日）" yLabel="流量" unit="bytes" mode="stacked"
+                        series={[
+                          { name: '下行', color: 'var(--primary)', points: trafficSeries.map(d=>({x:chartDay(d.date),value:d.down,title:`${d.date} · 下行 ${fmtBytes(d.down)}`})) },
+                          { name: '上行', color: 'var(--status-ok)', points: trafficSeries.map(d=>({x:chartDay(d.date),value:d.up,title:`${d.date} · 上行 ${fmtBytes(d.up)}`})) },
+                        ]} />
+                      <p className="text-[11px] text-muted-foreground tabular-nums">日均 {fmtBytes(avgDay)} · 峰值 {peak?.date}（{fmtBytes((peak?.up || 0) + (peak?.down || 0))}）</p>
                     </div>
                   )
                 })()}

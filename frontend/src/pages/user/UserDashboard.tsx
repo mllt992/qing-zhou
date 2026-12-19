@@ -1,3 +1,4 @@
+import { chartDay, HeatTimeAxis, TimeChart } from '@/components/shared/ChartAxes'
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ArrowRight, Bell, RefreshCw } from 'lucide-react'
@@ -109,9 +110,9 @@ export function UserDashboard() {
   const primaryPlan = activePlans[0]
   const nearestExpiry = Math.min(...activePlans.map(p => p.line_end_at || p.expiry_at).filter(t => t > 0))
   const expiresSoon = nearestExpiry < Infinity && nearestExpiry <= Date.now() / 1000 + 7 * 86400
+  const maxDay = Math.max(0, ...trend.map(d=>(d.up || 0)+(d.down || 0)))
   const trendUp = trend.reduce((sum, d) => sum + (d.up || 0), 0)
   const trendDown = trend.reduce((sum, d) => sum + (d.down || 0), 0)
-  const maxDay = Math.max(0, ...trend.map((d) => (d.up || 0) + (d.down || 0)))
 
   return (
     <div className="stack">
@@ -255,24 +256,11 @@ export function UserDashboard() {
             <EmptyState title="暂无流量记录" />
           ) : (
             <div className="space-y-2">
-              <div className="flex h-32 items-end gap-1 pt-2">
-                {trend.map((d, idx) => {
-                  const val = (d.up || 0) + (d.down || 0)
-                  const h = Math.max(4, Math.round((val / Math.max(1, maxDay)) * 100))
-                  return (
-                    <div
-                      key={d.date || idx}
-                      className="flex h-full flex-1 items-end justify-center"
-                      title={`${d.date || ''}：${fmtBytes(val)}`}
-                    >
-                      <div
-                        className="w-full max-w-[20px] rounded-t bg-primary/75"
-                        style={{ height: `${h}%` }}
-                      />
-                    </div>
-                  )
-                })}
-              </div>
+              <TimeChart label="用户每日上下行流量" xLabel="日期（按日）" yLabel="流量" unit="bytes" mode="stacked"
+                series={[
+                  {name:'下载',color:'var(--primary)',points:trend.map(d=>({x:chartDay(d.date),value:d.down ?? null,title:`${d.date} · 下载 ${fmtBytes(d.down)}`}))},
+                  {name:'上传',color:'var(--status-ok)',points:trend.map(d=>({x:chartDay(d.date),value:d.up ?? null,title:`${d.date} · 上传 ${fmtBytes(d.up)}`}))},
+                ]} />
               <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
                 <span>上传 {fmtBytes(trendUp)}</span><span>下载 {fmtBytes(trendDown)}</span>
                 <span>合计 {fmtBytes(trendUp + trendDown)}</span>
@@ -321,8 +309,8 @@ export function UserDashboard() {
         <p className="text-xs text-muted-foreground">显示探针采样与中断，不代表延迟或丢包。</p>
         {healthError ? <p role="alert" className="text-xs text-[var(--status-danger)]">{healthError}</p> : health.length === 0
           ? <p className="text-xs text-muted-foreground">暂无公开采样</p>
-          : <div className="space-y-2">{health.map(machine => (
-            <div key={machine.server_id} className="grid grid-cols-[minmax(0,8rem)_minmax(0,1fr)] items-center gap-2 text-xs">
+          : <div className="space-y-2"><HeatTimeAxis times={health.find(row=>row.cells?.length)?.cells?.map(cell=>cell.ts*1000) ?? []} />{health.map(machine => (
+            <div key={machine.server_id} className="qzmon-timeline-row text-xs">
               <span className="truncate font-medium">{machine.name}</span>
               {machine.empty || !machine.cells?.length ? <span className="text-muted-foreground">暂无采样</span> :
                 <div className="flex min-w-0 gap-0.5">{groupHealthCells(machine.cells, 24).map(cell => (

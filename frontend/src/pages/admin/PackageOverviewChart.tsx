@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Table2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { FilterChoices } from '@/components/shared/FilterChoices'
+import { CategoryBars } from '@/components/shared/ChartAxes'
 import { EmptyState } from '@/components/shared/EmptyState'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { fmtBytes } from '@/utils/format'
@@ -60,17 +61,9 @@ export function PackageOverviewChart({ rows }: { rows: PackageOverviewRow[] }) {
         </DialogContent>
       </Dialog>
     </div>
-    {max > 0 ? <ol aria-label={`在售套餐${label}排行`} className="space-y-2.5">
-      {top.map(row => <li key={row.package_id} className="grid min-w-0 gap-1">
-        <div className="flex min-w-0 items-center justify-between gap-3 text-xs">
-          <span className="min-w-0 truncate font-medium" title={row.name}>{row.name}</span>
-          <strong className="shrink-0 font-semibold tabular-nums">{formatMetric(metric,row[metric])}</strong>
-        </div>
-        <div aria-hidden="true" className="h-1.5 overflow-hidden rounded-full bg-muted">
-          <div className="h-full rounded-full bg-primary/80" style={{width:`${(row[metric]!/max)*100}%`}} />
-        </div>
-      </li>)}
-    </ol> : <EmptyState className="py-5" title={missing[metric]} description="有对应记录后会自动显示排行。" />}
+    {max > 0 ? <CategoryBars label={`在售套餐${label}排行`} category="套餐" valueLabel={label}
+      unit={metric === 'traffic' ? 'bytes' : metric === 'orders' ? '单' : '积分'}
+      rows={top.map(row=>({name:row.name, value:row[metric]!, text:formatMetric(metric,row[metric])}))} /> : <EmptyState className="py-5" title={missing[metric]} description="有对应记录后会自动显示排行。" />}
     {ranked.length > top.length && top.length > 0 && <p className="text-[11px] text-muted-foreground">显示前 {top.length} 项，其余在明细中查看。</p>}
   </div>
 }

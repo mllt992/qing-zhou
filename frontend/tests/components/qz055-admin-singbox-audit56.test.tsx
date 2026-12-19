@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { AdminSingbox } from '@/pages/admin/AdminSingbox'
 
@@ -10,9 +11,10 @@ afterEach(()=>{cleanup();vi.resetAllMocks()})
 const existing={id:8,name:'托管 TLS',mode:'tls',server_id:7,cert_id:21,ech_enabled:true,ech_public_name:'outer.invalid',ech_config:'public-fixture',
   server_json:'{"enabled":true,"server_name":"example.invalid","alpn":["h2"],"min_version":"1.2","ech":{"enabled":true}}',
   client_json:'{"insecure":false,"utls":{"enabled":true,"fingerprint":"chrome"},"ech":{"enabled":true}}'}
-async function setup(){
+async function setup(inbounds:unknown[]=[]){
   api.apiList.mockImplementation(async (url:string)=>({
-    '/api/admin/servers':[{id:7,name:'甲服务器'}],
+    '/api/admin/servers':[{id:7,name:'甲服务器'},{id:11,name:'乙服务器'}],
+    '/api/admin/sb/inbounds':inbounds,
     '/api/admin/sb/tls':[existing,{id:9,name:'旧 TLS',mode:'reality',server_json:'{"server_name":"legacy.invalid","private_key":"fake"}'}, {id:10,name:'标准 Reality',mode:'reality',server_id:7,server_json:'{"enabled":true,"server_name":"reality.invalid","reality":{"enabled":true,"private_key":"hidden-fixture","short_id":["hidden-short"],"handshake":{"server":"target.invalid","server_port":8443}}}',client_json:'{"utls":{"enabled":true,"fingerprint":"firefox"}}'}],
     '/api/admin/certs':[{id:21,name:'托管证书',status:'valid',domain:'example.invalid'}],
   } as Record<string,unknown[]>)[url]||[])
@@ -153,4 +155,42 @@ it('imports local PEM via certificate center and references only its ID when cre
  expect(api.apiPost).toHaveBeenNthCalledWith(1,'/api/admin/certs/paste',{name:'导入证书',domain:'import.invalid',certificate:'fixture-cert',key:'fixture-key'})
  expect(api.apiPost).toHaveBeenNthCalledWith(2,'/api/admin/sb/tls/cert',expect.objectContaining({cert_id:91,insecure:false}))
  expect(JSON.stringify(api.apiPost.mock.calls[1][1])).not.toContain('fixture-key')
+})
+
+it('shows only an accessible TLS warning trigger and persists moves within its server',async()=>{
+  const warning="证书不包含用户连接用的地址，doesn't contain any IP SANs"
+  const one={id:1,server_id:7,tag:'mixed-one',type:'mixed',options:'{}',tls_warning:warning}
+  const two={...one,id:2,tag:'mixed-two',tls_warning:undefined}
+  const other={...two,id:3,server_id:11,tag:'mixed-other'}
+  await setup([one,other,two])
+  const user=userEvent.setup()
+  const trigger=await screen.findByRole('button',{name:'查看 mixed-one 的 TLS 警告'})
+  expect(screen.queryByText(warning)).not.toBeInTheDocument()
+  trigger.focus()
+  await user.keyboard('{Enter}')
+  expect(within(await screen.findByRole('dialog',{name:'TLS 警告'})).getByText(warning)).toBeVisible()
+  await user.keyboard('{Escape}')
+  expect(trigger).toHaveFocus()
+  await user.click(trigger)
+  expect(await screen.findByRole('dialog',{name:'TLS 警告'})).toBeVisible()
+  await user.click(screen.getByRole('button',{name:'关闭'}))
+  api.apiPost.mockResolvedValue({count:2})
+  await user.click(screen.getByRole('button',{name:'下移 mixed-one'}))
+  expect(api.apiPost).toHaveBeenCalledWith('/api/admin/sb/inbounds/reorder',{ids:[2,1],server_id:7,previous_ids:[1,2]})
+  expect(screen.getByRole('button',{name:'下移 mixed-other'})).toBeDisabled()
+})
+
+it('persists unfiltered TLS group ordering without moving other scopes',async()=>{
+  await setup()
+  fireEvent.mouseDown(screen.getByRole('tab',{name:/TLS 配置/}),{button:0,ctrlKey:false})
+  const later=await screen.findByRole('button',{name:'上移 TLS 标准 Reality'})
+  expect(later).toBeEnabled()
+  const search=screen.getByRole('textbox',{name:'搜索 TLS 配置'})
+  fireEvent.change(search,{target:{value:'标准'}})
+  expect(screen.getByRole('button',{name:'上移 TLS 标准 Reality'})).toBeDisabled()
+  fireEvent.change(search,{target:{value:''}})
+  api.apiPost.mockResolvedValue({count:2})
+  await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'上移 TLS 标准 Reality'}))})
+  expect(api.apiPost).toHaveBeenCalledExactlyOnceWith('/api/admin/sb/tls/reorder',{server_id:7,previous_ids:[8,10],ids:[10,8]})
+  expect(api.toast.success).toHaveBeenCalledWith('TLS 排序已保存')
 })

@@ -498,20 +498,30 @@ func (a *API) handleAdminRenameSbTls(w http.ResponseWriter, r *http.Request) {
 	ok(w, J{"id": id})
 }
 
-// handleAdminReorderSbTls persists a new display order for the TLS list.
-// Body: {"ids":[...]} — TLS ids in the desired global order (the page groups by
-// machine but sort_order is global, so the client submits the whole list).
-// Only sort_order is rewritten: TLS profiles are referenced by id, so their
-// order never reaches a node's config and no rebuild is needed.
+// handleAdminReorderSbTls keeps legacy global ordering clients working.
+// Current clients submit one owner and the exact previously displayed order.
 func (a *API) handleAdminReorderSbTls(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		IDs []int64 `json:"ids"`
+		IDs         []int64 `json:"ids"`
+		ServerID    *int64  `json:"server_id"`
+		PreviousIDs []int64 `json:"previous_ids"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.IDs) == 0 {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.IDs) == 0 ||
+		(req.ServerID != nil && (*req.ServerID < 0 || len(req.PreviousIDs) != len(req.IDs))) {
 		fail(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	if err := a.st.ReorderSbTls(req.IDs); err != nil {
+	var err error
+	if req.ServerID == nil {
+		err = a.st.ReorderSbTls(req.IDs)
+	} else {
+		err = a.st.ReorderSbTlsGroup(*req.ServerID, req.PreviousIDs, req.IDs)
+	}
+	if errors.Is(err, store.ErrTlsOrderChanged) {
+		fail(w, http.StatusConflict, err.Error())
+		return
+	}
+	if err != nil {
 		fail(w, http.StatusInternalServerError, "保存排序失败")
 		return
 	}
@@ -1628,22 +1638,32 @@ func (a *API) handleAdminListSbInbounds(w http.ResponseWriter, r *http.Request) 
 	ok(w, out)
 }
 
-// handleAdminReorderSbInbounds persists a new display order for the inbound
-// list. Body: {"ids":[...]} — inbound ids in the desired global order (the page
-// groups by machine but sort_order is global, so the client submits the whole
-// list). Only sort_order is rewritten, and no rebuild is triggered: order
-// decides where an inbound appears in the generated `inbounds` array and nothing
-// else — sing-box dispatches by listen port and tag — so the running nodes need
-// no push. The next rebuild picks the new order up on its own.
+// handleAdminReorderSbInbounds keeps legacy global requests compatible.
+// The current UI moves inbounds only within the selected machine and rejects a
+// stale view. Ordering affects display and the next rebuild, not listen ports
+// or the currently running configuration.
 func (a *API) handleAdminReorderSbInbounds(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		IDs []int64 `json:"ids"`
+		IDs         []int64 `json:"ids"`
+		ServerID    *int64  `json:"server_id"`
+		PreviousIDs []int64 `json:"previous_ids"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.IDs) == 0 {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.IDs) == 0 ||
+		(req.ServerID != nil && (*req.ServerID < 0 || len(req.PreviousIDs) != len(req.IDs))) {
 		fail(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	if err := a.st.ReorderSbInbounds(req.IDs); err != nil {
+	var err error
+	if req.ServerID != nil {
+		err = a.st.ReorderSbInboundGroup(*req.ServerID, req.PreviousIDs, req.IDs)
+	} else {
+		err = a.st.ReorderSbInbounds(req.IDs)
+	}
+	if errors.Is(err, store.ErrInboundOrderChanged) {
+		fail(w, http.StatusConflict, err.Error())
+		return
+	}
+	if err != nil {
 		fail(w, http.StatusInternalServerError, "保存排序失败")
 		return
 	}

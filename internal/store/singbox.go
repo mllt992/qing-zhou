@@ -179,6 +179,69 @@ func (s *Store) ReorderSbInbounds(ids []int64) error {
 	return s.reorderByID("sb_inbounds", ids)
 }
 
+var ErrInboundOrderChanged = errors.New("入站顺序已变更，请刷新后重试")
+var ErrTlsOrderChanged = errors.New("TLS 顺序已变更，请刷新后重试")
+
+// ReorderSbTlsGroup preserves all profiles outside the selected owner.
+func (s *Store) ReorderSbTlsGroup(serverID int64, previous, next []int64) error {
+	return s.reorderSbServerGroup("sb_tls", serverID, previous, next, ErrTlsOrderChanged)
+}
+
+// ReorderSbInboundGroup only edits the complete, unchanged server group seen
+// by the editor. Rows belonging to other machines keep their stored order.
+func (s *Store) ReorderSbInboundGroup(serverID int64, previous, next []int64) error {
+	return s.reorderSbServerGroup("sb_inbounds", serverID, previous, next, ErrInboundOrderChanged)
+}
+
+// table is internal: only the two typed wrapper functions can pass it.
+func (s *Store) reorderSbServerGroup(table string, serverID int64, previous, next []int64, orderChanged error) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT id FROM `+table+` WHERE COALESCE(server_id,0)=? ORDER BY sort_order,id`, serverID)
+	if err != nil {
+		return err
+	}
+	actual := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		actual = append(actual, id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	if len(actual) != len(previous) || len(actual) != len(next) {
+		return orderChanged
+	}
+	ids := make(map[int64]bool, len(actual))
+	for i, id := range actual {
+		if id != previous[i] {
+			return orderChanged
+		}
+		ids[id] = true
+	}
+	for _, id := range next {
+		if !ids[id] {
+			return orderChanged
+		}
+		delete(ids, id)
+	}
+	for i, id := range next {
+		if _, err = tx.Exec(`UPDATE `+table+` SET sort_order=? WHERE id=? AND COALESCE(server_id,0)=? AND sort_order<>?`, i, id, serverID, i); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // reorderByID rewrites sort_order for the given ids in one transaction. table is
 // never caller-supplied — it comes from the two wrappers above.
 func (s *Store) reorderByID(table string, ids []int64) error {

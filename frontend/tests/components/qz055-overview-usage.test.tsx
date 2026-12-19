@@ -65,6 +65,10 @@ describe('AdminOverview uses actual reporting contracts', () => {
     const { ui, requests } = setup()
     await ui.click(await screen.findByRole('tab', { name: '用量分析' }))
     const firstTable = await screen.findByRole('table')
+    const trend = (await screen.findByRole('img',{name:'已记录每日流量对比'})).closest('figure')!
+    expect(within(trend).getByText('流量（MB）')).toBeVisible()
+    expect(within(trend).getByText('日期（按日）')).toBeVisible()
+    expect(trend.querySelector('[data-chart-axis=y] [data-axis-tick]')).toBeVisible()
     expect(within(firstTable).getByText('林溪')).toBeVisible()
     expect(within(firstTable).getByText(/3(\.\d+)? MB/)).toBeVisible()
     expect(requests().some((req) => req.pathname === '/api/admin/stats/usage' && req.searchParams.get('preset') === '30d')).toBe(true)

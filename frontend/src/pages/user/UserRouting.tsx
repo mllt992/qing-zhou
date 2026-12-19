@@ -1,3 +1,4 @@
+import { useScopedRowDrag } from '@/components/shared/useScopedRowDrag'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Eye, Lock, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { apiDelete, apiGet, apiPost, apiPut } from '@/api'
@@ -286,20 +287,29 @@ export function UserRouting() {
     } finally { setSaving(false) }
   }
 
-  const moveRule = async (idx: number, dir: -1 | 1) => {
-    if (!editable || saving) return
-    const target = idx + dir
-    if (target < 0 || target >= myRules.length) return
+  const ruleOrderLock = useRef(false)
+  const reorderRule = async (from: (typeof myRules)[number]['id'], to: (typeof myRules)[number]['id']) => {
+    if (!editable || loading || saving || ruleOrderLock.current || from === to) return
     const next = [...myRules]
-    ;[next[idx], next[target]] = [next[target], next[idx]]
-    setMyRules(next)
+    const at = next.findIndex(row => row.id === from), target = next.findIndex(row => row.id === to)
+    if (at < 0 || target < 0) return
+    const [moved] = next.splice(at, 1)
+    next.splice(target, 0, moved)
+    ruleOrderLock.current = true
+    setSaving(true)
     try {
-      await apiPost('/api/user/routing/rules/reorder', { ids: next.map((r) => r.id), version })
-      load()
+      await apiPost('/api/user/routing/rules/reorder', { ids: next.map(r => r.id), version })
+      setMyRules(next)
+      await load()
     } catch (e: any) {
       toast.error(e?.message || '排序失败')
-      load()
-    }
+      await load()
+    } finally { ruleOrderLock.current = false; setSaving(false) }
+  }
+  const drag = useScopedRowDrag<(typeof myRules)[number]['id']>((from,to) => void reorderRule(from,to))
+  const moveRule = (idx: number, dir: -1 | 1) => {
+    const row = myRules[idx], target = myRules[idx + dir]
+    if (row && target) void reorderRule(row.id, target.id)
   }
 
   const toggleAdminRule = async (pol: UserAdminRule, enabled: boolean) => {
@@ -386,9 +396,9 @@ export function UserRouting() {
         ) : (
           <div className="net87-rows">
             {myRules.map((r, idx) => (
-              <div key={r.id} className="net87-row">
+              <div key={r.id} className="net87-row" {...drag.target(r.id, "own", !editable || saving || loading)}>
                 <div className="net87-row-main">
-                  <b>{r.name}</b>
+                  <div className="flex items-center gap-1">{drag.grip(r.id, "own", !editable || saving || loading || myRules.length < 2)}<b>{r.name}</b></div>
                   <div className="flex items-center gap-2">
                     <Badge variant="outline">{ACTION_LABELS[r.action] || r.action}</Badge>
                     <small>{r.entry_count ?? 0} 条匹配项</small>

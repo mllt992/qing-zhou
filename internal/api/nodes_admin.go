@@ -34,18 +34,32 @@ func (a *API) handleAdminListNodes(w http.ResponseWriter, r *http.Request) {
 // (server config keys off inbounds, not node order), but subscriptions render in
 // this order, so refresh the link cache by touching nothing else.
 func (a *API) handleAdminReorderNodes(w http.ResponseWriter, r *http.Request) {
+	a.saveCatalogOrder(w, r, false)
+}
+func (a *API) handleAdminReorderNodeGroups(w http.ResponseWriter, r *http.Request) {
+	a.saveCatalogOrder(w, r, true)
+}
+
+func (a *API) saveCatalogOrder(w http.ResponseWriter, r *http.Request, groups bool) {
 	var req struct {
-		IDs []int64 `json:"ids"`
+		IDs      []int64 `json:"ids"`
+		Expected []int64 `json:"expected_ids"`
+		GroupID  int64   `json:"group_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.IDs) == 0 {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.IDs) == 0 || req.GroupID < 0 || (groups && req.GroupID != 0) {
 		fail(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	if err := a.st.ReorderNodes(req.IDs); err != nil {
+	switch err := a.st.SaveCatalogOrder(groups, req.GroupID, req.Expected, req.IDs); err {
+	case nil:
+		ok(w, J{"count": len(req.IDs)})
+	case store.ErrNodeOrderChanged:
+		fail(w, http.StatusConflict, err.Error())
+	case store.ErrInvalidNodeOrder:
+		fail(w, http.StatusBadRequest, err.Error())
+	default:
 		fail(w, http.StatusInternalServerError, "保存排序失败")
-		return
 	}
-	ok(w, J{"count": len(req.IDs)})
 }
 
 func (a *API) handleAdminCreateNode(w http.ResponseWriter, r *http.Request) {

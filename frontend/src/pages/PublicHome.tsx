@@ -1,3 +1,4 @@
+import { HeatTimeAxis, TimeChart } from '@/components/shared/ChartAxes'
 import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
@@ -87,23 +88,19 @@ function MachineMeter({ label, value, text }: { label: string; value?: number; t
 
 function MachineCPUTrend({ samples }: { samples?: Array<number | null> }) {
   const values = (samples ?? []).slice(-30)
-  const points = values.flatMap((value, index) => isMetric(value)
-    ? [{ index, x: 2 + (index * 116) / Math.max(1, values.length - 1), y: 25 - Math.min(100, value) * .23 }]
-    : [])
-  return <figure className="grid gap-1 rounded-md bg-muted/50 px-2 py-1.5 text-muted-foreground">
-    <figcaption>CPU · 近 1 小时</figcaption>
-    {points.length === 0 ? <small>该时段暂无 CPU 采样</small> : (
-      <svg role="img" aria-label="近一小时 CPU 使用率趋势，断开处无采样" viewBox="0 0 120 27" preserveAspectRatio="none" className="h-7 w-full text-primary">
-        <path d="M2 25 H118" fill="none" stroke="currentColor" opacity=".2" />
-        {points.map((p, i) => {
-          const prev = points[i - 1]
-          return prev && prev.index === p.index - 1
-            ? <line key={p.index} x1={prev.x} x2={p.x} y1={prev.y} y2={p.y} stroke="currentColor" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
-            : <circle key={p.index} cx={p.x} cy={p.y} r="1.2" fill="currentColor" />
-        })}
-      </svg>
-    )}
-  </figure>
+  const points = values.map((value, index) => ({
+    x: (index + 1 - values.length) * 120_000,
+    value: isMetric(value) ? Math.min(100, value) : null,
+    title: isMetric(value) ? `CPU 使用率 ${Math.round(value)}%` : undefined,
+  }))
+  return <div className="grid min-w-0 gap-1 rounded-md bg-muted/50 px-2 py-1.5 text-muted-foreground">
+    <span>CPU · 近 1 小时</span>
+    {!points.some(p=>p.value != null) ? <small>该时段暂无 CPU 采样</small> :
+      <TimeChart label="近一小时 CPU 使用率趋势，断开处无采样" xLabel="距现在（分钟）" yLabel="CPU 使用率" unit="%" fixed={[0,100]}
+        compact step={120_000} domain={[-3_600_000,0]} formatX={t=>t === 0 ? '现在' : `${Math.round(t / 60_000)}`}
+        series={[{name:'CPU',color:'var(--primary)',points}]} />}
+  </div>
+
 }
 
 function PublicMachineCard({ server: s }: { server: PublicServer }) {
@@ -496,6 +493,7 @@ export function PublicHome() {
               </div>
               {timelineError && <p role="status" className="qzmon-empty">网络采样暂不可用。 <Button size="sm" variant="outline" onClick={() => refreshStatus((r) => r + 1)}>重试</Button></p>}
               {timelineBusy && <p role="status" className="qzmon-empty">正在更新采样…</p>}
+              {!timelineBusy && timeline && <HeatTimeAxis times={timeline.machines?.find(row=>row.cells?.length)?.cells?.map(cell=>cell.ts*1000) ?? []} />}
               {!timelineBusy && timeline?.machines.map((row) => {
                 const cells = groupHealthCells(row.cells || [])
                 const maxBytes = Math.max(1, ...cells.map((cell) => cell.bytes ?? 0))
