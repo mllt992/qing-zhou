@@ -45,6 +45,7 @@ import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
 
 interface SbInbound {
+  revision?: number
   id: number
   tag: string
   type: string
@@ -315,7 +316,9 @@ export function AdminSingbox() {
     if(saved?.id!==from.id||saved.upstream_inbound_id!==target.id)throw new Error()
   }
 
+  const [inboundConflict,setInboundConflict]=useState(false)
   const openInboundDrawer = (item?: SbInbound, groupServer = 0) => {
+    setInboundConflict(false)
     setChainSource(null);setChainLanding(null);setChainReview(false)
     setInOptions(item ? inboundOptions(item.options) : { flow: 'xtls-rprx-vision' })
     setInForm(
@@ -434,7 +437,7 @@ export function AdminSingbox() {
   })
   const inboundSaveLock=useRef(false)
   const saveInbound = async () => {
-    if(inboundSaveLock.current)return
+    if(inboundSaveLock.current||inboundConflict)return
     if(chainReview)return
     if(chainSource&&chainLanding){
       if(inboundSaveLock.current)return
@@ -459,6 +462,7 @@ export function AdminSingbox() {
     const original=inbounds.find(row=>row.id===inForm.id)
     const optionsUnchanged=!!original&&JSON.stringify(inboundOptions(original.options))===JSON.stringify(inOptions)
     const payload = {
+      ...(inForm.id&&inForm.revision?{revision:inForm.revision}:{}),
       tag, type: inForm.type, server_id: inForm.server_id || 0,
       listen: inForm.listen || '::', listen_port: inForm.listen_port, enabled: inForm.enabled !== false,
       tls_id: inForm.type === 'shadowsocks' ? 0 : inForm.tls_id || 0,
@@ -474,6 +478,7 @@ export function AdminSingbox() {
       setDrawerType(null)
       await load()
     } catch (e: any) {
+      if(inForm.id&&(e?.status===409||e?.status===428))setInboundConflict(true)
       if(chainSource)setChainReview(true)
       toast.error(chainSource?'创建状态未确认，请回列表核对，避免重复创建。':e?.message||'保存失败')
     } finally {
@@ -1140,13 +1145,14 @@ export function AdminSingbox() {
               </SheetHeader>
               <SheetBody className="space-y-4">
                 {chainSource&&<p className="text-sm">为「{chainSource.tag}」配置新落地。保存新落地后，还需确认串联才会改变源入站的出网路径。</p>}
+                {inboundConflict&&<p role="alert">入站已改动，当前草稿保留但不能再保存。请先记下需要的改动，关闭后刷新列表并重新打开。</p>}
                 {chainLanding?<p role="status">「{chainLanding.tag}」已保存。点击确认串联；重试不会再建一条落地。</p>:chainReview?<p role="alert">创建状态未确认，请返回列表核对。</p>:renderInboundFields()}
               </SheetBody>
               <SheetFooter>
                 <Button variant="outline" onClick={() => setDrawerType(null)}>
                   取消
                 </Button>
-                <Button onClick={saveInbound} disabled={saving||chainReview}>
+                <Button onClick={saveInbound} disabled={saving||chainReview||inboundConflict}>
                   {saving?'处理中…':chainLanding?'确认串联':chainSource?'保存新落地':'保存入站'}
                 </Button>
               </SheetFooter>

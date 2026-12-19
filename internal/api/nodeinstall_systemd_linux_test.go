@@ -47,7 +47,7 @@ func requireSandbox(t *testing.T) {
 // followed the project's own deployment instructions.
 func TestLocalInstallDirectlyFailsUnderProtectSystem(t *testing.T) {
 	requireSandbox(t)
-	argv := localInstallArgv(false, "") // pretend it is writable → the old, direct path
+	argv := localInstallArgv(false, "", "v0.5.10", "1.14.10+qz-trojan.fixture") // pretend it is writable → the old, direct path
 	if argv[0] != "bash" {
 		t.Fatalf("argv = %q, want the direct path", argv)
 	}
@@ -79,7 +79,7 @@ func TestLocalInstallEscapesSandbox(t *testing.T) {
 	run := func(script string) (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		argv := localInstallArgv(true, systemdRun)
+		argv := localInstallArgv(true, systemdRun, "v0.5.10", "1.14.10+qz-trojan.fixture")
 		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 		cmd.Stdin = strings.NewReader(script)
 		out, err := cmd.CombinedOutput()
@@ -111,7 +111,7 @@ func TestLocalInstallEscapesSandbox(t *testing.T) {
 	if !strings.Contains(out, "about-to-fail") {
 		t.Fatalf("output of a failing script was lost: %q", out)
 	}
-	if h := localInstallHint(localInstallArgv(true, systemdRun), out); h == "" {
+	if h := localInstallHint(localInstallArgv(true, systemdRun, "v0.5.10", "1.14.10+qz-trojan.fixture"), out); h == "" {
 		t.Fatal("a failure on the wrapped path must carry the sandbox hint")
 	}
 }

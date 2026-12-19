@@ -129,9 +129,10 @@ type Controller struct {
 	// are identical to the last successfully checked/applied bytes need no SSH.
 	// A slower reconciliation pass deliberately bypasses this cache to verify
 	// the remote file and systemd state.
-	desiredMu   sync.Mutex
-	desiredHash map[int64][sha256.Size]byte
-	visionRetry map[int64]bool // guarded by desiredMu; recheck health after gate failure
+	desiredMu            sync.Mutex
+	desiredHash          map[int64][sha256.Size]byte
+	restoredRejectedHash map[int64][sha256.Size]byte // guarded by desiredMu
+	visionRetry          map[int64]bool              // guarded by desiredMu; recheck health after gate failure
 
 	// restartFailed tracks servers whose last local systemctl restart errored, so
 	// applyLocal retries instead of short-circuiting on the already-swapped config
@@ -159,6 +160,7 @@ type Controller struct {
 	pendingAllRevision uint64
 	syncEpoch          string
 	pendingServer      map[int64]bool
+	pendingStrictRetry map[int64]bool
 	syncStatus         map[int64]SyncStatus
 	// statusSeq is a monotonic revision stamped onto every SyncStatus write. A
 	// full rebuild reports each machine individually while it runs, so drain uses
@@ -297,8 +299,35 @@ func (c *Controller) rememberDesired(serverID int64, cfg []byte) {
 	}
 	c.desiredMu.Lock()
 	c.desiredHash[serverID] = sha256.Sum256(cfg)
+	delete(c.restoredRejectedHash, serverID)
 	delete(c.visionRetry, serverID)
 	c.desiredMu.Unlock()
+}
+
+// A failed candidate that had to be rolled back is not a transient polling
+// error. The minute reconciler must not restart the working service again
+// with the same bytes. Changed intent and explicit manual retries still run.
+func (c *Controller) rememberRejectedConfig(serverID int64, cfg []byte, err error) {
+	var apply *sbproc.ConfigApplyError
+	if !errors.As(err, &apply) || !apply.Restored {
+		return
+	}
+	c.desiredMu.Lock()
+	defer c.desiredMu.Unlock()
+	if c.restoredRejectedHash == nil {
+		c.restoredRejectedHash = make(map[int64][sha256.Size]byte)
+	}
+	c.restoredRejectedHash[serverID] = sha256.Sum256(cfg)
+}
+
+func (c *Controller) periodicRejectedConfig(serverID int64, cfg []byte, periodic bool) bool {
+	if !periodic {
+		return false
+	}
+	c.desiredMu.Lock()
+	defer c.desiredMu.Unlock()
+	last, rejected := c.restoredRejectedHash[serverID]
+	return rejected && last == sha256.Sum256(cfg)
 }
 
 // SetRemoteManager attaches the SSH remote manager for multi-server support.
@@ -469,10 +498,12 @@ func (c *Controller) applyLocalRaw(sv *store.Server, cfg []byte, force bool) (bo
 	c.restartMu.Lock()
 	pending := c.restartFailed[sv.ID]
 	c.restartMu.Unlock()
-	if !pending && !force {
-		if cur, err := os.ReadFile(configPath); err == nil && bytes.Equal(cur, cfg) {
-			return false, nil
-		}
+	previous, existed, err := sbproc.ReadPreviousConfig(configPath)
+	if err != nil {
+		return false, fmt.Errorf("读取原配置，无法建立回退副本：%w", err)
+	}
+	if !pending && !force && existed && bytes.Equal(previous, cfg) {
+		return false, nil
 	}
 
 	// Validate a scratch copy first, then install. The scratch file goes to the
@@ -508,55 +539,19 @@ func (c *Controller) applyLocalRaw(sv *store.Server, cfg []byte, force bool) (bo
 	// leaves a trace even when it succeeds.
 	log.Printf("sbctl: server %d (%s) 配置有变化，已写入 %s 并重启 %s（该节点的连接会断一次）", sv.ID, sv.Name, configPath, unit)
 
-	// Restart the systemd unit.
-	rctx, rcancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer rcancel()
-	rout, rerr := exec.CommandContext(rctx, "systemctl", "restart", unit).CombinedOutput()
-	waitErr := waitLocalActive(unit, 10*time.Second)
+	restart := sbproc.SystemdReload(unit)
+	err = restart()
 	c.restartMu.Lock()
-	if rerr != nil && waitErr != nil {
+	if err != nil {
 		c.restartFailed[sv.ID] = true
 	} else {
 		delete(c.restartFailed, sv.ID)
 	}
 	c.restartMu.Unlock()
-	// Restarted either way from here on: the config was swapped and systemctl was
-	// told to go, so the connections on this machine are gone whether or not the
-	// unit came back up.
-	if waitErr != nil {
-		if rerr != nil {
-			return true, fmt.Errorf("systemctl restart %s: %v: %s；%w", unit, rerr, rout, waitErr)
-		}
-		return true, waitErr
+	if err != nil {
+		return true, sbproc.RestoreAfterConfigFailure(configPath, previous, existed, err, restart)
 	}
 	return true, nil
-}
-
-// waitLocalActive polls until the unit is active or the budget runs out.
-// A restart that exits non-zero while the unit is already active is success;
-// a restart that returns before the process is up is a failure with the reason.
-func waitLocalActive(unit string, budget time.Duration) error {
-	deadline := time.Now().Add(budget)
-	var last []byte
-	var lastErr error
-	for {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		out, err := exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", "--", unit).CombinedOutput()
-		cancel()
-		if err == nil {
-			return nil
-		}
-		last, lastErr = out, err
-		if time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(time.Second)
-	}
-	msg := strings.TrimSpace(string(last))
-	if msg == "" {
-		msg = "sing-box 未在 10 秒内就绪"
-	}
-	return fmt.Errorf("%s: %w", msg, lastErr)
 }
 
 // statsListenFor returns the v2ray_api listen address to bake into a server's
@@ -712,7 +707,7 @@ func (c *Controller) rebuild(periodic, forceHealth bool) error {
 		note := warnings[id]
 		warnMu.Unlock()
 		if err != nil {
-			c.setStatusDetail(id, "failed", err.Error(), note)
+			c.setApplyFailure(id, err, note)
 			return
 		}
 		c.setStatusDetail(id, "ok", "", note)
@@ -748,8 +743,9 @@ func (c *Controller) rebuild(periodic, forceHealth bool) error {
 		} else if !c.desiredNeedsApply(store.LocalNodeID, cfg, forceHealth) {
 			// Cached desired bytes are not a fresh health result. Preserve the
 			// previous verified status, especially a failed full reconciliation.
-		} else {
+		} else if !c.periodicRejectedConfig(store.LocalNodeID, cfg, periodic) {
 			restarted, applyErr := c.applyPanel(cfg)
+			c.rememberRejectedConfig(store.LocalNodeID, cfg, applyErr)
 			opened := false
 			if restarted {
 				opened, _ = c.notifyRestart(periodic, store.LocalNodeID, store.LocalNodeName)
@@ -828,6 +824,9 @@ func (c *Controller) rebuild(periodic, forceHealth bool) error {
 			continue
 		}
 		setNote(sv.ID, note)
+		if c.periodicRejectedConfig(sv.ID, cfg, periodic) {
+			continue
+		}
 		// Local server entry — apply directly without SSH.
 		if isLocalHost(sv.Host) {
 			if err := panelPathConflict(c.localConfigPath(), sv, cfg, panelCfg); err != nil {
@@ -837,6 +836,7 @@ func (c *Controller) rebuild(periodic, forceHealth bool) error {
 				continue
 			}
 			restarted, err := c.applyLocal(sv, cfg)
+			c.rememberRejectedConfig(sv.ID, cfg, err)
 			opened := false
 			if restarted {
 				opened, _ = c.notifyRestart(periodic, sv.ID, sv.Name)
@@ -878,6 +878,7 @@ func (c *Controller) rebuild(periodic, forceHealth bool) error {
 			applyCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 			defer cancel()
 			restarted, err := c.applyRemoteConfig(applyCtx, sv, cfg)
+			c.rememberRejectedConfig(sv.ID, cfg, err)
 			opened := false
 			if restarted {
 				// Every connection on this node was just cut. Say so, once per
@@ -917,7 +918,14 @@ func (c *Controller) rebuild(periodic, forceHealth bool) error {
 // server entry — which may be on the local machine (applied directly) or a
 // remote host (applied via SSH).
 func (c *Controller) RebuildServer(serverID int64) error {
+	return c.rebuildServer(serverID, true)
+}
+
+func (c *Controller) rebuildServer(serverID int64, allowFullRebuild bool) error {
 	if metering, ok := c.st.(relayMeteringStore); ok && metering.RelayMeteringEnabled() {
+		if !allowFullRebuild {
+			return ErrSingleServerRetryScope
+		}
 		c.invalidateRemoteCaches(serverID)
 		return c.Rebuild()
 	}
@@ -947,6 +955,7 @@ func (c *Controller) RebuildServer(serverID int64) error {
 			return fmt.Errorf("local build config: %w", err)
 		}
 		if _, err := c.applyPanel(cfg); err != nil {
+			c.rememberRejectedConfig(store.LocalNodeID, cfg, err)
 			return fmt.Errorf("local apply: %w", err)
 		}
 		c.rememberDesired(store.LocalNodeID, cfg)
@@ -980,6 +989,7 @@ func (c *Controller) RebuildServer(serverID int64) error {
 			return err
 		}
 		if _, err := c.applyLocal(sv, cfg); err != nil {
+			c.rememberRejectedConfig(sv.ID, cfg, err)
 			return fmt.Errorf("server %d apply: %w", sv.ID, err)
 		}
 		c.rememberDesired(sv.ID, cfg)
@@ -1000,6 +1010,7 @@ func (c *Controller) RebuildServer(serverID int64) error {
 		log.Printf("sbctl: server %d (%s) 配置有变化，已下发并重启 sing-box（该节点的连接会断一次）", sv.ID, sv.Name)
 	}
 	if err != nil {
+		c.rememberRejectedConfig(sv.ID, cfg, err)
 		return fmt.Errorf("server %d apply: %w", sv.ID, err)
 	}
 	c.rememberDesired(sv.ID, cfg)

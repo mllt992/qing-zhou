@@ -35,6 +35,10 @@ func TestApplyConfigRechecksServiceAfterAnEarlierNoOp(t *testing.T) {
 		defer mu.Unlock()
 
 		switch {
+		case strings.Contains(command, "qz-snapshot-config"):
+			return "absent", 0
+		case strings.Contains(command, "qz-rollback-config"):
+			return "withdrawn", 0
 		case strings.Contains(command, "sha256sum") && strings.Contains(command, "systemctl is-active"):
 			if active {
 				return remoteHash + "\nactive\n", 0
@@ -95,6 +99,10 @@ func TestApplyConfigFailsClosedWhenCurrentStateCannotBeRead(t *testing.T) {
 	restarts := 0
 	host, port := startApplyTestSSHServer(t, func(command string) (string, uint32) {
 		switch {
+		case strings.Contains(command, "qz-snapshot-config"):
+			return "absent", 0
+		case strings.Contains(command, "qz-rollback-config"):
+			return "withdrawn", 0
 		case strings.Contains(command, "sha256sum") && strings.Contains(command, "systemctl is-active"):
 			return "sudo: a password is required\n", 1
 		case strings.Contains(command, "systemctl restart"):
@@ -121,6 +129,10 @@ func TestRestartReadyDespiteSystemctlError(t *testing.T) {
 	configJSON := []byte(`{"inbounds":[{"type":"direct","tag":"d"}]}`)
 	host, port := startApplyTestSSHServer(t, func(command string) (string, uint32) {
 		switch {
+		case strings.Contains(command, "qz-snapshot-config"):
+			return "absent", 0
+		case strings.Contains(command, "qz-rollback-config"):
+			return "withdrawn", 0
 		case strings.Contains(command, "sha256sum") && strings.Contains(command, "systemctl is-active"):
 			return "missing\ninactive\n", 0
 		case strings.HasPrefix(command, "for c in "):
@@ -146,6 +158,10 @@ func TestRestartFailureIncludesWaitReason(t *testing.T) {
 	configJSON := []byte(`{"inbounds":[{"type":"direct","tag":"d"}]}`)
 	host, port := startApplyTestSSHServer(t, func(command string) (string, uint32) {
 		switch {
+		case strings.Contains(command, "qz-snapshot-config"):
+			return "absent", 0
+		case strings.Contains(command, "qz-rollback-config"):
+			return "withdrawn", 0
 		case strings.Contains(command, "sha256sum") && strings.Contains(command, "systemctl is-active"):
 			return "missing\ninactive\n", 0
 		case strings.HasPrefix(command, "for c in "):

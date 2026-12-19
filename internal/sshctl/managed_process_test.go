@@ -44,6 +44,8 @@ func TestApplyConfigForceRestartsIdenticalActiveConfig(t *testing.T) {
 	restarts := 0
 	host, port := startApplyTestSSHServer(t, func(cmd string) (string, uint32) {
 		switch {
+		case strings.Contains(cmd, "qz-snapshot-config"):
+			return InstalledConfigHash(raw) + " /etc/sing-box/.qz-prev.0123456789", 0
 		case strings.Contains(cmd, "sha256sum") && strings.Contains(cmd, "systemctl is-active"):
 			return InstalledConfigHash(raw) + "\nactive\n", 0
 		case strings.HasPrefix(cmd, "for c in "):

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   Activity,
   ArrowLeft,
@@ -42,6 +42,7 @@ import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
 import { MachineTrafficHistory } from './MachineTrafficHistory'
 import { ServerCycleTraffic } from './ServerCycleTraffic'
+import { safeMachineFailure } from './machineFailure'
 
 import { compareCoreRelease, runMachineUpgrades, type UpgradeJob, type UpgradeState } from './machineUpgradeQueue'
 
@@ -51,6 +52,18 @@ const updateStatusLabel: Record<UpgradeState,string> = { queued:'排队中', run
 
 function UpgradeChip({ description }: { description: string }) {
   return <span tabIndex={0} aria-label={description} title={description} className="inline-flex shrink-0 items-center rounded-full border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 font-sans text-[10px] font-medium leading-none text-amber-800 focus-visible:outline-2 focus-visible:outline-offset-2 dark:text-amber-300">可升级</span>
+}
+
+
+type PushState = { state?: 'pending'|'running'|'failed'|'ok'; error?: string; at?: number; revision?: number; recovery?: 'restored' }
+function MachineFailure({ title, reason, recovered, at, onRetry, disabled }: { title: string; reason: string; recovered?: boolean; at?: number; onRetry?:()=>void; disabled?:boolean }) {
+  return <details className="rounded border border-amber-500/25 bg-amber-500/5 px-2 py-1 text-xs">
+    <summary className="cursor-pointer font-medium text-amber-800 dark:text-amber-300">{title}</summary>
+    <p className="mt-1">{reason}</p>
+    {recovered && <p className="mt-1">已恢复原配置，并确认服务进程运行。</p>}
+    {!!at && <p className="mt-1 text-muted-foreground">记录于 {fmtDateTime(at)}</p>}
+    {onRetry && <Button className="mt-1" variant="outline" size="sm" disabled={disabled} onClick={onRetry}>重试此项</Button>}
+  </details>
 }
 
 interface ServerItem {
@@ -178,7 +191,7 @@ export function AdminServers() {
   const [updateBusy,setUpdateBusy] = useState(false)
   const updateController = useRef<AbortController | null>(null)
   useEffect(()=>()=>updateController.current?.abort(),[])
-  const [confirmOp, setConfirmOp] = useState<{ s: ServerItem; kind: 'rebuild' | 'upgrade' } | null>(null)
+  const [confirmOp, setConfirmOp] = useState<{ s: ServerItem; kind: 'rebuild' | 'upgrade' | 'retry-push'; retry?: boolean } | null>(null)
   const [refresh, setRefresh] = useState(0)
   const lastLoad = useRef(0)
   const lastChart = useRef(0)
@@ -196,6 +209,10 @@ export function AdminServers() {
   const [tcpBatch, setTCPBatch] = useState(false)
   const tcpController = useRef<AbortController | null>(null)
   useEffect(() => () => tcpController.current?.abort(), [tab])
+  const [pushStates,setPushStates]=useState<Record<string,PushState>>({})
+  const [pushScopeBlocked,setPushScopeBlocked]=useState<number|null>(null)
+  const [pushTickets,setPushTickets]=useState<Record<number,{revision:number;requestedAt:number}>>({})
+  const diagnosticEpoch=useRef(0)
   const [servers, setServers] = useState<ServerItem[]>([])
   const [monitorServers, setMonitorServers] = useState<ServerItem[]>([])
   const [probeTarget, setProbeTarget] = useState<ServerItem | null>(null)
@@ -219,6 +236,33 @@ export function AdminServers() {
   const [formExtra, setFormExtra] = useState<Record<string, string | boolean>>({})
   const [saving, setSaving] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<ServerItem | null>(null)
+
+  const refreshDiagnostics = async (signal?:AbortSignal) => {
+    const seq=++diagnosticEpoch.current
+    const [push,core]=await Promise.allSettled([
+      apiGet<Record<string,PushState>>('/api/admin/sb/sync-status',{signal}),
+      apiGet<VersionReport>('/api/admin/nodes/singbox',{signal}),
+    ])
+    if (signal?.aborted || seq!==diagnosticEpoch.current) return
+    if (push.status==='fulfilled') {
+      const rows=push.value||{}
+      setPushStates(rows)
+      setPushTickets(prev=>{
+        const pending={...prev}
+        for (const [id,ticket] of Object.entries(pending)) {
+          if ((rows[id]?.revision ?? 0)>=ticket.revision || Date.now()-ticket.requestedAt>180000) delete pending[Number(id)]
+        }
+        return pending
+      })
+    }
+    if (core.status==='fulfilled') setVersions(core.value)
+  }
+  useEffect(()=>{
+    const ctl=new AbortController()
+    void refreshDiagnostics(ctl.signal)
+    const timer=window.setInterval(()=>void refreshDiagnostics(ctl.signal),5000)
+    return ()=>{ctl.abort();window.clearInterval(timer)}
+  },[refresh])
 
   const load = async () => {
     const token = ++lastLoad.current
@@ -297,7 +341,7 @@ export function AdminServers() {
       setProbePollResult('')
       setProbeTarget(null)
       toast.success(`已提交「${target.name}」探针任务，等待服务器回报`)
-    } catch (e: any) { toast.error(e?.message || '启动探针任务失败') }
+    } catch (e: any) { toast.error(safeMachineFailure('probe',e?.message)) }
     finally { probeWriteLock.current = false; setProbeSubmitting(false) }
   }
 
@@ -718,7 +762,7 @@ export function AdminServers() {
                       <Button variant="outline" size="sm" onClick={() => openDNS(s)}>子域名</Button>
                       <Button variant="outline" size="sm" onClick={() => setConfirmOp({ s, kind: 'rebuild' })}>下发配置</Button>
                       <Button variant="outline" size="sm" disabled={updateBusy || version?.upgradable === false || version?.upgrading} onClick={() => setConfirmOp({ s, kind: 'upgrade' })}>
-                        <Terminal className="h-3.5 w-3.5" /> {compareCoreRelease(version?.version,versions?.current_release_version)===-1 ? '更新内核' : '安装/重装内核'}
+                        <Terminal className="h-3.5 w-3.5" /> 托管升级内核
                       </Button>
                       <Button variant="ghost" size="sm" onClick={() => openEdit(s)}>
                         <Edit3 className="h-3.5 w-3.5" /> 编辑
@@ -777,15 +821,19 @@ export function AdminServers() {
                       <div><dt>内核检测时间</dt><dd>{version?.checked_at ? fmtDateTime(version.checked_at) : '未记录'}</dd></div>
                       <div><dt>发布目标</dt><dd className="font-mono">{versions?.current_release_version || '未记录'}</dd></div>
                       {versions?.min_supported && <div><dt>最低兼容要求</dt><dd>{versions.min_supported}{version?.too_old?' · 低于兼容要求':''}</dd></div>}
-                      {version?.error || version?.upgrade_error ? <div><dt>检查结果</dt><dd className="text-[var(--status-warn)]">{version.error || version.upgrade_error}</dd></div> : null}
+                      {version?.error && <div><dt>版本检测</dt><dd><MachineFailure title="版本检测未通过" reason={safeMachineFailure('check',version.error)} at={version.checked_at}/></dd></div>}
                       {version?.version && <div><dt>能力标记</dt><dd>{[version.has_vision_framing_fix && 'Vision', version.has_transport_read_buffer_fix && 'WS / HTTPUpgrade', version.has_trojan_handshake_fix && 'Trojan'].filter(Boolean).join(' · ') || '未记录'}</dd></div>}
                     </dl>
+                    {!pushTickets[s.id] && pushStates[String(s.id)]?.state==='failed' && <MachineFailure title="配置下发失败" reason={safeMachineFailure('push',pushStates[String(s.id)].error)} recovered={pushStates[String(s.id)].recovery==='restored'} at={pushStates[String(s.id)].at} disabled={updateBusy||confirmBusy||s.enabled===false||pushScopeBlocked===s.id} onRetry={()=>setConfirmOp({s,kind:'retry-push'})}/>}
+                    {pushTickets[s.id] || pushStates[String(s.id)]?.state==='pending' || pushStates[String(s.id)]?.state==='running' ? <p className="text-xs text-muted-foreground" role="status">配置下发处理中，等待结果</p> : null}
+                    {pushScopeBlocked===s.id && <p className="text-xs text-muted-foreground">当前配置涉及多台机器，未发起单机重试。请到 <Link to="/admin/singbox">入站配置</Link> 的「出口链路拓扑」核对同步范围。</p>}
+                    {version?.upgrade_error && !version.upgrading && <MachineFailure title="内核升级失败" reason={safeMachineFailure('core',version.upgrade_error)} at={version.upgraded_at} disabled={updateBusy||confirmBusy||version.upgradable===false} onRetry={()=>setConfirmOp({s,kind:'upgrade',retry:true})}/>}
                   </div>
                 </article>
               })}
             </div>
           )}
-          {localVersion && <article className="sv88-local mt-3"><div><h3>{localVersion.name}<Badge variant="outline">本机</Badge></h3><small>{localVersion.version || '暂无版本记录'}{localVersion.checked_at ? ' · 检查于 ' + fmtDateTime(localVersion.checked_at) : ''}</small></div><div className="flex items-center gap-2"><Button size="sm" variant="outline" onClick={() => navigate('/admin/monitor/0')}>本机监控</Button><Button size="sm" variant="outline" disabled={updateBusy || localVersion.upgradable === false || localVersion.upgrading} onClick={() => setConfirmOp({ s: { id: 0, name: localVersion.name, host: '' }, kind: 'upgrade' })}>安装 / 更新内核</Button></div></article>}
+          {localVersion && <article className="sv88-local mt-3"><div><h3>{localVersion.name}<Badge variant="outline">本机</Badge></h3><small>{localVersion.version || '暂无版本记录'}{localVersion.checked_at ? ' · 检查于 ' + fmtDateTime(localVersion.checked_at) : ''}</small></div><div className="flex items-center gap-2"><Button size="sm" variant="outline" onClick={() => navigate('/admin/monitor/0')}>本机监控</Button><Button size="sm" variant="outline" disabled={updateBusy || localVersion.upgradable === false || localVersion.upgrading} onClick={() => setConfirmOp({ s: { id: 0, name: localVersion.name, host: '' }, kind: 'upgrade' })}>托管升级内核</Button></div></article>}
         </TabsContent>
 
         <TabsContent value="monitor" className="space-y-4">
@@ -952,7 +1000,7 @@ export function AdminServers() {
                     <p className="flex flex-wrap items-center gap-1.5">探针上报版本：<span className="font-mono">{m.probe_version || '尚未上报'}</span>{!probePending && probeEligible(m) && <UpgradeChip description={`探针上报版本 ${m.probe_version} 低于探针发布目标 ${m.probe_target_version}`}/>}</p>
                     {m.last_seen && <p>上报于 {fmtDateTime(m.last_seen)}</p>}
                     {m.probe_target_version && <p>探针更新目标：<span className="font-mono">{m.probe_target_version}</span></p>}
-                    {probePending ? <p role="status">探针任务已提交，正在等待安装结果。</p> : m.probe_upgrade_error ? <p role="alert">探针安装失败。请先检查服务器 SSH 状态及面板访问地址，再决定是否重试。</p> : m.probe_upgraded_at ? <p role="status">探针安装任务已完成，完成时间：{fmtDateTime(m.probe_upgraded_at)}。以最新上报确认版本和在线状态。</p> : null}
+                    {probePending ? <p role="status">探针任务已提交，正在等待安装结果。</p> : m.probe_upgrade_error ? <MachineFailure title="探针任务失败" reason={safeMachineFailure('probe',m.probe_upgrade_error)} at={m.probe_upgraded_at} disabled={updateBusy||probeSubmitting} onRetry={()=>setProbeTarget(m)}/> : m.probe_upgraded_at ? <p role="status">探针安装任务已完成，完成时间：{fmtDateTime(m.probe_upgraded_at)}。以最新上报确认版本和在线状态。</p> : null}
                   </div>}
                   <div className="qzmon-actions">
                     {selectedId == null && <Button size="sm" variant="outline" onClick={() => navigate(`/admin/monitor/${m.id}`)}>查看详情<ArrowRight size={14} /></Button>}
@@ -1096,20 +1144,36 @@ export function AdminServers() {
         finally { setConfirmBusy(false) }
       }} />
       <ConfirmDialog open={!!updateConfirm} onOpenChange={open=>{if(!open)setUpdateConfirm(null)}} title={`逐台更新 ${updateConfirm ? updateTypeLabel[updateConfirm.kind] : ''}？`} description={`本次更新全部符合条件的机器：${updateConfirm?.rows.map(row=>row.name).join('、')||''}。每台任务完成后才开始下一台；未确认时停止，可能短时影响连接或采集。`} onConfirm={executeUpdates}/>
-      <ConfirmDialog open={!!confirmOp} loading={confirmBusy} onOpenChange={(open) => !open && setConfirmOp(null)} title={confirmOp?.kind === 'rebuild' ? '下发服务器配置？' : '安装或重装内核？'} description={`目标：${confirmOp?.s.name ?? ''}。操作可能影响现有连接。`} onConfirm={async () => {
+      <ConfirmDialog open={!!confirmOp} loading={confirmBusy} onOpenChange={(open) => !open && setConfirmOp(null)} title={confirmOp?.kind === 'retry-push' ? '重试这台机器的配置下发？' : confirmOp?.retry ? '重试这台机器的内核升级？' : confirmOp?.kind === 'rebuild' ? '下发服务器配置？' : '托管升级内核？'} description={`目标：${confirmOp?.s.name ?? ''}。${confirmOp?.kind!=='upgrade'?'只重新读取当前已保存的配置，不回写旧表单。操作可能影响现有连接。':'仅适用于正在运行的默认托管内核，首次安装请使用部署文档中的安装脚本。升级可能短暂影响连接。'}`} onConfirm={async () => {
         if (!confirmOp) return
         setConfirmBusy(true)
         try {
           const { s, kind } = confirmOp
-          if (kind === 'rebuild') await apiPost(`/api/admin/servers/${s.id}/rebuild`)
-          else {
+          if (kind === 'retry-push' || kind === 'rebuild') {
+            const result=await apiPost<{queued?:number;ticket?:{epoch?:string;revision?:number}}>(`/api/admin/servers/${s.id}/rebuild/retry`,{})
+            if(result?.queued!==s.id || !result.ticket?.epoch || !Number.isSafeInteger(result.ticket?.revision) || !result.ticket?.revision) throw new Error('未确认队列')
+            setPushTickets(prev=>({...prev,[s.id]:{revision:result.ticket!.revision!,requestedAt:Date.now()}}))
+            setPushScopeBlocked(null)
+            void refreshDiagnostics()
+          } else {
             const result=await apiPost<{started?:boolean}>(`/api/admin/nodes/${s.id}/singbox/upgrade`)
             if(result?.started!==true) throw new Error('未确认启动内核任务，请刷新核对再重试。')
             void load()
           }
           setConfirmOp(null)
           toast.success(`已向「${s.name}」提交请求`)
-        } catch (e: any) { toast.error(e?.message || '操作失败') }
+        } catch (e: any) {
+          if (confirmOp.kind!=='upgrade' && e?.status===409) {
+            const known=['中转链路联动开启，不能单台重试。请到链路拓扑核对影响范围后重新同步。','该机器已在下发队列中，请等待本次完成。','请先启用这台服务器再重试。']
+            if(e?.message===known[0]) setPushScopeBlocked(confirmOp.s.id)
+            setConfirmOp(null)
+            toast.error(known.includes(e?.message) ? e.message : '无法单独重试该机器。请刷新状态后核对。')
+            void refreshDiagnostics()
+          } else {
+            toast.error(safeMachineFailure(confirmOp.kind==='upgrade'?'core':'push',e?.message))
+            void refreshDiagnostics()
+          }
+        }
         finally { setConfirmBusy(false) }
       }} />
       <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>

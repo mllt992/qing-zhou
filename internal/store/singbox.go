@@ -40,6 +40,7 @@ type SbTls struct {
 
 // SbInbound is a native sing-box server inbound owned by 轻舟.
 type SbInbound struct {
+	Revision   int64  `json:"revision"`
 	ID         int64  `json:"id"`
 	ServerID   int64  `json:"server_id"`
 	Type       string `json:"type"`
@@ -279,7 +280,7 @@ func (s *Store) resolveTlsBlock(tlsID int64, tag string, tlsCache map[int64]*SbT
 // ---- sb_inbounds ----
 
 func (s *Store) ListSbInbounds() ([]*SbInbound, error) {
-	rows, err := s.db.Query(`SELECT id, server_id, type, tag, listen, listen_port, tls_id, options, enabled, sort_order, upstream_inbound_id, relay_secret, egress_id, upstream_broken, created_at, updated_at
+	rows, err := s.db.Query(`SELECT id, server_id, type, tag, listen, listen_port, tls_id, options, enabled, sort_order, upstream_inbound_id, relay_secret, egress_id, upstream_broken, created_at, updated_at, revision
 		FROM sb_inbounds ORDER BY sort_order, id`)
 	if err != nil {
 		return nil, err
@@ -289,7 +290,7 @@ func (s *Store) ListSbInbounds() ([]*SbInbound, error) {
 	for rows.Next() {
 		var n SbInbound
 		var enabled, broken int
-		if err := rows.Scan(&n.ID, &n.ServerID, &n.Type, &n.Tag, &n.Listen, &n.ListenPort, &n.TlsID, &n.Options, &enabled, &n.SortOrder, &n.UpstreamInboundID, &n.RelaySecret, &n.EgressID, &broken, &n.CreatedAt, &n.UpdatedAt); err != nil {
+		if err := rows.Scan(&n.ID, &n.ServerID, &n.Type, &n.Tag, &n.Listen, &n.ListenPort, &n.TlsID, &n.Options, &enabled, &n.SortOrder, &n.UpstreamInboundID, &n.RelaySecret, &n.EgressID, &broken, &n.CreatedAt, &n.UpdatedAt, &n.Revision); err != nil {
 			return nil, err
 		}
 		n.Enabled = enabled == 1
@@ -302,8 +303,8 @@ func (s *Store) ListSbInbounds() ([]*SbInbound, error) {
 func (s *Store) GetSbInbound(id int64) (*SbInbound, error) {
 	var n SbInbound
 	var enabled, broken int
-	err := s.db.QueryRow(`SELECT id, server_id, type, tag, listen, listen_port, tls_id, options, enabled, sort_order, upstream_inbound_id, relay_secret, egress_id, upstream_broken, created_at, updated_at
-		FROM sb_inbounds WHERE id=?`, id).Scan(&n.ID, &n.ServerID, &n.Type, &n.Tag, &n.Listen, &n.ListenPort, &n.TlsID, &n.Options, &enabled, &n.SortOrder, &n.UpstreamInboundID, &n.RelaySecret, &n.EgressID, &broken, &n.CreatedAt, &n.UpdatedAt)
+	err := s.db.QueryRow(`SELECT id, server_id, type, tag, listen, listen_port, tls_id, options, enabled, sort_order, upstream_inbound_id, relay_secret, egress_id, upstream_broken, created_at, updated_at, revision
+		FROM sb_inbounds WHERE id=?`, id).Scan(&n.ID, &n.ServerID, &n.Type, &n.Tag, &n.Listen, &n.ListenPort, &n.TlsID, &n.Options, &enabled, &n.SortOrder, &n.UpstreamInboundID, &n.RelaySecret, &n.EgressID, &broken, &n.CreatedAt, &n.UpdatedAt, &n.Revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -318,8 +319,8 @@ func (s *Store) GetSbInbound(id int64) (*SbInbound, error) {
 func (s *Store) GetSbInboundByTag(tag string) (*SbInbound, error) {
 	var n SbInbound
 	var enabled, broken int
-	err := s.db.QueryRow(`SELECT id, server_id, type, tag, listen, listen_port, tls_id, options, enabled, sort_order, upstream_inbound_id, relay_secret, egress_id, upstream_broken, created_at, updated_at
-		FROM sb_inbounds WHERE tag=?`, tag).Scan(&n.ID, &n.ServerID, &n.Type, &n.Tag, &n.Listen, &n.ListenPort, &n.TlsID, &n.Options, &enabled, &n.SortOrder, &n.UpstreamInboundID, &n.RelaySecret, &n.EgressID, &broken, &n.CreatedAt, &n.UpdatedAt)
+	err := s.db.QueryRow(`SELECT id, server_id, type, tag, listen, listen_port, tls_id, options, enabled, sort_order, upstream_inbound_id, relay_secret, egress_id, upstream_broken, created_at, updated_at, revision
+		FROM sb_inbounds WHERE tag=?`, tag).Scan(&n.ID, &n.ServerID, &n.Type, &n.Tag, &n.Listen, &n.ListenPort, &n.TlsID, &n.Options, &enabled, &n.SortOrder, &n.UpstreamInboundID, &n.RelaySecret, &n.EgressID, &broken, &n.CreatedAt, &n.UpdatedAt, &n.Revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -329,11 +330,43 @@ func (s *Store) GetSbInboundByTag(tag string) (*SbInbound, error) {
 }
 
 func (s *Store) SaveSbInbound(n *SbInbound) (int64, error) {
+	return s.saveSbInbound(n, 0)
+}
+
+var ErrSbInboundRevision = errors.New("入站配置已被其他操作修改")
+
+// SaveSbInboundAtRevision protects operator submissions without changing
+// unrestricted callers of the existing internal store API.
+func (s *Store) SaveSbInboundAtRevision(n *SbInbound, revision int64) (int64, error) {
+	if n.ID == 0 || revision <= 0 {
+		return n.ID, ErrSbInboundRevision
+	}
+	return s.saveSbInbound(n, revision)
+}
+
+func (s *Store) saveSbInbound(n *SbInbound, revision int64) (int64, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return n.ID, err
 	}
 	defer tx.Rollback()
+	if revision > 0 {
+		// The conditional first write obtains the SQLite write lock before any
+		// snapshot reads. A mismatch has no side effects, including no rename
+		// cascade or scheduling; a later rollback also releases the revision.
+		res, err := tx.Exec(`UPDATE sb_inbounds SET revision=revision+1 WHERE id=? AND revision=?`, n.ID, revision)
+		if err != nil {
+			return n.ID, err
+		}
+		count, err := res.RowsAffected()
+		if err != nil {
+			return n.ID, err
+		}
+		if count != 1 {
+			return n.ID, ErrSbInboundRevision
+		}
+	}
+
 	now := time.Now().Unix()
 	if n.Options == "" {
 		n.Options = "{}"

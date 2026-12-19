@@ -1589,6 +1589,7 @@ func (a *API) handleAdminListSbInbounds(w http.ResponseWriter, r *http.Request) 
 	for _, n := range list {
 		credentials, accounts := inboundCredentialStats(usersByTag[n.Tag])
 		m := map[string]interface{}{
+			"revision":            n.Revision,
 			"id":                  n.ID,
 			"server_id":           n.ServerID,
 			"type":                n.Type,
@@ -1651,8 +1652,15 @@ func (a *API) handleAdminReorderSbInbounds(w http.ResponseWriter, r *http.Reques
 
 var sbInboundTypes = map[string]bool{"vless": true, "hysteria2": true, "tuic": true, "trojan": true, "vmess": true, "shadowsocks": true, "anytls": true, "hysteria": true, "mixed": true}
 
+func legacyInboundToggle(fields map[string]json.RawMessage) bool {
+	_, enabled := fields["enabled"]
+	return enabled && len(fields) == 1
+}
+
 func (a *API) handleAdminSaveSbInbound(w http.ResponseWriter, r *http.Request) {
 	var n store.SbInbound
+	var revision int64
+	var fields map[string]json.RawMessage
 	// On update, decode onto the stored row. SaveSbInbound writes every column,
 	// including relay_secret — which is json:"-" and therefore CANNOT come from
 	// the client. Decoding into a zero value blanked it on every save, including
@@ -1667,11 +1675,41 @@ func (a *API) handleAdminSaveSbInbound(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		n = *cur
+		revision = cur.Revision
 	}
-	if err := json.NewDecoder(r.Body).Decode(&n); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(&fields); err != nil || fields == nil {
 		fail(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
+	if revision > 0 {
+		if raw, exists := fields["revision"]; exists {
+			var expected int64
+			if json.Unmarshal(raw, &expected) != nil || expected <= 0 {
+				fail(w, http.StatusBadRequest, "入站版本无效，请重新打开编辑")
+				return
+			}
+			if expected != revision {
+				fail(w, http.StatusConflict, "入站配置已更新。草稿未保存，请对照最新配置后再修改。")
+				return
+			}
+		} else if !legacyInboundToggle(fields) && (r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Mode") != "" || r.Header.Get("Sec-Fetch-Site") != "") {
+			// An already-open pre-upgrade browser cannot provide a revision.
+			// Retain the historical contract for external clients without
+			// browser metadata and for the old one-field enable/disable UI.
+			fail(w, http.StatusPreconditionRequired, "请刷新页面并重新打开入站编辑，避免覆盖新配置。")
+			return
+		}
+	}
+	delete(fields, "revision")
+	raw, _ := json.Marshal(fields)
+	if err := json.Unmarshal(raw, &n); err != nil {
+		fail(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	if revision == 0 {
+		n.ID = 0
+	} // A create request must never update an existing ID.
+
 	n.Type = strings.TrimSpace(n.Type)
 	n.Tag = strings.TrimSpace(n.Tag)
 	if !sbInboundTypes[n.Type] {
@@ -1783,8 +1821,18 @@ func (a *API) handleAdminSaveSbInbound(w http.ResponseWriter, r *http.Request) {
 			oldUpstream = prev.UpstreamInboundID
 		}
 	}
-	newID, err := a.st.SaveSbInbound(&n)
+	var newID int64
+	var err error
+	if revision > 0 {
+		newID, err = a.st.SaveSbInboundAtRevision(&n, revision)
+	} else {
+		newID, err = a.st.SaveSbInbound(&n)
+	}
 	if err != nil {
+		if errors.Is(err, store.ErrSbInboundRevision) {
+			fail(w, http.StatusConflict, "入站配置已更新。草稿未保存，请对照最新配置后再修改。")
+			return
+		}
 		if failRelayTopology(w, err) {
 			return
 		}
