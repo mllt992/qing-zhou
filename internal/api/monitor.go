@@ -13,8 +13,8 @@ import (
 
 	"qingzhou/internal/idgen"
 	"qingzhou/internal/intervalcfg"
+	"qingzhou/internal/probeversion"
 	"qingzhou/internal/store"
-	"qingzhou/internal/version"
 )
 
 // ---- Agent report (public, token-authenticated) ----
@@ -327,15 +327,14 @@ func (a *API) handleMonitorServers(w http.ResponseWriter, r *http.Request) {
 		if sv.ProbeEnabled {
 			m = latest[sv.ID]
 		}
-		probeVersion := ""
-		if m != nil {
-			probeVersion = m.ProbeVersion
+		probeVersion, probeTarget := "", ""
+		if sv.ID != store.LocalNodeID {
+			probeTarget = probeversion.Current
+			if m != nil {
+				probeVersion = m.ProbeVersion
+			}
 		}
-		if sv.ID == store.LocalNodeID {
-			probeVersion = version.Current()
-		}
-		probeOutdated := sv.ID != store.LocalNodeID && sv.ProbeEnabled && m != nil &&
-			(probeVersion == "" || (!version.IsDev() && version.Compare(probeVersion, version.Current()) < 0))
+		probeOutdated := sv.ProbeEnabled && probeversion.Outdated(probeVersion)
 		probeJob := probeJobs[sv.ID]
 		var dl *int
 		if sv.ExpiryDate > 0 {
@@ -354,7 +353,7 @@ func (a *API) handleMonitorServers(w http.ResponseWriter, r *http.Request) {
 			ProbeEnabled:          sv.ProbeEnabled,
 			ProbeToken:            sv.ProbeToken,
 			ProbeVersion:          probeVersion,
-			ProbeTarget:           version.Current(),
+			ProbeTarget:           probeTarget,
 			ProbeOutdated:         probeOutdated,
 			ProbeUpgrading:        probeJob.Running,
 			ProbeUpgradeError:     probeJob.Error,

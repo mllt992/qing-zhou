@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"qingzhou/internal/probeversion"
 	"qingzhou/internal/store"
 	"qingzhou/internal/version"
 )
@@ -69,7 +70,7 @@ func TestLocalNodeAppearsInMonitorList(t *testing.T) {
 			PublicVisible  bool   `json:"public_visible"`
 			HomeVisibility string `json:"home_visibility"`
 			Status         string `json:"status"`
-			Metrics       *struct {
+			Metrics        *struct {
 				CPUPercent float64 `json:"cpu_percent"`
 			} `json:"metrics"`
 		} `json:"data"`
@@ -98,7 +99,7 @@ func TestLocalNodeAppearsInMonitorList(t *testing.T) {
 	}
 }
 
-func TestMonitorListMarksLegacyProbeForUpgrade(t *testing.T) {
+func TestMonitorListUsesIndependentProbeVersion(t *testing.T) {
 	a, st := newNodeUpgradeAPI(t)
 	id, err := st.CreateServer(store.Server{Name: "old-probe", Host: "192.0.2.11", ProbeEnabled: true, Enabled: true})
 	if err != nil {
@@ -128,17 +129,25 @@ func TestMonitorListMarksLegacyProbeForUpgrade(t *testing.T) {
 		return row{}
 	}
 
-	legacy := list()
-	if !legacy.ProbeOutdated || legacy.ProbeVersion != "" || legacy.ProbeTarget != version.Current() {
-		t.Fatalf("legacy probe state = %+v, want blank version marked outdated against %q", legacy, version.Current())
+	panelVersion := version.Version
+	version.Version = "v0.5.99"
+	t.Cleanup(func() { version.Version = panelVersion })
+	if legacy := list(); legacy.ProbeOutdated || legacy.ProbeVersion != "" || legacy.ProbeTarget != probeversion.Current {
+		t.Fatalf("unknown probe state = %+v", legacy)
 	}
-
-	if err := st.InsertMetrics(id, store.ServerMetrics{CPUPercent: 11, ProbeVersion: version.Current()}); err != nil {
-		t.Fatal(err)
-	}
-	current := list()
-	if current.ProbeOutdated || current.ProbeVersion != version.Current() {
-		t.Fatalf("current probe state = %+v, want current", current)
+	for i, tc := range []struct {
+		observed string
+		want     bool
+	}{
+		{probeversion.Current, false}, {"v0.5.9", true}, {"unknown", false}, {"v0.5.11", false}, {"v0.5.9-rc", false},
+	} {
+		if err := st.InsertMetrics(id, store.ServerMetrics{CPUPercent: 11, ProbeVersion: tc.observed, Ts: time.Now().Unix() + int64(i) + 1}); err != nil {
+			t.Fatal(err)
+		}
+		got := list()
+		if got.ProbeOutdated != tc.want || got.ProbeVersion != tc.observed || got.ProbeTarget != probeversion.Current {
+			t.Fatalf("reported %q -> %+v, want outdated=%v", tc.observed, got, tc.want)
+		}
 	}
 }
 

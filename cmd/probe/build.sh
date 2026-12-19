@@ -8,8 +8,7 @@ DIST_DIR="$SCRIPT_DIR/dist"
 mkdir -p "$DIST_DIR"
 
 echo "Building probe agent..."
-VERSION="${VERSION:-dev}"
-LDFLAGS="-s -w -X qingzhou/internal/version.Version=${VERSION}"
+LDFLAGS="-s -w"
 GOOS=linux GOARCH=amd64 go build -ldflags="$LDFLAGS" -o "$DIST_DIR/probe-linux-amd64" "$SCRIPT_DIR/"
 GOOS=linux GOARCH=arm64 go build -ldflags="$LDFLAGS" -o "$DIST_DIR/probe-linux-arm64" "$SCRIPT_DIR/"
 

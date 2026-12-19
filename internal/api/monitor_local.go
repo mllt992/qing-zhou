@@ -9,7 +9,6 @@ import (
 	"qingzhou/internal/intervalcfg"
 	"qingzhou/internal/store"
 	"qingzhou/internal/sysmetrics"
-	"qingzhou/internal/version"
 )
 
 // The panel's own machine is a machine too. Watching it used to mean adding a
@@ -65,8 +64,7 @@ func (a *API) StartLocalMetrics(ctx context.Context) {
 			case <-t.C:
 				m := sampler.Sample()
 				if err := a.st.InsertMetrics(store.LocalNodeID, store.ServerMetrics{
-					ProbeVersion: version.Current(),
-					CPUPercent:   m.CPUPercent, MemUsed: m.MemUsed, MemTotal: m.MemTotal,
+					CPUPercent: m.CPUPercent, MemUsed: m.MemUsed, MemTotal: m.MemTotal,
 					SwapUsed: m.SwapUsed, SwapTotal: m.SwapTotal,
 					DiskUsed: m.DiskUsed, DiskTotal: m.DiskTotal,
 					NetRx: m.NetRx, NetTx: m.NetTx,

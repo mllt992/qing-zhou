@@ -4,9 +4,9 @@ name: release
 #
 # Workflow: author the release in the GitHub UI (write the changelog in the
 # body, pick the tag, publish) — this job then builds the panel + probe for
-# each arch, injects the tag as the binary version, and uploads them as release
-# assets. GitHub computes each asset's sha256 digest automatically, which the
-# in-panel updater verifies before installing.
+# each arch, injects the tag only into the panel, and uploads the binaries as
+# release assets. The probe uses its own version in internal/probeversion.
+# GitHub computes the asset digests, which the in-panel updater verifies.
 #
 # The panel's "在线更新" page reads the latest release via the GitHub API, so
 # the version baked in here must match the release tag for the comparison to
@@ -124,7 +124,7 @@ jobs:
             echo "== panel linux/$arch =="
             GOOS=linux GOARCH=$arch go build -ldflags "$LDFLAGS" -o "out/qingzhou-linux-$arch" .
             echo "== probe linux/$arch =="
-            GOOS=linux GOARCH=$arch go build -ldflags "-s -w -X qingzhou/internal/version.Version=${TAG}" -o "out/probe-linux-$arch" ./cmd/probe
+            GOOS=linux GOARCH=$arch go build -ldflags "-s -w" -o "out/probe-linux-$arch" ./cmd/probe
           done
           ls -lh out
 
