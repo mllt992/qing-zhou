@@ -43,16 +43,89 @@ interface PackageStat {
   active_users?: number
 }
 
-interface UsageRow {
-  id?: number
-  name: string
-  up: number
-  down: number
-  total: number
-  billable_total?: number
-  unallocated?: boolean
+type Dimension = 'users' | 'packages' | 'nodes' | 'machines'
+type Period = '7d' | '30d' | '90d' | 'all' | 'custom'
+interface UsageDay { date: string; up: number; down: number }
+interface UsageTotal { user_id: number; username: string; package_id: number; package_name: string; up: number; down: number }
+interface UsageReport {
+  mode: 'window' | 'lifetime'
+  from: string
+  to: string
+  coverage: { first: string; last: string }
+  by_user: UsageTotal[]
+  by_package: UsageTotal[]
+  series: Array<{ user_id: number; username: string; days: UsageDay[] }>
+  total_series: UsageDay[]
 }
-
+interface MachineUsageResponse {
+  report: { up: number; down: number; coverage_start: number; coverage_end: number; days: UsageDay[] }
+  from: number
+  to: number
+  retention_days: number
+}
+interface UsageRow { id: number; name: string; up: number; down: number; total: number; unallocated?: boolean }
+interface Line { name: string; days: UsageDay[] }
+interface UsageView { rows: UsageRow[]; lines: Line[]; daily: UsageDay[]; range: string; coverage: string; note?: string }
+const joinDate = (from?: string, to?: string) => `${from || '起点未设'} 至 ${to || '统计当前日'}`
+const usageOptions = (values: Array<{ id: number; name?: string; username?: string }>) =>
+  values.map((item) => ({ value: String(item.id), label: item.username || item.name || `#${item.id}` }))
+const seriesColor = ['#4a6779', '#816858', '#657c6d', '#856671', '#596887', '#776e42']
+function summarize(rows: UsageRow[]) {
+  return rows.reduce((total, row) => ({ up: total.up + row.up, down: total.down + row.down }), { up: 0, down: 0 })
+}
+function aggregatePackages(list: UsageTotal[]): UsageRow[] {
+  const totals = new Map<number, UsageRow>()
+  for (const rec of list) {
+    const r = totals.get(rec.package_id) || {
+      id: rec.package_id, name: rec.package_name || `#${rec.package_id}`, up: 0, down: 0, total: 0, unallocated: rec.package_id === -1,
+    }
+    r.up += Number(rec.up)
+    r.down += Number(rec.down)
+    r.total = r.up + r.down
+    totals.set(r.id, r)
+  }
+  return [...totals.values()]
+}
+function addRecordedDays(lines: Line[]): UsageDay[] {
+  const totals = new Map<string, UsageDay>()
+  for (const line of lines) for (const d of line.days) {
+    const day = totals.get(d.date) ?? { date: d.date, up: 0, down: 0 }
+    day.up += Number(d.up)
+    day.down += Number(d.down)
+    totals.set(d.date, day)
+  }
+  return [...totals.values()].sort((a, b) => a.date.localeCompare(b.date))
+}
+function AnalysisChart({ lines }: { lines: Line[] }) {
+  const dates = [...new Set(lines.flatMap((line) => line.days.map((day) => day.date)))].sort()
+  if (!dates.length) return <p className="py-3 text-xs text-muted-foreground">暂无逐日记录。</p>
+  const time = (value: string) => Date.parse(value + 'T00:00:00Z')
+  const origin = time(dates[0])
+  const span = Math.max(86_400_000, time(dates[dates.length - 1]) - origin)
+  const peak = lines.reduce((max, line) => line.days.reduce((m, d) => Math.max(m, Number(d.up) + Number(d.down)), max), 1)
+  return <div className="space-y-1">
+    <div className="text-xs text-muted-foreground">流量（{fmtBytes(peak)}）</div>
+    <svg viewBox="0 0 700 110" preserveAspectRatio="none" className="h-28 w-full" role="img" aria-label="已记录每日流量对比">
+      {[10, 55, 100].map((y) => <path key={y} d={`M 4 ${y} H 696`} fill="none" stroke="var(--border)" />)}
+      {lines.map((line, i) => {
+        const days = [...line.days].sort((a, b) => a.date.localeCompare(b.date))
+        return <g key={line.name} aria-label={line.name} style={{ color: seriesColor[i % seriesColor.length] }}>
+          {days.map((day, j) => {
+            const x = 8 + (time(day.date) - origin) / span * 684
+            const y = 100 - (Number(day.up) + Number(day.down)) / peak * 88
+            const prev = days[j - 1]
+            return <g key={day.date}>
+              {prev && time(day.date) - time(prev.date) === 86_400_000 && <line x1={8 + (time(prev.date) - origin) / span * 684} y1={100 - (Number(prev.up) + Number(prev.down)) / peak * 88} x2={x} y2={y} stroke="currentColor" strokeWidth="1.8" vectorEffect="non-scaling-stroke" />}
+              <circle cx={x} cy={y} r={2.4} fill="currentColor"><title>{`${line.name} · ${day.date} · ${fmtBytes(Number(day.up) + Number(day.down))}`}</title></circle>
+            </g>
+          })}
+        </g>
+      })}
+    </svg>
+    <div className="flex justify-between text-xs text-muted-foreground"><span>{dates[0]}</span><span>{dates[dates.length - 1]}</span></div>
+    <ul className="flex flex-wrap gap-x-3 gap-y-1 text-xs">{lines.map((line, i) => <li key={line.name} className="inline-flex items-center gap-1"><span className="size-2 rounded-sm" style={{ backgroundColor: seriesColor[i % seriesColor.length] }} aria-hidden="true" />{line.name}</li>)}</ul>
+  </div>
+}
 export function AdminOverview() {
   const navigate = useNavigate()
   const [tab, setTab] = useState<'overview' | 'analysis'>('overview')
@@ -67,19 +140,22 @@ export function AdminOverview() {
   const [error, setError] = useState('')
 
   // 用量分析筛选
-  const [period, setPeriod] = useState<'7d' | '30d' | '90d' | 'all' | 'custom'>('7d')
+  const [period, setPeriod] = useState<Period>('30d')
   const [startDate, setStartDate] = useState('')
   const [endDate, setEndDate] = useState('')
   const [keyword, setKeyword] = useState('')
   const [selectedUsers, setSelectedUsers] = useState<string[]>([])
   const [selectedMachines, setSelectedMachines] = useState<string[]>([])
   const [selectedPackages, setSelectedPackages] = useState<string[]>([])
-  const [dimension, setDimension] = useState<'users' | 'packages' | 'machines'>('users')
+  const [dimension, setDimension] = useState<Dimension>('users')
 
   const [userOpts, setUserOpts] = useState<MultiOption[]>([])
   const [machineOpts, setMachineOpts] = useState<MultiOption[]>([])
   const [packageOpts, setPackageOpts] = useState<MultiOption[]>([])
-  const [usageRows, setUsageRows] = useState<UsageRow[]>([])
+  const [usageView, setUsageView] = useState<UsageView | null>(null)
+  const [usageError, setUsageError] = useState('')
+  const [usageRetry, setUsageRetry] = useState(0)
+  const [usageSort, setUsageSort] = useState<'total' | 'up' | 'down'>('total')
   const [usageLoading, setUsageLoading] = useState(false)
 
   const loadOverview = async (r: '7d' | '30d' = ovRange) => {
@@ -93,9 +169,9 @@ export function AdminOverview() {
         apiList<any>(`/api/admin/stats/traffic?range=${r}`),
         apiList<any>('/api/admin/monitor/servers'),
         apiList<any>('/api/admin/monitor/alerts?unread=1'),
-        apiList<any>('/api/admin/users'),
+        apiList<{ id: number; username: string }>('/api/admin/stats/usage/users?limit=500'),
         apiList<any>('/api/admin/servers'),
-        apiList<any>('/api/admin/packages'),
+        apiList<{ id: number; name: string }>('/api/admin/stats/usage/packages'),
       ])
       if (ov.status === 'fulfilled') setOverview(ov.value || {})
       else throw ov.reason
@@ -113,13 +189,13 @@ export function AdminOverview() {
       }
       if (al.status === 'fulfilled') setAlerts(al.value)
       if (us.status === 'fulfilled') {
-        setUserOpts(us.value.map((u: any) => ({ value: String(u.id), label: u.username })))
+        setUserOpts(usageOptions(us.value))
       }
       if (srvs.status === 'fulfilled') {
         setMachineOpts(srvs.value.map((s: any) => ({ value: String(s.id), label: s.name })))
       }
       if (pkgList.status === 'fulfilled') {
-        setPackageOpts(pkgList.value.map((p: any) => ({ value: String(p.id), label: p.name })))
+        setPackageOpts(usageOptions(pkgList.value))
       }
     } catch (e: any) {
       setError(e?.message || '加载运营工作台失败')
@@ -128,71 +204,127 @@ export function AdminOverview() {
     }
   }
 
-  const loadUsage = async () => {
-    setUsageLoading(true)
-    try {
-      const params = new URLSearchParams()
-      if (period === 'custom') {
-        if (startDate) params.set('start', startDate)
-        if (endDate) params.set('end', endDate)
-      } else if (period !== 'all') {
-        params.set('range', period)
-      }
-      if (selectedUsers.length) params.set('user_ids', selectedUsers.join(','))
-      if (selectedMachines.length) params.set('server_ids', selectedMachines.join(','))
-      if (selectedPackages.length) params.set('package_ids', selectedPackages.join(','))
-
-      const endpoint =
-        dimension === 'users'
-          ? '/api/admin/stats/usage/users'
-          : dimension === 'packages'
-            ? '/api/admin/stats/usage/packages'
-            : '/api/admin/stats/usage/machine'
-
-      const res = await apiGet<any>(`${endpoint}?${params.toString()}`)
-      const rawList: any[] = Array.isArray(res)
-        ? res
-        : res?.rows || res?.items || res?.users || res?.packages || res?.machines || res?.sources || []
-      setUsageRows(
-        rawList.map((r) => ({
-          id: r.id ?? r.user_id ?? r.package_id ?? r.server_id,
-          name: r.name || r.username || r.package_name || r.server_name || '未归因',
-          up: Number(r.up || 0),
-          down: Number(r.down || 0),
-          total: Number(r.total ?? (r.up || 0) + (r.down || 0)),
-          billable_total: r.billable_total,
-          unallocated: Boolean(r.unallocated),
-        })),
-      )
-    } catch {
-      setUsageRows([])
-    } finally {
-      setUsageLoading(false)
-    }
-  }
+  const usageLimitation = period === 'custom' && (!startDate || !endDate || startDate > endDate)
+    ? '请选择有效的起止日期，结束日期不能早于开始日期。'
+    : dimension === 'nodes'
+      ? '现有用量接口未记录逻辑节点的历史扣量，不能用机器流量代替节点流量。'
+      : dimension === 'machines' && (period !== '7d' && period !== '30d')
+        ? '机器逐用户采样目前只支持近 7 天、近 30 天，请切换时间范围。'
+        : dimension === 'machines' && (selectedUsers.length || selectedPackages.length)
+          ? '机器统计目前不支持与用户或套餐筛选做交集，清除此两项后再查看机器。'
+          : dimension === 'machines' && (selectedMachines.length === 0 || selectedMachines.length > 8)
+            ? '请选择 1 至 8 台机器比较采样。'
+            : dimension !== 'machines' && selectedMachines.length
+              ? '机器采样不等于业务扣量。清除机器筛选后可查看用户或套餐统计。'
+              : selectedUsers.length > 100 || selectedPackages.length > 100
+                ? '一次最多比较 100 个用户或套餐，请缩小选项范围。'
+                : ''
 
   useEffect(() => {
     loadOverview(ovRange)
   }, [ovRange]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (tab === 'analysis') loadUsage()
-  }, [tab, period, startDate, endDate, selectedUsers, selectedMachines, selectedPackages, dimension]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (tab !== 'analysis' || usageLimitation) return
+    const request = new AbortController()
+    const options = { signal: request.signal }
+    setUsageLoading(true)
+    setUsageView(null)
+    setUsageError('')
+    const run = async (): Promise<UsageView> => {
+      if (dimension === 'machines') {
+        const settled = await Promise.allSettled(selectedMachines.map((id) => {
+          const params = new URLSearchParams({ server: id, days: period === '7d' ? '7' : '30' })
+          return apiGet<MachineUsageResponse>(`/api/admin/stats/usage/machine?${params}`, options)
+        }))
+        const rows: UsageRow[] = []
+        const lines: Line[] = []
+        let firstResponse: MachineUsageResponse | undefined
+        let failed = 0
+        let noSamples = 0
+        const dayOf = (value: number) => new Date(value * 1000).toLocaleDateString('sv-SE')
+        settled.forEach((res, i) => {
+          if (res.status !== 'fulfilled' || !res.value?.report) { failed++; return }
+          firstResponse ||= res.value
+          const { report } = res.value
+          if (!report.coverage_start) { noSamples++; return }
+          const id = selectedMachines[i]
+          const name = machineOpts.find((option) => option.value === id)?.label || `#${id}`
+          const up = Number(report.up)
+          const down = Number(report.down)
+          rows.push({ id: Number(id), name, up, down, total: up + down })
+          lines.push({ name, days: report.days || [] })
+        })
+        if (!firstResponse) throw new Error('读取机器用量失败')
+        return {
+          rows, lines, daily: addRecordedDays(lines),
+          range: joinDate(dayOf(firstResponse.from), dayOf(firstResponse.to)),
+          coverage: `机器用户归因采样保留 ${firstResponse.retention_days} 天，不是网卡或厂商计费数据。`,
+          note: [failed ? `${failed} 台读取失败` : '', noSamples ? `${noSamples} 台无采样` : ''].filter(Boolean).join('；'),
+        }
+      }
+
+      const params = new URLSearchParams({ preset: period === 'all' ? 'total' : period })
+      if (period === 'custom') { params.set('from', startDate); params.set('to', endDate) }
+      if (selectedUsers.length) params.set('users', selectedUsers.join(','))
+      if (selectedPackages.length) params.set('packages', selectedPackages.join(','))
+      const report = await apiGet<UsageReport>(`/api/admin/stats/usage?${params}`, options)
+      if (!report || !Array.isArray(report.by_user) || !Array.isArray(report.by_package) || !Array.isArray(report.total_series)) {
+        throw new Error('用量接口未返回完整报表')
+      }
+      const rows = dimension === 'users'
+        ? report.by_user.map((r) => ({ id: r.user_id, name: r.username || `#${r.user_id}`, up: Number(r.up), down: Number(r.down), total: Number(r.up) + Number(r.down) }))
+        : aggregatePackages(report.by_package)
+      let lines: Line[] = [{ name: '筛选范围合计', days: report.total_series }]
+      let note: string | undefined
+      if (dimension === 'users' && selectedUsers.length) {
+        const series = (report.series || []).filter((line) => selectedUsers.includes(String(line.user_id))).slice(0, 6)
+        if (series.length) lines = series.map((line) => ({ name: line.username || `#${line.user_id}`, days: line.days }))
+        if (selectedUsers.length > 6) note = '曲线最多显示前 6 位有记录的用户，排行保留全部筛选结果。'
+      }
+      if (dimension === 'packages' && selectedPackages.length > 1 && selectedPackages.length <= 6) {
+        const perPlan = await Promise.allSettled(selectedPackages.map((id) => {
+          const one = new URLSearchParams(params)
+          one.set('packages', id)
+          return apiGet<UsageReport>(`/api/admin/stats/usage?${one}`, options)
+        }))
+        const planLines = perPlan.flatMap((result, i) => result.status === 'fulfilled' && Array.isArray(result.value?.total_series)
+          ? [{ name: packageOpts.find((option) => option.value === selectedPackages[i])?.label || `#${selectedPackages[i]}`, days: result.value.total_series }] : [])
+        if (planLines.length) lines = planLines
+        if (planLines.length !== selectedPackages.length) note = '部分套餐曲线读取失败，排行仍显示服务端汇总结果。'
+      } else if (dimension === 'packages' && selectedPackages.length > 6) {
+        note = '选中超过 6 个套餐时绘制合计曲线，排行保留全部筛选结果。'
+      }
+      const coverage = report.coverage?.first && report.coverage?.last
+        ? `逐日记录覆盖：${joinDate(report.coverage.first, report.coverage.last)}；缺采样不按零计。按服务端统计日。`
+        : '暂无逐日记录覆盖信息。'
+      return { rows, lines, daily: report.total_series, range: report.mode === 'lifetime' ? '累计扣量；曲线仅显示已有逐日记录' : joinDate(report.from, report.to), coverage, note }
+    }
+    void run().then((data) => {
+      if (!request.signal.aborted) setUsageView(data)
+    }).catch((e: unknown) => {
+      if (!request.signal.aborted) setUsageError(e instanceof Error ? e.message : '读取用量失败')
+    }).finally(() => {
+      if (!request.signal.aborted) setUsageLoading(false)
+    })
+    return () => request.abort()
+  }, [tab, period, startDate, endDate, selectedUsers, selectedMachines, selectedPackages, dimension, usageLimitation, usageRetry, machineOpts, packageOpts])
 
   const filteredUsage = useMemo(() => {
-    const q = keyword.trim().toLowerCase()
-    if (!q) return usageRows
-    return usageRows.filter((r) => r.name.toLowerCase().includes(q))
-  }, [usageRows, keyword])
+    const words = keyword.trim().normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean)
+    return [...(usageView?.rows || [])].filter((r) => words.every((word) => r.name.normalize('NFKC').toLowerCase().includes(word)))
+      .sort((a, b) => b[usageSort] - a[usageSort] || a.name.localeCompare(b.name))
+  }, [usageView, keyword, usageSort])
 
   const resetFilters = () => {
-    setPeriod('7d')
+    setPeriod('30d')
     setStartDate('')
     setEndDate('')
     setKeyword('')
     setSelectedUsers([])
     setSelectedMachines([])
     setSelectedPackages([])
+    setUsageSort('total')
   }
 
   if (loading && !overview) return <LoadingState text="加载运营工作台…" />
@@ -450,7 +582,7 @@ export function AdminOverview() {
             <div className="flex flex-wrap items-end gap-2.5">
               <div className="grid w-32 gap-1 text-xs">
                 <span className="font-medium text-muted-foreground">时间范围</span>
-                <Select value={period} onChange={(e) => setPeriod(e.target.value as any)}>
+                <Select aria-label="时间范围" value={period} onChange={(e) => setPeriod(e.target.value as Period)}>
                   <option value="7d">近 7 天</option>
                   <option value="30d">近 30 天</option>
                   <option value="90d">近 90 天</option>
@@ -463,11 +595,11 @@ export function AdminOverview() {
                 <>
                   <div className="grid w-36 gap-1 text-xs">
                     <span className="font-medium text-muted-foreground">开始日期</span>
-                    <Input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+                    <Input type="date" aria-label="开始日期" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
                   </div>
                   <div className="grid w-36 gap-1 text-xs">
                     <span className="font-medium text-muted-foreground">结束日期</span>
-                    <Input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
+                    <Input type="date" aria-label="结束日期" min={startDate || undefined} value={endDate} onChange={(e) => setEndDate(e.target.value)} />
                   </div>
                 </>
               )}
@@ -478,7 +610,7 @@ export function AdminOverview() {
 
               <div className="grid min-w-[140px] flex-1 gap-1 text-xs">
                 <span className="font-medium text-muted-foreground">关键词</span>
-                <Input value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="过滤名称…" />
+                <Input type="search" aria-label="关键词" value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="过滤当前排行榜…" />
               </div>
 
               <Button variant="outline" size="default" onClick={resetFilters}>
@@ -492,13 +624,15 @@ export function AdminOverview() {
                   [
                     ['users', '按用户'],
                     ['packages', '按套餐'],
+                    ['nodes', '按节点'],
                     ['machines', '按机器'],
                   ] as const
                 ).map(([k, label]) => (
                   <button
                     key={k}
                     type="button"
-                    onClick={() => setDimension(k)}
+                    aria-pressed={dimension === k}
+                    onClick={() => { setDimension(k); setUsageSort('total') }}
                     className={`rounded px-2.5 py-1 font-medium ${
                       dimension === k ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground'
                     }`}
@@ -513,53 +647,66 @@ export function AdminOverview() {
             </div>
           </Card>
 
-          <Card className="overflow-x-auto">
-            {usageLoading ? (
-              <LoadingState text="正在汇总用量…" />
-            ) : filteredUsage.length === 0 ? (
-              <div className="p-4">
-                <EmptyState title="当前筛选条件下暂无流量数据" description="可放宽时间范围或清除筛选条件重试。" />
-              </div>
-            ) : (
-              <table className="w-full min-w-[600px] border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b border-border bg-muted/60 text-muted-foreground">
-                    <th className="px-4 py-2.5 font-medium">对象</th>
-                    <th className="px-4 py-2.5 font-medium text-right">上行</th>
-                    <th className="px-4 py-2.5 font-medium text-right">下行</th>
-                    <th className="px-4 py-2.5 font-medium text-right">总计</th>
-                    {dimension === 'users' && (
-                      <th className="px-4 py-2.5 font-medium text-right">业务扣量</th>
-                    )}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {filteredUsage.map((row, i) => (
-                    <tr key={(row.id ?? row.name) + '-' + i} className="hover:bg-muted/30">
-                      <td className="px-4 py-2.5 font-medium">
-                        {row.name}
-                        {row.unallocated && (
-                          <Badge variant="warn" className="ml-2">
-                            未归因
-                          </Badge>
-                        )}
-                      </td>
-                      <td className="px-4 py-2.5 text-right tabular-nums">{fmtBytes(row.up)}</td>
-                      <td className="px-4 py-2.5 text-right tabular-nums">{fmtBytes(row.down)}</td>
-                      <td className="px-4 py-2.5 text-right font-semibold tabular-nums">
-                        {fmtBytes(row.total)}
-                      </td>
-                      {dimension === 'users' && (
-                        <td className="px-4 py-2.5 text-right tabular-nums">
-                          {fmtBytes(row.billable_total ?? row.total)}
-                        </td>
-                      )}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </Card>
+          {usageLimitation ? (
+            <Card className="p-4"><p role="status" className="text-sm">{usageLimitation}</p></Card>
+          ) : usageLoading ? (
+            <LoadingState text="正在汇总用量…" />
+          ) : usageError ? (
+            <ErrorState message={usageError} onRetry={() => setUsageRetry((v) => v + 1)} />
+          ) : usageView && (
+            <>
+              <Card className="space-y-3 p-4">
+                <div>
+                  <h2 className="text-sm font-semibold">流量指标与对比趋势</h2>
+                  <p className="text-xs text-muted-foreground">{usageView.range}。{usageView.coverage}</p>
+                </div>
+                {usageView.note && <p className="text-xs text-muted-foreground" role="status">{usageView.note}</p>}
+                {usageView.rows.length === 0 && usageView.daily.length === 0 ? <EmptyState title="当前范围暂无统计记录" description="无记录不等于零流量。" /> : (() => {
+                  const { up, down } = summarize(usageView.rows)
+                  const peak = usageView.daily.reduce<UsageDay | undefined>((max, d) => !max || Number(d.up) + Number(d.down) > Number(max.up) + Number(max.down) ? d : max, undefined)
+                  return <>
+                    <dl className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-5">
+                      {[
+                        ['总流量', fmtBytes(up + down)],
+                        ['上行', fmtBytes(up)],
+                        ['下行', fmtBytes(down)],
+                        ['有记录日均', usageView.daily.length ? fmtBytes(usageView.daily.reduce((acc, d) => acc + Number(d.up) + Number(d.down), 0) / usageView.daily.length) : '—'],
+                        ['已记录单日峰值', peak ? `${fmtBytes(Number(peak.up) + Number(peak.down))} · ${peak.date}` : '—'],
+                      ].map(([name, value]) => <div key={name} className="min-w-0 rounded-md bg-muted/40 p-2"><dt className="text-muted-foreground">{name}</dt><dd className="mt-0.5 break-words font-semibold tabular-nums">{value}</dd></div>)}
+                    </dl>
+                    <AnalysisChart lines={usageView.lines} />
+                  </>
+                })()}
+              </Card>
+              <Card className="min-w-0 p-4">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold">用量排行</h2>
+                  <Select aria-label="排行排序" className="w-32" value={usageSort} onChange={(e) => setUsageSort(e.target.value as 'total' | 'up' | 'down')}>
+                    <option value="total">按总流量</option><option value="up">按上行</option><option value="down">按下行</option>
+                  </Select>
+                </div>
+                {filteredUsage.length === 0 ? <EmptyState title="当前筛选条件下暂无流量记录" description="可放宽时间范围或清除筛选条件重试。" /> :
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[430px] border-collapse text-left text-xs">
+                      <thead><tr className="border-b border-border bg-muted/60 text-muted-foreground">
+                        <th className="px-3 py-2.5 font-medium">对象</th>
+                        <th className="px-3 py-2.5 text-right font-medium">上行</th>
+                        <th className="px-3 py-2.5 text-right font-medium">下行</th>
+                        <th className="px-3 py-2.5 text-right font-medium">{dimension === 'machines' ? '采样合计' : '业务扣量'}</th>
+                      </tr></thead>
+                      <tbody className="divide-y divide-border">
+                        {filteredUsage.map((row) => <tr key={row.id} className="hover:bg-muted/30">
+                          <td className="px-3 py-2.5 font-medium">{row.name}{row.unallocated && <Badge variant="warn" className="ml-2">未归因</Badge>}</td>
+                          <td className="px-3 py-2.5 text-right tabular-nums">{fmtBytes(row.up)}</td>
+                          <td className="px-3 py-2.5 text-right tabular-nums">{fmtBytes(row.down)}</td>
+                          <td className="px-3 py-2.5 text-right font-semibold tabular-nums">{fmtBytes(row.total)}</td>
+                        </tr>)}
+                      </tbody>
+                    </table>
+                  </div>}
+              </Card>
+            </>
+          )}
         </TabsContent>
       </Tabs>
     </div>

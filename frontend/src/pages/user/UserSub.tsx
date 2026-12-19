@@ -30,6 +30,7 @@ import {
   DialogContent,
   DialogDescription,
   DialogHeader,
+  DialogFooter,
   DialogTitle,
 } from '@/components/ui/dialog'
 import {
@@ -52,6 +53,10 @@ interface UserPlan {
   traffic_limit: number
   expiry_at: number
   next_reset_at?: number
+  line_end_at?: number
+  line_queued?: number
+  activate_by?: number
+  remaining?: number
   auto_renew?: boolean
 }
 
@@ -78,6 +83,8 @@ interface ProxyAccount {
   password?: string
   uuid?: string
   expires_at?: number
+  idle?: boolean
+  expired?: boolean
 }
 
 interface UserProxyItem {
@@ -104,6 +111,8 @@ interface UserNode {
   plans?: string[]
   disabled?: boolean
   latency?: number | null
+  probe?: 'udp'|'ok'|'failed'
+  topo?: { hops: {kind:string;name:string;location?:string;protocol?:string}[]; warn?: string }
 }
 
 type ProfileKey = 'default' | 'cn-direct' | 'proxy-all'
@@ -133,6 +142,10 @@ export function UserSub() {
   const [nodes, setNodes] = useState<UserNode[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [loadWarnings, setLoadWarnings] = useState<string[]>([])
+  const [renewing, setRenewing] = useState<number[]>([])
+  const [nodePath, setNodePath] = useState<UserNode|null>(null)
+
   const [showPass, setShowPass] = useState(false)
   const [showProxyPass, setShowProxyPass] = useState<Record<string, boolean>>({})
   const [qrUrl, setQrUrl] = useState('')
@@ -163,15 +176,16 @@ export function UserSub() {
       ])
       if (pRes.status === 'fulfilled' && pRes.value) {
         setPlans(Array.isArray(pRes.value) ? pRes.value : pRes.value.plans || [])
-      }
-      if (sRes.status === 'fulfilled') setSub(sRes.value || null)
-      if (aRes.status === 'fulfilled') setProxyAcc(aRes.value || null)
-      if (pxRes.status === 'fulfilled' && Array.isArray(pxRes.value)) {
-        setProxies(pxRes.value)
-      }
-      if (nRes.status === 'fulfilled' && nRes.value) {
-        setNodes(Array.isArray(nRes.value) ? nRes.value : nRes.value.nodes || [])
-      }
+      } else setPlans([])
+      setSub(sRes.status === 'fulfilled' ? sRes.value||null : null)
+      setProxyAcc(aRes.status === 'fulfilled' ? aRes.value||null : null)
+      setProxies(pxRes.status === 'fulfilled' && Array.isArray(pxRes.value) ? pxRes.value : [])
+      setNodes(nRes.status === 'fulfilled' && nRes.value ? (Array.isArray(nRes.value) ? nRes.value : nRes.value.nodes||[]) : [])
+      const requests = [pRes,sRes,nRes,aRes,pxRes] as const
+      const names = ['套餐','订阅地址','节点','通用代理凭据','混合代理']
+      const rejected = requests.flatMap((r,i)=>r.status==='rejected'?[`${names[i]}：${r.reason?.message||'加载失败'}`]:[])
+      setLoadWarnings(rejected)
+      if (requests.every(r=>r.status==='rejected')) setError(rejected.join('；'))
     } catch (e: any) {
       setError(e?.message || '加载订阅信息失败')
     } finally {
@@ -267,13 +281,17 @@ export function UserSub() {
   }
 
   const toggleAutoRenew = async (plan: UserPlan, next: boolean) => {
+    if (renewing.includes(plan.id)) return
+    setRenewing(ids=>[...ids,plan.id])
     try {
-      await apiPut(`/api/user/plans/${plan.id}/auto-renew`, { auto_renew: next })
-      setPlans((prev) => prev.map((p) => (p.id === plan.id ? { ...p, auto_renew: next } : p)))
+      const result=await apiPut<{id:number;auto_renew:boolean}>(`/api/user/plans/${plan.id}/auto-renew`, { enabled: next })
+      if (typeof result?.auto_renew !== 'boolean') throw new Error('未确认续订设置')
+      setPlans(prev => prev.map(p => p.id === plan.id ? {...p,auto_renew:result.auto_renew} : p))
+      await load()
       toast.success(next ? '已开启自动续费' : '已关闭自动续费')
     } catch (e: any) {
       toast.error(e?.message || '更新自动续费失败')
-    }
+    } finally {setRenewing(ids=>ids.filter(i=>i!==plan.id))}
   }
 
   const handleResetSub = async () => {
@@ -323,12 +341,18 @@ export function UserSub() {
   const pingNodes = async () => {
     setPinging(true)
     try {
-      const res = await apiGet<Array<{ key: string; latency: number }> | Record<string, number>>(
+      const res = await apiGet<Array<{ key: string; latency: number; ok?: boolean; udp?: boolean }> | Record<string, number>>(
         '/api/user/nodes/ping',
       )
       if (Array.isArray(res)) {
-        const map = new Map(res.map((r) => [r.key, r.latency]))
-        setNodes((prev) => prev.map((n) => ({ ...n, latency: map.get(n.key) ?? n.latency })))
+        const map = new Map(res.map(r=>[r.key,r]))
+        setNodes(prev=>prev.map(n=>{
+          const r=map.get(n.key)
+          if(!r) return {...n,latency:null,probe:undefined}
+          if(r.udp) return {...n,latency:null,probe:'udp'}
+          if(r.ok===false) return {...n,latency:null,probe:'failed'}
+          return {...n,latency:r.latency,probe:'ok'}
+        }))
       } else if (res && typeof res === 'object') {
         setNodes((prev) => prev.map((n) => ({ ...n, latency: res[n.key] ?? n.latency })))
       }
@@ -365,7 +389,7 @@ export function UserSub() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">订阅与节点</h1>
+          <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">订阅管理</h1>
           <p className="text-xs text-muted-foreground">管理有效套餐、订阅链接、客户端完整配置、混合代理与节点列表</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -378,6 +402,7 @@ export function UserSub() {
         </div>
       </div>
 
+      {loadWarnings.length>0&&<div role="alert" className="rounded-md border border-border bg-muted/40 p-3 text-sm"><strong>部分订阅信息无法读取</strong><ul className="mt-1 list-inside list-disc text-xs">{loadWarnings.map(w=><li key={w}>{w}</li>)}</ul><Button variant="ghost" size="sm" onClick={load}>重新加载</Button></div>}
       {/* 套餐卡片 */}
       <section className="space-y-2.5">
         <h2 className="text-sm font-semibold">我的套餐</h2>
@@ -420,8 +445,10 @@ export function UserSub() {
                       <div>
                         <dt className="text-muted-foreground">最终到期</dt>
                         <dd className="font-medium tabular-nums">
-                          {p.expiry_at ? formatDate(p.expiry_at) : '长期'}
+                          {p.line_end_at ? formatDate(p.line_end_at) : p.status==='queued' ? '尚未生效' : p.expiry_at ? formatDate(p.expiry_at) : '长期'}
                         </dd>
+                        {p.line_queued ? <small className="text-muted-foreground">含 {p.line_queued} 份排队</small> : null}
+                        {p.status==='queued'&&!!p.activate_by&&<small className="text-muted-foreground">预计最迟 {formatDate(p.activate_by)} 生效</small>}
                       </div>
                       <div>
                         <dt className="text-muted-foreground">下次重置</dt>
@@ -436,6 +463,7 @@ export function UserSub() {
                     <div className="mt-3 flex items-center justify-between border-t border-border pt-3 text-xs">
                       <span className="text-muted-foreground">到期自动续费</span>
                       <Switch
+                        disabled={renewing.includes(p.id)}
                         checked={Boolean(p.auto_renew)}
                         onCheckedChange={(v) => toggleAutoRenew(p, v)}
                         aria-label={`${p.name} 自动续费`}
@@ -573,6 +601,8 @@ export function UserSub() {
             <CardDescription>账号与密码分别复制，密码默认遮蔽</CardDescription>
           </CardHeader>
           <CardContent className="space-y-2.5 text-xs">
+            {proxyAcc?.expired&&<p className="text-[var(--status-warn)]">代理凭据已过期。</p>}
+            {proxyAcc?.idle&&!proxyAcc.expired&&<p className="text-muted-foreground">当前没有可计量的有效套餐，通用代理凭据暂不可用。</p>}
             <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2">
               <div className="min-w-0">
                 <div className="text-[11px] text-muted-foreground">账号 / UUID</div>
@@ -636,9 +666,10 @@ export function UserSub() {
                   {proxies.map((px) => {
                     const scheme = px.tls ? 'https' : 'http'
                     const authPart = px.username ? `${encodeURIComponent(px.username)}:${encodeURIComponent(px.password)}@` : ''
-                    const httpUrl = `${scheme}://${authPart}${px.host}:${px.port}`
-                    const socksUrl = `socks5://${authPart}${px.host}:${px.port}`
-                    const key = `${px.tag}-${px.port}`
+                    const host = px.host.includes(':')&&!px.host.startsWith('[')?`[${px.host}]`:px.host
+                    const httpUrl = `${scheme}://${authPart}${host}:${px.port}`
+                    const socksUrl = `socks5://${authPart}${host}:${px.port}`
+                    const key = `${px.tag}-${px.bucket_id}-${host}-${px.port}`
                     const visible = Boolean(showProxyPass[key])
                     return (
                       <div key={key} className="rounded-md border border-border bg-muted/25 p-2.5 space-y-1.5">
@@ -746,11 +777,14 @@ export function UserSub() {
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    {typeof n.latency === 'number' && n.latency > 0 && (
+                    {n.probe==='udp'&&<Badge variant="outline">需客户端测速</Badge>}
+                    {n.probe==='failed'&&<Badge variant="warn">TCP 未连通</Badge>}
+                    {typeof n.latency === 'number' && (n.probe==='ok'||n.latency > 0) && (
                       <Badge variant={n.latency < 180 ? 'ok' : n.latency < 400 ? 'warn' : 'danger'}>
                         {n.latency} ms
                       </Badge>
                     )}
+                    {n.topo?.hops?.length ? <Button variant="ghost" size="sm" onClick={()=>setNodePath(n)}>查看链路</Button> : null}
                   </div>
                 </div>
               ))}
@@ -758,6 +792,15 @@ export function UserSub() {
           )}
         </CardContent>
       </Card>
+
+      <Dialog open={!!nodePath} onOpenChange={open=>{if(!open)setNodePath(null)}}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader><DialogTitle>{nodePath?.name} · 链路方向</DialogTitle><DialogDescription>只显示入口和出口的名称，不公开落地地址。</DialogDescription></DialogHeader>
+          <ol className="space-y-2">{nodePath?.topo?.hops?.map((hop,i)=><li key={i} className="rounded-md bg-muted px-3 py-2 text-sm">{i>0?'→ ':''}{hop.name}{hop.location?` · ${hop.location}`:''}</li>)}</ol>
+          {nodePath?.topo?.warn&&<p className="text-sm text-[var(--status-warn)]">原定{nodePath.topo.warn==='landing'?'落地':'出口'}不可用，实际出口可能不同。</p>}
+          <DialogFooter><Button variant="outline" onClick={()=>setNodePath(null)}>返回节点列表</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* 配置预览抽屉 */}
       <Sheet open={!!previewCfg} onOpenChange={(o) => !o && setPreviewCfg(null)}>

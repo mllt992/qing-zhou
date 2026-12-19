@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Select } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
@@ -47,6 +48,11 @@ export function AdminCerts() {
   const [name, setName] = useState('')
   const [domain, setDomain] = useState('')
   const [sans, setSans] = useState('')
+  const [method, setMethod] = useState<'dns-cf'|'http-01'|'webroot'>('dns-cf')
+  const [webroot, setWebroot] = useState('')
+  const [profile, setProfile] = useState<'auto'|'compatible'|'modern'>('auto')
+  const [days, setDays] = useState('365')
+
   const [certPem, setCertPem] = useState('')
   const [keyPem, setKeyPem] = useState('')
   const [saving, setSaving] = useState(false)
@@ -69,7 +75,19 @@ export function AdminCerts() {
     load()
   }, [])
 
+  const openCreate = () => {
+    setMode('acme')
+    setName(''); setDomain(''); setSans(''); setCertPem(''); setKeyPem('')
+    setMethod('dns-cf'); setWebroot(''); setProfile('auto'); setDays('365')
+    setDrawerOpen(true)
+  }
+
   const handleCreate = async () => {
+    if (mode === 'paste' && (!name.trim() || !certPem.trim() || !keyPem.trim())) return toast.error('请填写名称、证书链和私钥。')
+    if (mode !== 'paste' && !domain.trim()) return toast.error('请填写域名。')
+    if (mode === 'acme' && method === 'webroot' && !webroot.trim()) return toast.error('请填写站点根目录。')
+    if (mode === 'acme' && method !== 'dns-cf' && domain.trim().startsWith('*.')) return toast.error('通配符域名须使用 DNS 验证。')
+    if (mode === 'selfsigned' && (!Number.isInteger(Number(days)) || Number(days) < 1 || Number(days) > 3650)) return toast.error('有效期须为 1–3650 天。')
     setSaving(true)
     try {
       const sanList = sans
@@ -79,14 +97,14 @@ export function AdminCerts() {
       if (mode === 'acme') {
         await apiPost(
           '/api/admin/certs/acme',
-          { name: name.trim() || domain.trim(), domain: domain.trim(), method: 'dns-cf' },
+          { name: name.trim() || domain.trim(), domain: domain.trim(), method, acme_profile: profile, ...(method === 'webroot' ? { webroot: webroot.trim() } : {}) },
           { timeoutMs: 5 * 60_000 },
         )
       } else if (mode === 'selfsigned') {
         await apiPost('/api/admin/certs/self-signed', {
           name: name.trim() || domain.trim(),
           server_name: domain.trim(),
-          days: 365,
+          days: Number(days),
           sans: sanList,
         })
       } else {
@@ -98,6 +116,7 @@ export function AdminCerts() {
       }
       toast.success('证书已创建')
       setDrawerOpen(false)
+      setCertPem(''); setKeyPem('')
       load()
     } catch (e: any) {
       toast.error(e?.message || '创建证书失败')
@@ -125,7 +144,7 @@ export function AdminCerts() {
           <Button variant="outline" size="sm" onClick={load}>
             <RefreshCw className="h-3.5 w-3.5" /> 刷新
           </Button>
-          <Button size="sm" onClick={() => setDrawerOpen(true)}>
+          <Button size="sm" onClick={openCreate}>
             <Plus className="h-3.5 w-3.5" /> 新建 / 导入证书
           </Button>
         </div>
@@ -224,7 +243,7 @@ export function AdminCerts() {
         </div>
       )}
 
-      <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
+      <Sheet open={drawerOpen} onOpenChange={open=>{if(saving)return;setDrawerOpen(open);if(!open){setCertPem('');setKeyPem('')}}}>
         <SheetContent size="md">
           <SheetHeader>
             <SheetTitle>新建 / 导入证书</SheetTitle>
@@ -250,11 +269,22 @@ export function AdminCerts() {
                     <Label htmlFor="ct-domain">域名</Label>
                     <Input id="ct-domain" value={domain} onChange={(e) => setDomain(e.target.value)} />
                   </div>
+                  {mode === 'acme' && <>
+                    <div className="qn-field qn-wide"><Label htmlFor="ct-method">验证方式</Label><Select id="ct-method" value={method} onChange={e=>setMethod(e.target.value as typeof method)}>
+                      <option value="dns-cf">Cloudflare DNS（DNS-01）</option><option value="http-01">HTTP-01 独立验证</option><option value="webroot">Webroot（网站根目录）</option>
+                    </Select></div>
+                    {method==='webroot'&&<div className="qn-field qn-wide"><Label htmlFor="ct-webroot">站点根目录</Label><Input id="ct-webroot" value={webroot} onChange={e=>setWebroot(e.target.value)}/></div>}
+                    <div className="qn-field qn-wide"><Label htmlFor="ct-profile">证书兼容策略</Label><Select id="ct-profile" value={profile} onChange={e=>setProfile(e.target.value as typeof profile)}>
+                      <option value="auto">自动</option><option value="compatible">兼容优先</option><option value="modern">现代客户端</option>
+                    </Select></div>
+                    <p className="qn-wide text-xs text-muted-foreground">{method==='dns-cf'?'Cloudflare 凭据由系统设置管理。':'需由面板主机对公网提供验证；通配符域名只支持 DNS 验证。'}</p>
+                  </>}
                   {mode === 'selfsigned' && (
+                    <>
                     <div className="qn-field qn-wide">
                       <Label htmlFor="ct-sans">附加 SAN（可选）</Label>
                       <Textarea id="ct-sans" rows={2} value={sans} onChange={(e) => setSans(e.target.value)} />
-                    </div>
+                    </div><div className="qn-field qn-wide"><Label htmlFor="ct-days">有效天数</Label><Input id="ct-days" type="number" min={1} max={3650} value={days} onChange={e=>setDays(e.target.value)}/></div></>
                   )}
                 </>
               )}
@@ -273,7 +303,7 @@ export function AdminCerts() {
             </div>
           </SheetBody>
           <SheetFooter>
-            <Button variant="outline" onClick={() => setDrawerOpen(false)}>取消</Button>
+            <Button variant="outline" disabled={saving} onClick={() => {setDrawerOpen(false);setCertPem('');setKeyPem('')}}>返回证书列表</Button>
             <Button onClick={handleCreate} disabled={saving}>{saving ? '处理中…' : '创建证书'}</Button>
           </SheetFooter>
         </SheetContent>

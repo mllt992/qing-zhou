@@ -15,7 +15,7 @@ interface UpdateInfo {
   current: string
   latest: string
   name?: string
-  body?: string
+  notes?: string
   url?: string
   dev?: boolean
   update_available: boolean
@@ -39,33 +39,44 @@ interface RollbackState {
   snapshot?: SnapshotInfo
 }
 
+interface UpdateProgress { status: string; message?: string; percent?: number; current?: string }
+
 interface ReleaseInfo {
   tag: string
   name?: string
   published_at?: string
+  downloadable?: boolean
 }
 
 export function AdminUpdate() {
   const toast = useToast()
   const [checkInfo, setCheckInfo] = useState<UpdateInfo | null>(null)
-  const [statusInfo, setStatusInfo] = useState<any>(null)
+  const [statusInfo, setStatusInfo] = useState<UpdateProgress | null>(null)
   const [rollbackState, setRollbackState] = useState<RollbackState | null>(null)
   const [snapshots, setSnapshots] = useState<SnapshotInfo[]>([])
   const [releases, setReleases] = useState<ReleaseInfo[]>([])
   const [loading, setLoading] = useState(true)
   const [applyTarget, setApplyTarget] = useState<string | null>(null)
   const [rollbackOpen, setRollbackOpen] = useState(false)
+  const [checkError, setCheckError] = useState('')
+  const [watching, setWatching] = useState(false)
 
   const load = async () => {
+    setCheckError('')
     setLoading(true)
     const [cRes, sRes, rRes, snRes, relRes] = await Promise.allSettled([
       apiGet<UpdateInfo>('/api/admin/update/check'),
-      apiGet<any>('/api/admin/update/status'),
+      apiGet<UpdateProgress>('/api/admin/update/status'),
       apiGet<RollbackState>('/api/admin/update/rollback'),
       apiGet<{ snapshots?: SnapshotInfo[]; retention_count?: number }>('/api/admin/update/snapshots'),
       apiGet<{ current?: string; releases?: ReleaseInfo[] }>('/api/admin/update/releases'),
     ])
-    if (cRes.status === 'fulfilled' && cRes.value) setCheckInfo(cRes.value)
+    if (cRes.status === 'fulfilled' && cRes.value?.current) {
+      setCheckInfo(cRes.value)
+      window.dispatchEvent(new CustomEvent('qz:update-checked', { detail: cRes.value }))
+    } else {
+      setCheckError(cRes.status === 'rejected' ? cRes.reason?.message || '版本检查失败' : '暂时无法确认当前版本')
+    }
     if (sRes.status === 'fulfilled') setStatusInfo(sRes.value)
     if (rRes.status === 'fulfilled' && rRes.value) setRollbackState(rRes.value)
     if (snRes.status === 'fulfilled' && snRes.value) {
@@ -81,6 +92,30 @@ export function AdminUpdate() {
     load()
   }, [])
 
+  const busy = !!statusInfo?.status && !['idle', 'failed'].includes(statusInfo.status)
+  useEffect(() => {
+    if (!watching && !busy) return
+    let active = true
+    let ticks = 0
+    const timer = window.setInterval(() => {
+      if (++ticks > 300) {
+        window.clearInterval(timer)
+        setWatching(false)
+        setStatusInfo(null)
+        setCheckError('无法确认更新结果，请重新检查。')
+        return
+      }
+      apiGet<UpdateProgress>('/api/admin/update/status', { timeoutMs: 3000 }).then(result => {
+        if (!active || !result?.status) return
+        setStatusInfo(result)
+        if (result.status === 'failed' || result.status === 'idle') {
+          setWatching(false)
+          load()
+        }
+      }).catch(() => {}) // a short restart can temporarily interrupt status requests
+    }, 2000)
+    return () => { active = false; window.clearInterval(timer) }
+  }, [watching, busy])
   const hasUpdate = Boolean(checkInfo?.update_available)
 
   if (loading && !checkInfo) return <LoadingState text="检查版本更新…" />
@@ -104,6 +139,7 @@ export function AdminUpdate() {
         </TabsList>
 
         <TabsContent value="online" className="space-y-4">
+          {checkError && <p role="alert" className="text-xs text-[var(--status-danger)]">版本检查失败：{checkError}</p>}
           <Card>
             <CardHeader>
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -113,15 +149,15 @@ export function AdminUpdate() {
                     {checkInfo?.dev && <Badge variant="warn">开发构建</Badge>}
                     {hasUpdate ? (
                       <Badge variant="info">
-                        <ArrowUp className="h-3 w-3" /> NEW {checkInfo?.latest}
+                        <ArrowUp className="h-3 w-3" /> {checkInfo?.downloadable ? `NEW ${checkInfo.latest}` : `发现 ${checkInfo?.latest} · 安装包未就绪`}
                       </Badge>
                     ) : (
-                      <Badge variant="ok">已是最新版本</Badge>
+                      <Badge variant={checkInfo && !checkError ? 'ok' : 'default'}>{checkInfo && !checkError ? '已是最新版本' : '尚未确认最新版本'}</Badge>
                     )}
                   </CardTitle>
                   <CardDescription>
                     {hasUpdate
-                      ? `最新版本：${checkInfo?.latest}（可在线升级）`
+                      ? `最新版本：${checkInfo?.latest}${checkInfo?.downloadable ? '（可在线升级）' : '（尚无适配安装包）'}`
                       : `最新版本：${checkInfo?.latest || checkInfo?.current || '—'}`}
                   </CardDescription>
                 </div>
@@ -136,7 +172,7 @@ export function AdminUpdate() {
                   {hasUpdate && (
                     <Button
                       size="sm"
-                      disabled={checkInfo?.downloadable === false}
+                      disabled={!checkInfo?.downloadable || busy || watching || !!checkError}
                       onClick={() => setApplyTarget(checkInfo?.latest || '')}
                     >
                       <ArrowUp className="h-3.5 w-3.5" /> 立即更新
@@ -145,19 +181,19 @@ export function AdminUpdate() {
                 </div>
               </div>
             </CardHeader>
-            {checkInfo?.body && (
+            {checkInfo?.notes && (
               <CardContent>
                 <div
                   className="space-y-2 rounded-md bg-muted/60 p-3.5 text-xs leading-relaxed"
-                  dangerouslySetInnerHTML={{ __html: mdToHtml(checkInfo.body) }}
+                  dangerouslySetInnerHTML={{ __html: mdToHtml(checkInfo.notes) }}
                 />
               </CardContent>
             )}
           </Card>
 
-          {statusInfo && statusInfo.state && statusInfo.state !== 'idle' && (
+          {statusInfo && statusInfo.status && statusInfo.status !== 'idle' && (
             <Card className="p-4 text-xs">
-              <div className="font-semibold">更新任务状态：{statusInfo.state}</div>
+              <div className="font-semibold">更新任务状态：{statusInfo.status}</div>
               {statusInfo.message && (
                 <p className="mt-1 text-muted-foreground">{statusInfo.message}</p>
               )}
@@ -186,7 +222,7 @@ export function AdminUpdate() {
               <Button
                 variant="outline"
                 size="sm"
-                disabled={!rollbackState?.available}
+                disabled={!rollbackState?.available || busy || watching}
                 onClick={() => setRollbackOpen(true)}
               >
                 <RotateCcw className="h-3.5 w-3.5" />
@@ -210,10 +246,10 @@ export function AdminUpdate() {
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={rel.tag === checkInfo?.current}
+                      disabled={rel.tag === checkInfo?.current || rel.downloadable !== true || busy || watching}
                       onClick={() => setApplyTarget(rel.tag)}
                     >
-                      {rel.tag === checkInfo?.current ? '当前版本' : '安装此版本'}
+                      {rel.tag === checkInfo?.current ? '当前版本' : rel.downloadable ? '安装此版本' : '无可用安装包'}
                     </Button>
                   </div>
                 ))}
@@ -272,7 +308,7 @@ export function AdminUpdate() {
             await apiPost('/api/admin/update/apply', applyTarget ? { version: applyTarget } : undefined)
             toast.success('已启动在线更新任务')
             setApplyTarget(null)
-            load()
+            setWatching(true)
           } catch (e: any) {
             toast.error(e?.message || '启动更新失败')
           }
@@ -291,7 +327,7 @@ export function AdminUpdate() {
             await apiPost('/api/admin/update/rollback')
             toast.success('已发起版本回滚')
             setRollbackOpen(false)
-            load()
+            setWatching(true)
           } catch (e: any) {
             toast.error(e?.message || '回滚失败')
           }

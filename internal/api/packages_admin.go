@@ -197,6 +197,11 @@ func (a *API) handleAdminUpdatePackage(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
+	// GetPackage loads the row only, not its join-table associations. Omitted
+	// group arrays are ordinary edits; only an explicit array changes bindings.
+	// In particular a missing user_group_ids must not make a restricted offer public.
+	updatePlanGroups := p.GroupIDs != nil && p.Type == "plan"
+	updateUserGroups := p.UserGroupIDs != nil
 	p.NormalizeMonthly()
 	if msg := validatePackage(p); msg != "" {
 		fail(w, http.StatusBadRequest, msg)
@@ -207,16 +212,21 @@ func (a *API) handleAdminUpdatePackage(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "更新商品失败")
 		return
 	}
-	if p.Type == "plan" {
-		_ = a.st.SetPlanGroups(id, p.GroupIDs)
+	if updatePlanGroups {
+		if err := a.st.SetPlanGroups(id, p.GroupIDs); err != nil {
+			fail(w, http.StatusInternalServerError, "商品已保存，但关联的节点组未能更新，请重试")
+			return
+		}
 	}
 	// Must not fail silently — see handleAdminCreatePackage. SetPackageUserGroups
 	// is transactional, so a failure leaves the previous bindings in place (the
 	// safe direction: still restricted); the other package fields are already
 	// saved, so say plainly that only this part didn't stick.
-	if err := a.st.SetPackageUserGroups(id, p.UserGroupIDs); err != nil {
-		fail(w, http.StatusInternalServerError, "商品已保存，但可购买用户组未能更新（仍沿用原设置），请重试")
-		return
+	if updateUserGroups {
+		if err := a.st.SetPackageUserGroups(id, p.UserGroupIDs); err != nil {
+			fail(w, http.StatusInternalServerError, "商品已保存，但可购买用户组未能更新（仍沿用原设置），请重试")
+			return
+		}
 	}
 	updated, _ := a.st.GetPackage(id)
 	if updated != nil {
@@ -342,6 +352,21 @@ func (a *API) handleAdminRecharge(w http.ResponseWriter, r *http.Request) {
 
 // GET /api/admin/orders?q=  — all orders (joined with username), optional search.
 func (a *API) handleAdminListOrders(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	if query.Has("page") {
+		page, limit := atoi(query.Get("page")), atoi(query.Get("page_size"))
+		if page < 1 || page > 100000 || limit < 1 || limit > 100 {
+			fail(w, http.StatusBadRequest, "分页参数不正确")
+			return
+		}
+		orders, total, groups, err := a.st.ListOrdersAdminPage(query.Get("q"), query.Get("group_by"), query.Get("group"), query.Has("group"), int(limit), int((page-1)*limit))
+		if err != nil {
+			fail(w, http.StatusInternalServerError, "读取订单失败")
+			return
+		}
+		ok(w, J{"orders": orders, "total": total, "groups": groups})
+		return
+	}
 	orders, err := a.st.ListOrdersAdmin(r.URL.Query().Get("q"), 300)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "读取订单失败")

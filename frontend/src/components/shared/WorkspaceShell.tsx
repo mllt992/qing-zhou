@@ -11,6 +11,7 @@ import {
   GitBranch,
   Globe,
   LayoutDashboard,
+  LifeBuoy,
   LogOut,
   Menu,
   Package,
@@ -62,6 +63,7 @@ export const USER_NAV_ITEMS: NavItem[] = [
   { to: '/orders', label: '我的订单', icon: Receipt },
   { to: '/points', label: '积分记录', icon: CreditCard },
   { to: '/notices', label: '通知公告', icon: Bell },
+  { to: '/tickets', label: '我的工单', icon: LifeBuoy },
   { to: '/help', label: '帮助文档', icon: BookOpen },
   { to: '/account', label: '个人中心', icon: UserIcon },
 ]
@@ -178,13 +180,21 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
   useEffect(() => {
     if (mode !== 'admin' || !isAdmin) return
     let active = true
-    apiGet<{ update_available?: boolean; has_update?: boolean; latest?: string; current?: string }>(
+    let checkedHere = false
+    const onChecked = (event: Event) => {
+      const result = (event as CustomEvent<{ update_available?: boolean; downloadable?: boolean; latest?: string; current?: string }>).detail
+      if (!result?.current) return
+      checkedHere = true
+      setUpdateInfo({ has: result.update_available === true && result.downloadable === true, latest: result.latest, current: result.current })
+    }
+    window.addEventListener('qz:update-checked', onChecked)
+    apiGet<{ update_available?: boolean; has_update?: boolean; downloadable?: boolean; latest?: string; current?: string }>(
       '/api/admin/update/check',
     )
       .then((res) => {
-        if (active && res) {
+        if (active && !checkedHere && res?.current) {
           setUpdateInfo({
-            has: Boolean(res.update_available || res.has_update),
+            has: Boolean(res.update_available || res.has_update) && res.downloadable === true,
             latest: res.latest,
             current: res.current,
           })
@@ -193,6 +203,7 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
       .catch(() => {})
     return () => {
       active = false
+      window.removeEventListener('qz:update-checked', onChecked)
     }
   }, [mode, isAdmin])
 
@@ -345,7 +356,7 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
         退出登录
       </Button>
       <div className="rail-meta mt-2 text-xs tabular-nums">
-        {updateInfo.current || 'V8.8.1'}
+        {mode === 'admin' ? updateInfo.current || '版本待检查' : '轻舟服务'}
       </div>
     </footer>
   )

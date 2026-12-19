@@ -300,6 +300,7 @@ func (a *API) Router() http.Handler {
 	r.Get("/api/monitor/public", a.handleMonitorPublic)
 	r.Get("/api/monitor/public/sparklines", a.handleMonitorPublicSparklines)
 	r.Get("/api/monitor/heatmap", a.handleMonitorPublicHeatmap)
+	r.Get("/api/monitor/public/health-timeline", a.handlePublicTrafficTimeline)
 
 	// Authenticated (any logged-in user)
 	r.Group(func(pr chi.Router) {

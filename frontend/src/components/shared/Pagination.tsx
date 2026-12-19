@@ -10,6 +10,8 @@ interface PaginationProps {
   onPageSizeChange?: (size: number) => void
   pageSizeOptions?: number[]
   className?: string
+  hasNextPage?: boolean
+  countLabel?: string
 }
 
 /**
@@ -23,11 +25,13 @@ export function Pagination({
   onPageSizeChange,
   pageSizeOptions = [10, 20, 50, 100],
   className,
+  hasNextPage,
+  countLabel,
 }: PaginationProps) {
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
   const safePage = Math.min(Math.max(1, page), totalPages)
   const canPrev = safePage > 1
-  const canNext = safePage < totalPages
+  const canNext = hasNextPage ?? safePage < totalPages
 
   return (
     <nav aria-label="分页导航" className={cn('qz88-page', className)}>
@@ -55,7 +59,7 @@ export function Pagination({
 
       <div className="qz88-page-navigation">
         <span className="qz88-page-count">
-          第 {safePage} / {totalPages} 页 · 共 {total} 条
+          {countLabel ?? `第 ${safePage} / ${totalPages} 页 · 共 ${total} 条`}
         </span>
         <Button
           variant="outline"

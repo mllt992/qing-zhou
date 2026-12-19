@@ -595,6 +595,77 @@ func (s *Store) ListOrdersAdmin(q string, limit int) ([]*Order, error) {
 	if err != nil {
 		return nil, err
 	}
+	return scanAdminOrders(rows)
+}
+
+type AdminOrderGroup struct {
+	Key    string `json:"key"`
+	Count  int    `json:"count"`
+	Points int64  `json:"points"`
+}
+
+// ListOrdersAdminPage looks across all history without loading it in the browser.
+func (s *Store) ListOrdersAdminPage(q, groupBy, groupKey string, filterGroup bool, limit, offset int) ([]*Order, int, []AdminOrderGroup, error) {
+	const table = ` FROM orders o LEFT JOIN users u ON u.id=o.user_id`
+	const name = `COALESCE(NULLIF(CASE WHEN json_valid(o.package_snapshot) THEN json_extract(o.package_snapshot,'$.name') END,''),'未分类')`
+	group := ""
+	switch groupBy {
+	case "package":
+		group = name
+	case "status":
+		group = `COALESCE(NULLIF(o.status,''),'未分类')`
+	}
+	where := ` WHERE 1=1`
+	args := []any{}
+	if q = strings.TrimSpace(q); q != "" {
+		where += ` AND (instr(lower(COALESCE(u.username,'')),lower(?))>0 OR instr(lower(` + name + `),lower(?))>0 OR instr(CAST(o.id AS TEXT),?)>0)`
+		args = append(args, q, q, strings.TrimPrefix(q, "#"))
+		if q == "#" {
+			args[len(args)-1] = "#"
+		}
+	}
+	groups := []AdminOrderGroup{}
+	if group != "" && !filterGroup {
+		var groupCount int
+		if err := s.db.QueryRow(`SELECT COUNT(DISTINCT `+group+`)`+table+where, args...).Scan(&groupCount); err != nil {
+			return nil, 0, nil, err
+		}
+		rows, err := s.db.Query(`SELECT `+group+`, COUNT(*), COALESCE(SUM(o.price_points),0)`+table+where+` GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+		if err != nil {
+			return nil, 0, nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var row AdminOrderGroup
+			if err := rows.Scan(&row.Key, &row.Count, &row.Points); err != nil {
+				return nil, 0, nil, err
+			}
+			groups = append(groups, row)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, 0, nil, err
+		}
+		return []*Order{}, groupCount, groups, nil
+	}
+	if group != "" && filterGroup {
+		where += ` AND ` + group + `=?`
+		args = append(args, groupKey)
+	}
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*)`+table+where, args...).Scan(&total); err != nil {
+		return nil, 0, nil, err
+	}
+	rows, err := s.db.Query(`SELECT o.id, o.user_id, COALESCE(u.username,''), o.package_id, o.package_snapshot, o.price_points, o.status, o.created_at,
+   o.refunded_points, o.refunded_at, o.refund_ratio, o.refunded_traffic`+table+where+` ORDER BY o.id DESC LIMIT ? OFFSET ?`,
+		append(args, limit, offset)...)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	orders, err := scanAdminOrders(rows)
+	return orders, total, groups, err
+}
+
+func scanAdminOrders(rows *sql.Rows) ([]*Order, error) {
 	defer rows.Close()
 	out := []*Order{}
 	for rows.Next() {

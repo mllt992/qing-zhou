@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Check, CreditCard, RefreshCw, ShoppingBag } from 'lucide-react'
 import { apiGet, apiPost } from '@/api'
@@ -19,9 +19,12 @@ import {
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
 
 interface PriceTier {
+  days?: number
   duration_days?: number
   label?: string
   price_points: number
+  traffic_bytes?: number
+  monthly_bytes?: number
 }
 
 interface ShopPackage {
@@ -32,6 +35,9 @@ interface ShopPackage {
   highlights?: string[]
   traffic_bytes?: number
   duration_days?: number
+  stock?: number
+  monthly_reset?: boolean
+  monthly_bytes?: number
   price_points?: number
   options?: PriceTier[]
 }
@@ -44,8 +50,25 @@ export function UserShop() {
   const [packages, setPackages] = useState<ShopPackage[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [selected, setSelected] = useState<{ pkg: ShopPackage; tier: PriceTier } | null>(null)
+  const [selected, setSelected] = useState<{ pkg: ShopPackage; tier: PriceTier; key: string } | null>(null)
   const [buying, setBuying] = useState(false)
+  const requestPending = useRef(false)
+  const openCheckout = (pkg: ShopPackage, tier: PriceTier) => {
+    if (requestPending.current) return
+    const random = new Uint8Array(16)
+    try { crypto.getRandomValues(random) } catch { toast.error('无法生成安全的订单标识，请刷新后重试。'); return }
+    const key = Array.from(random, x=>x.toString(16).padStart(2,'0')).join('')
+    setSelected({pkg,tier,key})
+  }
+  const labelFor = (pkg:ShopPackage,tier:PriceTier) => tier.label || (tier.days ? `${tier.days} 天` : pkg.type==='traffic'?'流量补充':'默认时长')
+  const quotaFor = (pkg:ShopPackage,tier:PriceTier) => {
+    const total = tier.traffic_bytes ?? pkg.traffic_bytes
+    if (!total) return ''
+    if (!pkg.monthly_reset) return formatBytes(total)
+    const monthly = tier.monthly_bytes || (pkg.options?.length ? 0 : pkg.monthly_bytes) || Math.floor(total/Math.max(1,Math.ceil((tier.days||30)/30)))
+    return `${formatBytes(monthly)} / 30 天`
+  }
+
 
   const load = async () => {
     setLoading(true)
@@ -65,31 +88,36 @@ export function UserShop() {
   }, [])
 
   const getTiers = (pkg: ShopPackage): PriceTier[] => {
-    if (pkg.options && pkg.options.length > 0) return pkg.options
-    return [
-      {
-        duration_days: pkg.duration_days || 30,
-        label: pkg.type === 'traffic' ? `${pkg.duration_days || 30} 天有效` : `${pkg.duration_days || 30} 天`,
-        price_points: pkg.price_points ?? 0,
-      },
-    ]
+    if (pkg.options?.length) return pkg.options.map(tier=>({...tier, days:tier.days ?? tier.duration_days ?? 0}))
+    return [{ days:pkg.duration_days||0, price_points:pkg.price_points??0, traffic_bytes:pkg.traffic_bytes, monthly_bytes:pkg.monthly_bytes }]
   }
 
   const handlePurchase = async () => {
-    if (!selected) return
+    if (!selected || requestPending.current) return
+    if (selected.pkg.options?.length&&!selected.tier.days) {
+      toast.error('商品档位信息不完整，请刷新后重新选择。')
+      return
+    }
+    requestPending.current = true
     setBuying(true)
     try {
-      await apiPost('/api/user/purchase', {
+      const order = await apiPost<{order_id?:number;points?:number}>('/api/user/purchase', {
         package_id: selected.pkg.id,
-        duration_days: selected.tier.duration_days,
+        duration_days: selected.tier.days||0,
+        idempotency_key: selected.key,
       })
-      toast.success(`已成功开通「${selected.pkg.name}」`)
+      if (typeof order?.order_id !== 'number'||order.order_id<=0) {
+        toast.error('暂未确认订单结果，请对同一笔订单重试。')
+        return
+      }
+      toast.success(`购买成功 · 订单 #${order.order_id}${typeof order.points==='number'?` · 剩余 ${order.points} 积分`:''}`)
       setSelected(null)
       await fetchMe()
       navigate('/sub')
     } catch (e: any) {
-      toast.error(e?.message || '购买失败')
+      toast.error(e?.message || '购买未确认，请重试。')
     } finally {
+      requestPending.current = false
       setBuying(false)
     }
   }
@@ -138,7 +166,7 @@ export function UserShop() {
                 <div className="mt-2.5 flex-1 space-y-2 text-xs text-muted-foreground">
                   {pkg.description && <p className="leading-relaxed">{pkg.description}</p>}
                   <ul className="space-y-1 text-foreground/90">
-                    {pkg.traffic_bytes ? (
+                    {!pkg.options?.length&&pkg.traffic_bytes ? (
                       <li className="flex items-center gap-1.5">
                         <Check className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" />
                         <span>流量额度：{formatBytes(pkg.traffic_bytes)}</span>
@@ -165,23 +193,25 @@ export function UserShop() {
                     <button
                       key={idx}
                       type="button"
-                      onClick={() => setSelected({ pkg, tier })}
+                      disabled={pkg.stock===0}
+                      onClick={() => openCheckout(pkg, tier)}
                       className="rounded-md border border-border bg-muted/50 px-2.5 py-2 text-left transition-colors hover:border-primary hover:bg-accent/60"
                     >
                       <div className="text-[11px] text-muted-foreground">
-                        {tier.label || `${tier.duration_days || 30} 天`}
+                        {labelFor(pkg,tier)}
                       </div>
                       <div className="mt-0.5 text-sm font-semibold text-foreground tabular-nums">
                         {tier.price_points} 积分
                       </div>
+                      {quotaFor(pkg,tier)&&<div className="text-[11px] text-muted-foreground">{quotaFor(pkg,tier)}</div>}
                     </button>
                   ))}
                 </div>
 
                 {/* 4. 操作基线 */}
                 <div className="mt-3 pt-1">
-                  <Button className="w-full" size="sm" onClick={() => setSelected({ pkg, tier: tiers[0] })}>
-                    <ShoppingBag className="h-3.5 w-3.5" /> 立即购买
+                  <Button className="w-full" size="sm" disabled={pkg.stock===0} onClick={() => openCheckout(pkg, tiers[0])}>
+                    <ShoppingBag className="h-3.5 w-3.5" /> {pkg.stock===0?'已售罄':'立即购买'}
                   </Button>
                 </div>
               </Card>
@@ -190,11 +220,11 @@ export function UserShop() {
         </div>
       )}
 
-      <Dialog open={!!selected} onOpenChange={(o) => !o && setSelected(null)}>
+      <Dialog open={!!selected} onOpenChange={(o) => !o && !requestPending.current && setSelected(null)}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle>确认购买</DialogTitle>
-            <DialogDescription>将从账户积分余额中扣除对应积分并立即开通权益</DialogDescription>
+            <DialogDescription>将扣除对应积分。同一续费线路上的订阅可能在当前份结束后生效。</DialogDescription>
           </DialogHeader>
           {selected && (
             <dl className="space-y-2 rounded-md bg-muted/60 p-3 text-xs">
@@ -205,7 +235,7 @@ export function UserShop() {
               <div className="flex justify-between">
                 <dt className="text-muted-foreground">规格</dt>
                 <dd className="font-medium">
-                  {selected.tier.label || `${selected.tier.duration_days || 30} 天`}
+                  {labelFor(selected.pkg, selected.tier)}{quotaFor(selected.pkg,selected.tier)&&` · ${quotaFor(selected.pkg,selected.tier)}`}
                 </dd>
               </div>
               <div className="flex justify-between">

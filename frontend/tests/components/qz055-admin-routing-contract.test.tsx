@@ -1,0 +1,94 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { ToastProvider } from '@/contexts/ToastContext'
+import { AdminRouting } from '@/pages/admin/AdminRouting'
+
+function setup() {
+  const policies = [
+    { id: 1, name: '锁定', action: 'block', tier: 'admin_locked', user_control: 'locked_on', enabled: true },
+    { id: 2, name: '规则甲', rule_set_id: 32, action: 'ai', tier: 'admin_optional', user_control: 'optional_off', enabled: true },
+    { id: 3, name: '规则乙', action: 'proxy', tier: 'admin_optional', user_control: 'optional_on', enabled: true },
+  ]
+  const preset = { key: 'base', name: '示例预设', enabled: false, description: '说明' }
+  const quota = { max_rule_sets: 20, max_entries: 100, max_import_bytes: 2000, url_imports_per_hour: 10 }
+  const settings = { version: 42, overlay_enabled: true, user_rules_enabled: true, user_import_enabled: false, user_url_import_enabled: false, limits: { user: quota, admin: quota } }
+  const mock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input).replace('/api/admin/routing', '')
+    if (!init?.method && path === '/policies') return json({ items: policies, version: 42 })
+    if (!init?.method && path === '/presets') return json({ items: [preset], note: '内置直连说明' })
+    if (!init?.method && path === '/settings') return json(settings)
+    if (!init?.method && path === '/rule-sets/32/entries?offset=0&limit=50') return json({ items: [{ type: 'domain', value: 'example.test' }], total: 1 })
+    if (path === '/preview') return json({ effective: [], snippet: '编译结果', applies: true, truncated: false })
+    if (path === '/rule-sets/import' && JSON.parse(String(init?.body)).dry_run)
+      return json({ preview_id: 'p-1', rejected: false, sample: [{ type: 'domain', value: 'custom.test' }], stats: { accepted: 1 } })
+    return json({ version: 43 })
+  })
+  function json(data: unknown) { return new Response(JSON.stringify({ code: 0, data }), { status: 200 }) }
+  vi.stubGlobal('fetch', mock)
+  const sent = (path: string, method: string) => mock.mock.calls.find(([url, init]) => String(url) === '/api/admin/routing' + path && init?.method === method)?.[1]
+  render(<ToastProvider><AdminRouting /></ToastProvider>)
+  return { user: userEvent.setup(), sent }
+}
+
+afterEach(() => vi.unstubAllGlobals())
+
+describe('AdminRouting matches versioned Go API contracts', () => {
+  it('previews a specific user and reads paginated entries', async () => {
+    const { user, sent } = setup()
+    await user.click(await screen.findByRole('button', { name: '订阅预览' }))
+    const preview = screen.getByRole('dialog')
+    await user.type(within(preview).getByLabelText('用户编号'), '7')
+    await user.click(within(preview).getByRole('button', { name: '生成预览' }))
+    await within(preview).findByText('编译结果')
+    expect(JSON.parse(String(sent('/preview', 'POST')?.body))).toEqual({ user_id: 7, format: 'singbox', profile: 'cn-direct' })
+    await user.keyboard('{Escape}')
+    await user.click(screen.getAllByRole('button', { name: '查看条目' })[1])
+    await screen.findByText('domain: example.test')
+  })
+
+  it('only reorders the current tier and requires explicit versioned deletion', async () => {
+    const { user, sent } = setup()
+    const down = await screen.findAllByRole('button', { name: '下移' })
+    expect(down[0]).toBeDisabled()
+    await user.click(down[1])
+    await waitFor(() => expect(JSON.parse(String(sent('/policies/reorder', 'POST')?.body))).toEqual({ ids: [3, 2], tier: 'admin_optional', version: 42 }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '删除 规则甲' })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: '删除 规则甲' }))
+    expect(sent('/policies/2?version=42', 'DELETE')).toBeUndefined()
+    await user.click(screen.getByRole('button', { name: '确认删除' }))
+    await waitFor(() => expect(sent('/policies/2?version=42', 'DELETE')).toBeDefined())
+  })
+
+  it('shows presets, sends policy enum values, and forwards version and quotas', async () => {
+    const { user, sent } = setup()
+    await user.click(await screen.findByRole('button', { name: '新建策略' }))
+    const editor = screen.getByRole('dialog')
+    await user.type(within(editor).getByLabelText('策略名称'), '真实规则')
+    await user.selectOptions(within(editor).getByLabelText('执行动作'), 'block')
+    await user.selectOptions(within(editor).getByLabelText('用户控制'), 'locked_off')
+    await user.type(within(editor).getByLabelText(/规则条目/), 'example.test')
+    await user.click(within(editor).getByRole('button', { name: '保存策略' }))
+    await waitFor(() => expect(JSON.parse(String(sent('/policies', 'POST')?.body))).toMatchObject({ version: 42, action: 'block', user_control: 'locked_off', text: 'example.test' }))
+    await user.click(await screen.findByRole('tab', { name: '预设 (1)' }))
+    expect(screen.getByText('示例预设')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: '一键启用' }))
+    await waitFor(() => expect(JSON.parse(String(sent('/presets/base/enable', 'POST')?.body))).toEqual({ version: 42 }))
+    await user.click(screen.getByRole('tab', { name: '权限与限额' }))
+    await user.click(screen.getByRole('switch', { name: '允许用户导入规则' }))
+    await user.click(screen.getByRole('button', { name: '保存配置' }))
+    await waitFor(() => expect(JSON.parse(String(sent('/settings', 'PUT')?.body))).toMatchObject({ version: 42, user_import_enabled: true, limits: { user: { max_entries: 100 } } }))
+  })
+
+  it('requires a server-parsed preview before saving an import', async () => {
+    const { user, sent } = setup()
+    await user.click(await screen.findByRole('button', { name: '导入规则' }))
+    const dialog = screen.getByRole('dialog')
+    await user.type(within(dialog).getByLabelText('规则内容'), 'custom.test')
+    await user.click(within(dialog).getByRole('button', { name: '解析并预览' }))
+    expect(JSON.parse(String(sent('/rule-sets/import', 'POST')?.body))).toMatchObject({ dry_run: true, text: 'custom.test' })
+    await user.type(await within(dialog).findByLabelText('规则集名称'), '导入后的规则')
+    await user.click(within(dialog).getByRole('button', { name: '确认导入' }))
+    await waitFor(() => expect(within(dialog).queryByRole('button', { name: '确认导入' })).not.toBeInTheDocument())
+  })
+})

@@ -512,6 +512,7 @@ func (a *API) handleMonitorPublicHeatmap(w http.ResponseWriter, r *http.Request)
 // handleMonitorPublicSparklines returns downsampled recent CPU / network history
 // per probe-enabled server for the public dashboard's mini charts. No auth.
 func (a *API) handleMonitorPublicSparklines(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	rangeStr := r.URL.Query().Get("range")
 	var dur time.Duration
 	switch rangeStr {
@@ -541,8 +542,8 @@ func (a *API) handleMonitorPublicSparklines(w http.ResponseWriter, r *http.Reque
 	type spark struct {
 		Name string    `json:"name"`
 		CPU  []float64 `json:"cpu"`
-		Up   []int64   `json:"net_up"`
-		Down []int64   `json:"net_down"`
+		Up   []int64   `json:"net_up,omitempty"`
+		Down []int64   `json:"net_down,omitempty"`
 	}
 	var rows []spark
 	for _, sv := range servers {
@@ -552,12 +553,12 @@ func (a *API) handleMonitorPublicSparklines(w http.ResponseWriter, r *http.Reque
 			continue
 		}
 		idx[sv.ID] = len(rows)
-		rows = append(rows, spark{
-			Name: sv.Name,
-			CPU:  make([]float64, points),
-			Up:   make([]int64, points),
-			Down: make([]int64, points),
-		})
+		row := spark{Name: sv.Name, CPU: make([]float64, points)}
+		if sv.PublicShowTraffic {
+			row.Up = make([]int64, points)
+			row.Down = make([]int64, points)
+		}
+		rows = append(rows, row)
 	}
 
 	metrics, err := a.st.ListAllMetricsSince(startTs)
@@ -572,8 +573,10 @@ func (a *API) handleMonitorPublicSparklines(w http.ResponseWriter, r *http.Reque
 	cnt := make([][]int, len(rows))
 	for i := range rows {
 		cpuSum[i] = make([]float64, points)
-		upSum[i] = make([]int64, points)
-		downSum[i] = make([]int64, points)
+		if rows[i].Up != nil {
+			upSum[i] = make([]int64, points)
+			downSum[i] = make([]int64, points)
+		}
 		cnt[i] = make([]int, points)
 	}
 	for _, m := range metrics {
@@ -588,16 +591,20 @@ func (a *API) handleMonitorPublicSparklines(w http.ResponseWriter, r *http.Reque
 			b = points - 1
 		}
 		cpuSum[ri][b] += m.CPUPercent
-		upSum[ri][b] += m.NetTx
-		downSum[ri][b] += m.NetRx
+		if rows[ri].Up != nil {
+			upSum[ri][b] += m.NetTx
+			downSum[ri][b] += m.NetRx
+		}
 		cnt[ri][b]++
 	}
 	for i := range rows {
 		for b := 0; b < points; b++ {
 			if c := cnt[i][b]; c > 0 {
 				rows[i].CPU[b] = cpuSum[i][b] / float64(c)
-				rows[i].Up[b] = upSum[i][b] / int64(c)
-				rows[i].Down[b] = downSum[i][b] / int64(c)
+				if rows[i].Up != nil {
+					rows[i].Up[b] = upSum[i][b] / int64(c)
+					rows[i].Down[b] = downSum[i][b] / int64(c)
+				}
 			}
 		}
 	}
@@ -1043,6 +1050,7 @@ func (a *API) handleCalibrateServerTraffic(w http.ResponseWriter, r *http.Reques
 // public monitoring dashboard. No authentication required; sensitive fields
 // (SSH keys, probe tokens, host IPs) are excluded.
 func (a *API) handleMonitorPublic(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	latestAll, _ := a.st.GetLatestMetricsForAll()
 	servers, err := a.serversWithLocal(latestAll)
 	if err != nil {
@@ -1061,8 +1069,8 @@ func (a *API) handleMonitorPublic(w http.ResponseWriter, r *http.Request) {
 		SwapTotal      int64   `json:"swap_total"`
 		DiskUsed       int64   `json:"disk_used"`
 		DiskTotal      int64   `json:"disk_total"`
-		NetUp          int64   `json:"net_up"`
-		NetDown        int64   `json:"net_down"`
+		NetUp          *int64  `json:"net_up,omitempty"`
+		NetDown        *int64  `json:"net_down,omitempty"`
 		Load1          float64 `json:"load1"`
 		Load5          float64 `json:"load5"`
 		Load15         float64 `json:"load15"`
@@ -1134,8 +1142,6 @@ func (a *API) handleMonitorPublic(w http.ResponseWriter, r *http.Request) {
 				SwapTotal:      m.SwapTotal,
 				DiskUsed:       m.DiskUsed,
 				DiskTotal:      m.DiskTotal,
-				NetUp:          m.NetTx,
-				NetDown:        m.NetRx,
 				Load1:          m.Load1,
 				Load5:          m.Load5,
 				Load15:         m.Load15,
@@ -1144,6 +1150,9 @@ func (a *API) handleMonitorPublic(w http.ResponseWriter, r *http.Request) {
 				Uptime:         m.Uptime,
 				Platform:       m.Platform,
 				Arch:           m.Arch,
+			}
+			if sv.PublicShowTraffic {
+				pm.NetUp, pm.NetDown = &m.NetTx, &m.NetRx
 			}
 		}
 		var dl *int

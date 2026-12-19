@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Bell, CheckCheck, MessageSquare, Pin, Plus, RefreshCw, Send } from 'lucide-react'
 import { apiGet, apiPost } from '@/api'
 import { formatDateTime } from '@/utils/format'
@@ -25,7 +25,7 @@ interface Announcement {
   title: string
   content: string
   pinned?: boolean
-  unread?: boolean
+  read?: boolean
   created_at: number
 }
 
@@ -72,15 +72,16 @@ const CATEGORY_LABEL: Record<string, string> = {
   other: '其他',
 }
 
-export function UserNotices() {
+export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) {
   const toast = useToast()
-  const [tab, setTab] = useState<'announcements' | 'inbox' | 'tickets'>('announcements')
+  const [tab, setTab] = useState<'announcements' | 'inbox' | 'tickets'>(ticketsOnly ? 'tickets' : 'announcements')
   const [items, setItems] = useState<Announcement[]>([])
   const [inbox, setInbox] = useState<InAppNotice[]>([])
   const [unreadInbox, setUnreadInbox] = useState(0)
   const [tickets, setTickets] = useState<Ticket[]>([])
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const [errors, setErrors] = useState<{ announcements?: string; inbox?: string; tickets?: string }>({})
+  const ticketRequest = useRef(0)
   const [reading, setReading] = useState<Announcement | null>(null)
 
   const [createOpen, setCreateOpen] = useState(false)
@@ -96,13 +97,18 @@ export function UserNotices() {
 
   const load = async () => {
     setLoading(true)
-    setError('')
+    setErrors({})
     try {
       const [aRes, iRes, tRes] = await Promise.allSettled([
         apiGet<Announcement[] | { announcements?: Announcement[] }>('/api/user/announcements'),
         apiGet<{ items?: InAppNotice[]; unread_count?: number }>('/api/user/notifications'),
         apiGet<{ items?: Ticket[] }>('/api/user/tickets'),
       ])
+      setErrors({
+        announcements: aRes.status === 'rejected' ? aRes.reason?.message || '读取公告失败' : undefined,
+        inbox: iRes.status === 'rejected' ? iRes.reason?.message || '读取站内通知失败' : undefined,
+        tickets: tRes.status === 'rejected' ? tRes.reason?.message || '读取工单失败' : undefined,
+      })
       if (aRes.status === 'fulfilled') {
         setItems(Array.isArray(aRes.value) ? aRes.value : aRes.value?.announcements || [])
       }
@@ -114,7 +120,8 @@ export function UserNotices() {
         setTickets(tRes.value?.items || [])
       }
     } catch (e: any) {
-      setError(e?.message || '加载通知失败')
+      const message = e?.message || '加载通知失败'
+      setErrors({ announcements: message, inbox: message, tickets: message })
     } finally {
       setLoading(false)
     }
@@ -132,7 +139,7 @@ export function UserNotices() {
         setUnreadInbox(0)
       } else {
         await apiPost('/api/user/announcements/read', {})
-        setItems((prev) => prev.map((a) => ({ ...a, unread: false })))
+        setItems((prev) => prev.map((a) => ({ ...a, read: true })))
       }
       toast.success('已全部标为已读')
     } catch (e: any) {
@@ -150,13 +157,17 @@ export function UserNotices() {
   }
 
   const openTicket = async (t: Ticket) => {
+    const request = ++ticketRequest.current
     setActiveTicket(t)
+    setTicketMsgs([])
+    setReplyBody('')
     try {
       const res = await apiGet<{ ticket: Ticket; messages: TicketMessage[] }>(`/api/user/tickets/${t.id}`)
+      if (ticketRequest.current !== request) return
       setActiveTicket(res.ticket)
       setTicketMsgs(res.messages || [])
     } catch (e: any) {
-      toast.error(e?.message || '加载工单详情失败')
+      if (ticketRequest.current === request) toast.error(e?.message || '加载工单详情失败')
     }
   }
 
@@ -218,14 +229,14 @@ export function UserNotices() {
   if (loading && items.length === 0 && inbox.length === 0 && tickets.length === 0) {
     return <LoadingState text="加载公告通知与工单…" />
   }
-  if (error && items.length === 0) return <ErrorState message={error} onRetry={load} />
+  const error = errors[tab]
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">公告与工单</h1>
-          <p className="text-xs text-muted-foreground">查看站点公告、站内通知与我的支持工单</p>
+          <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">{ticketsOnly ? '我的工单' : '通知公告'}</h1>
+          <p className="text-xs text-muted-foreground">{ticketsOnly ? '提交并跟进支持请求' : '查看站点公告与站内提醒'}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {tab === 'tickets' ? (
@@ -243,7 +254,7 @@ export function UserNotices() {
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-1 border-b border-border pb-2">
+      {!ticketsOnly && <div className="flex flex-wrap items-center gap-1 border-b border-border pb-2">
         <button
           type="button"
           onClick={() => setTab('announcements')}
@@ -263,18 +274,10 @@ export function UserNotices() {
           <Bell className="h-3.5 w-3.5" /> 站内通知
           {unreadInbox > 0 && <Badge variant="warn">{unreadInbox}</Badge>}
         </button>
-        <button
-          type="button"
-          onClick={() => setTab('tickets')}
-          className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium ${
-            tab === 'tickets' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted'
-          }`}
-        >
-          <MessageSquare className="h-3.5 w-3.5" /> 我的工单 ({tickets.length})
-        </button>
-      </div>
+      </div>}
 
-      {tab === 'announcements' && (
+      {error && <ErrorState message={error} onRetry={load} />}
+      {!error && tab === 'announcements' && (
         items.length === 0 ? (
           <EmptyState title="暂无公告" description="站点发布维护或更新通知后将在此展示。" />
         ) : (
@@ -290,7 +293,7 @@ export function UserNotices() {
                           <Pin className="h-3 w-3" /> 置顶
                         </Badge>
                       )}
-                      {item.unread && <Badge variant="warn">未读</Badge>}
+                      {!item.read && <Badge variant="warn">未读</Badge>}
                       <h2 className="text-sm font-semibold">{item.title}</h2>
                     </div>
                     <span className="text-xs text-muted-foreground tabular-nums">
@@ -324,7 +327,7 @@ export function UserNotices() {
         )
       )}
 
-      {tab === 'inbox' && (
+      {!error && tab === 'inbox' && (
         inbox.length === 0 ? (
           <EmptyState title="暂无站内通知" description="工单回复、退款进度和管理员通知会出现在这里。" />
         ) : (
@@ -491,7 +494,7 @@ export function UserNotices() {
       </Sheet>
 
       {/* 工单会话抽屉 */}
-      <Sheet open={!!activeTicket} onOpenChange={(o) => !o && setActiveTicket(null)}>
+      <Sheet open={!!activeTicket} onOpenChange={(o) => { if (!o) { ticketRequest.current++; setActiveTicket(null) } }}>
         <SheetContent size="md">
           <SheetHeader>
             <SheetTitle>

@@ -95,7 +95,8 @@ export function AppRoutes() {
       <Route path="/shop" element={<UserRoute element={<UserShop />} />} />
       <Route path="/orders" element={<UserRoute element={<UserOrders />} />} />
       <Route path="/points" element={<UserRoute element={<UserPoints />} />} />
-      <Route path="/notices" element={<UserRoute element={<UserNotices />} />} />
+      <Route path="/notices" element={<UserRoute element={<UserNotices key="notices" />} />} />
+      <Route path="/tickets" element={<UserRoute element={<UserNotices key="tickets" ticketsOnly />} />} />
       <Route path="/help" element={<UserRoute element={<UserHelp />} />} />
       <Route path="/account" element={<UserRoute element={<UserAccount />} />} />
 

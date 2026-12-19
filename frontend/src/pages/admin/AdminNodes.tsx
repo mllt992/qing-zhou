@@ -1,13 +1,17 @@
 import { useEffect, useState } from 'react'
-import { DownloadCloud, Plus, RefreshCw, Trash2 } from 'lucide-react'
-import { apiDelete, apiList, apiPost } from '@/api'
+import { ArrowRight, DownloadCloud, Edit3, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { apiDelete, apiList, apiPost, apiPut } from '@/api'
 import { useToast } from '@/contexts/ToastContext'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
+import { Select } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
 
 export function AdminNodes() {
@@ -19,23 +23,63 @@ export function AdminNodes() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
-  const [newGroupName, setNewGroupName] = useState('')
-  const [newSourceName, setNewSourceName] = useState('')
-  const [newSourceUrl, setNewSourceUrl] = useState('')
+  const [inbounds, setInbounds] = useState<any[]>([])
+  const [query, setQuery] = useState('')
+  const [mode, setMode] = useState<'nodes'|'topology'|'sources'>('nodes')
+  const [editor, setEditor] = useState<'group'|'node'|'source'|'import'|null>(null)
+  const [form, setForm] = useState<Record<string,any>>({})
+  const [busy, setBusy] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<{name:string,path:string,id:number}|null>(null)
+  const show = (type:NonNullable<typeof editor>, data?:any) => {
+    setEditor(type)
+    const group_ids = selectedGroup === 'all' ? [] : [selectedGroup]
+    setForm(data ? {...data, group_ids:data.group_ids||[]} : {name:'', enabled:true, group_ids, type:'self_built',output_v4:true,output_v6:true,sort_order:0})
+  }
+  const set = (key:string, value:any) => setForm(f=>({...f,[key]:value}))
+  const save = async () => {
+    if (!editor) return
+    const name = String(form.name||'').trim()
+    if (editor!=='import'&&!name) return toast.error('请填写名称。')
+    if (editor==='node'&&form.type==='self_built'&&!form.inbound_tag) return toast.error('请选择入口入站。')
+    if ((editor==='import'||editor==='node'&&form.type==='external')&&!String(form.share_link||'').trim()) return toast.error('请填写分享链接。')
+    if (editor==='source'&&!String(form.url||'').trim()) return toast.error('请填写订阅地址。')
+    setBusy(true)
+    try {
+      if (editor==='import') {
+        const res = await apiPost<{imported:number}>('/api/admin/nodes/import',{links:form.share_link,group_ids:form.group_ids||[]})
+        if (!res?.imported) return toast.error('没有成功导入的节点，请检查链接格式。')
+        toast.success(`已导入 ${res.imported} 个节点`)
+      } else {
+        const path = {group:'/api/admin/node-groups',node:'/api/admin/nodes',source:'/api/admin/node-sources'}[editor]
+        const body = editor==='group' ? {name,description:form.description||'',is_ai:!!form.is_ai,sort_order:Number(form.sort_order||0)}
+          : editor==='source' ? {name,url:String(form.url||'').trim(),enabled:form.enabled!==false,group_ids:form.group_ids||[]}
+          : {name,type:form.type,remark:form.remark||'',enabled:form.enabled!==false,group_ids:form.group_ids||[],source_id:form.source_id||0,
+            ...(form.type==='self_built'?{protocol:inbounds.find(i=>i.tag===form.inbound_tag)?.type||form.protocol,inbound_tag:form.inbound_tag,route_upstream_inbound_id:form.route_upstream_inbound_id||0,output_v4:form.output_v4!==false,output_v6:form.output_v6!==false}
+            :{protocol:form.protocol||'',share_link:form.share_link||''})}
+        if (form.id) await apiPut(path+'/'+form.id,body);else await apiPost(path,body)
+        toast.success('已保存')
+      }
+      setEditor(null)
+      await load()
+    } catch (e:any) { toast.error(e?.message||'提交失败') }
+    finally { setBusy(false) }
+  }
 
   const load = async () => {
     setLoading(true)
     setError('')
     try {
-      const [nRes, gRes, sRes] = await Promise.allSettled([
+      const [nRes, gRes, sRes, inRes] = await Promise.allSettled([
         apiList<any>('/api/admin/nodes'),
         apiList<any>('/api/admin/node-groups'),
         apiList<any>('/api/admin/node-sources'),
+        apiList<any>('/api/admin/inbounds'),
       ])
       if (nRes.status === 'fulfilled') setNodes(nRes.value)
       else throw nRes.reason
       if (gRes.status === 'fulfilled') setGroups(gRes.value)
       if (sRes.status === 'fulfilled') setSources(sRes.value)
+      setInbounds(inRes.status==='fulfilled'?inRes.value:[])
     } catch (e: any) {
       setError(e?.message || '加载节点与分组失败')
     } finally {
@@ -47,11 +91,27 @@ export function AdminNodes() {
     load()
   }, [])
 
-  const visibleNodes =
-    selectedGroup === 'all'
-      ? nodes
-      : nodes.filter((n) => n.group_id === selectedGroup || (n.group_ids || []).includes(selectedGroup))
-
+  const visibleNodes = nodes.filter(n =>
+    (selectedGroup === 'all' || n.group_id === selectedGroup || (n.group_ids || []).includes(selectedGroup)) &&
+    (!query.trim() || [n.name,n.protocol,n.remark,n.inbound_tag].some(x=>String(x||'').toLowerCase().includes(query.trim().toLowerCase()))))
+  const trace = (n:any) => {
+    if (n.type==='external') return ['外部来源','实际链路不可见']
+    if (n.enabled===false) return ['节点已停用']
+    if (n.route_upstream_broken) return ['引用的落地不可用']
+    const path:string[] = [], seen = new Set<number>()
+    let cur=inbounds.find(i=>i.tag===n.inbound_tag)
+    if (!cur) return ['入口配置不可用']
+    while (cur) {
+      if (seen.has(cur.id)) return [...path,'检测到循环']
+      seen.add(cur.id); path.push(cur.tag)
+      if (!cur.enabled) return [...path,'入站已停用']
+      if (cur.upstream_broken) return [...path,'引用的落地不可用']
+      const next=(path.length===1&&n.route_upstream_inbound_id)||cur.upstream_inbound_id
+      if (!next) return [...path,cur.egress_id?'代理出口':'直连出网']
+      cur=inbounds.find(i=>i.id===next)
+    }
+    return [...path,'落地配置不可用']
+  }
   if (loading && nodes.length === 0) return <LoadingState text="加载节点与分组…" />
   if (error && nodes.length === 0) return <ErrorState message={error} onRetry={load} />
 
@@ -67,9 +127,10 @@ export function AdminNodes() {
         </Button>
       </div>
 
-      <Tabs defaultValue="nodes">
+      <Tabs value={mode} onValueChange={v=>setMode(v as typeof mode)}>
         <TabsList>
           <TabsTrigger value="nodes">节点与分组 ({nodes.length})</TabsTrigger>
+          <TabsTrigger value="topology">链路拓扑</TabsTrigger>
           <TabsTrigger value="sources">订阅源 ({sources.length})</TabsTrigger>
         </TabsList>
 
@@ -103,55 +164,17 @@ export function AdminNodes() {
                     >
                       {g.name}
                     </button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-6 w-6"
-                      aria-label={`删除分组 ${g.name}`}
-                      onClick={async () => {
-                        try {
-                          await apiDelete(`/api/admin/node-groups/${g.id}`)
-                          toast.success('已删除分组')
-                          if (selectedGroup === g.id) setSelectedGroup('all')
-                          load()
-                        } catch (e: any) {
-                          toast.error(e?.message || '删除失败')
-                        }
-                      }}
-                    >
-                      <Trash2 className="h-3 w-3 text-[var(--status-danger)]" />
-                    </Button>
+                    <Button variant="ghost" size="icon" className="h-6 w-6" aria-label={`编辑分组 ${g.name}`} onClick={()=>show('group',g)}><Edit3 className="h-3 w-3"/></Button>
+                    <Button variant="ghost" size="icon" className="h-6 w-6" aria-label={`删除分组 ${g.name}`} onClick={()=>setDeleteTarget({name:g.name,path:'/api/admin/node-groups',id:g.id})}><Trash2 className="h-3 w-3 text-[var(--status-danger)]"/></Button>
                   </div>
                 ))}
               </div>
-              <div className="flex gap-1.5 border-t border-border pt-3">
-                <Input
-                  value={newGroupName}
-                  onChange={(e) => setNewGroupName(e.target.value)}
-                  placeholder="新建分组名称"
-                  className="h-8 text-xs"
-                />
-                <Button
-                  size="sm"
-                  onClick={async () => {
-                    if (!newGroupName.trim()) return
-                    try {
-                      await apiPost('/api/admin/node-groups', { name: newGroupName.trim() })
-                      setNewGroupName('')
-                      toast.success('分组已创建')
-                      load()
-                    } catch (e: any) {
-                      toast.error(e?.message || '创建失败')
-                    }
-                  }}
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                </Button>
-              </div>
+              <Button variant="outline" size="sm" className="w-full" onClick={()=>show('group')}><Plus size={14}/>添加分组</Button>
             </Card>
 
             {/* 右侧节点列表 */}
             <Card className="p-4 lg:col-span-8">
+              <div className="mb-2 flex flex-wrap items-center gap-2"><Input aria-label="搜索节点" placeholder="名称、协议或入口" className="min-w-0 flex-1 sm:max-w-52" value={query} onChange={e=>setQuery(e.target.value)}/><Button size="sm" onClick={()=>show('node')}><Plus size={14}/>添加节点</Button><Button variant="outline" size="sm" onClick={()=>show('import')}>批量导入</Button></div>
               {visibleNodes.length === 0 ? (
                 <EmptyState title="当前分组下暂无节点" />
               ) : (
@@ -172,22 +195,7 @@ export function AdminNodes() {
                           </div>
                         )}
                       </div>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        aria-label={`删除节点 ${n.name}`}
-                        onClick={async () => {
-                          try {
-                            await apiDelete(`/api/admin/nodes/${n.id}`)
-                            toast.success('已删除节点')
-                            load()
-                          } catch (e: any) {
-                            toast.error(e?.message || '删除失败')
-                          }
-                        }}
-                      >
-                        <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
-                      </Button>
+                      <div className="flex items-center gap-1"><Button size="sm" variant="outline" onClick={()=>show('node',n)}>编辑</Button><Button variant="ghost" size="icon" aria-label={`删除节点 ${n.name}`} onClick={()=>setDeleteTarget({name:n.name,path:'/api/admin/nodes',id:n.id})}><Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]"/></Button></div>
                     </div>
                   ))}
                 </div>
@@ -196,48 +204,16 @@ export function AdminNodes() {
           </div>
         </TabsContent>
 
-        <TabsContent value="sources" className="space-y-4">
-          <Card className="p-4">
-            <div className="flex flex-wrap items-end gap-2">
-              <div className="grid w-44 gap-1 text-xs">
-                <Label htmlFor="ns-name">订阅源名称</Label>
-                <Input
-                  id="ns-name"
-                  value={newSourceName}
-                  onChange={(e) => setNewSourceName(e.target.value)}
-                />
-              </div>
-              <div className="grid min-w-[200px] flex-1 gap-1 text-xs">
-                <Label htmlFor="ns-url">订阅 URL</Label>
-                <Input
-                  id="ns-url"
-                  value={newSourceUrl}
-                  onChange={(e) => setNewSourceUrl(e.target.value)}
-                  placeholder="https://…"
-                />
-              </div>
-              <Button
-                onClick={async () => {
-                  if (!newSourceName.trim() || !newSourceUrl.trim()) return
-                  try {
-                    await apiPost('/api/admin/node-sources', {
-                      name: newSourceName.trim(),
-                      url: newSourceUrl.trim(),
-                    })
-                    setNewSourceName('')
-                    setNewSourceUrl('')
-                    toast.success('订阅源已添加')
-                    load()
-                  } catch (e: any) {
-                    toast.error(e?.message || '添加失败')
-                  }
-                }}
-              >
-                <Plus className="h-4 w-4" /> 添加订阅源
-              </Button>
-            </div>
+        <TabsContent value="topology" className="space-y-3">
+          <Card className="space-y-3 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2"><label className="flex items-center gap-2 text-sm font-medium">当前节点组<Select value={String(selectedGroup)} onChange={e=>setSelectedGroup(e.target.value==='all'?'all':Number(e.target.value))}><option value="all">全部节点</option>{groups.map(g=><option key={g.id} value={g.id}>{g.name}</option>)}</Select></label><Button variant="ghost" size="sm" onClick={()=>setMode('nodes')}>返回节点列表</Button></div>
+            <div className="divide-y divide-border">{visibleNodes.map(n=><article key={n.id} className="space-y-1.5 py-2.5"><strong className="text-sm">{n.name}</strong><ol aria-label={n.name+' 链路方向'} className="flex flex-wrap items-center gap-1.5">{trace(n).map((hop,i)=><li key={i} className="flex items-center gap-1.5 break-all text-xs">{i>0&&<ArrowRight size={13} aria-hidden="true"/>}<span className="rounded-md bg-muted px-2 py-1">{hop}</span></li>)}</ol></article>)}</div>
+            {!visibleNodes.length&&<EmptyState title="当前分组下暂无链路"/>}
           </Card>
+        </TabsContent>
 
+        <TabsContent value="sources" className="space-y-4">
+          <div className="flex justify-end"><Button size="sm" onClick={()=>show('source')}><Plus size={14}/>添加订阅源</Button></div>
           {sources.length === 0 ? (
             <EmptyState title="暂无外部订阅源" />
           ) : (
@@ -246,7 +222,8 @@ export function AdminNodes() {
                 <div key={s.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs">
                   <div className="min-w-0">
                     <div className="text-sm font-medium">{s.name}</div>
-                    <div className="truncate font-mono text-muted-foreground">{s.url}</div>
+                    <div className="text-muted-foreground">{s.enabled===false?'已停用':'已启用'} · {s.last_fetched ? `上次拉取 ${new Date(s.last_fetched*1000).toLocaleString('zh-CN')} · ${s.last_count||0} 个节点`:'从未拉取'}</div>
+                    {s.last_error&&<p className="text-[var(--status-danger)]">上次拉取失败</p>}
                   </div>
                   <div className="flex items-center gap-2">
                     <Button
@@ -264,22 +241,8 @@ export function AdminNodes() {
                     >
                       <DownloadCloud className="h-3.5 w-3.5" /> 立即同步
                     </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      aria-label={`删除订阅源 ${s.name}`}
-                      onClick={async () => {
-                        try {
-                          await apiDelete(`/api/admin/node-sources/${s.id}`)
-                          toast.success('已删除订阅源')
-                          load()
-                        } catch (e: any) {
-                          toast.error(e?.message || '删除失败')
-                        }
-                      }}
-                    >
-                      <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
-                    </Button>
+                    <Button size="sm" variant="outline" onClick={()=>show('source',s)}>编辑</Button>
+                    <Button variant="ghost" size="icon" aria-label={`删除订阅源 ${s.name}`} onClick={()=>setDeleteTarget({name:s.name,path:'/api/admin/node-sources',id:s.id})}><Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]"/></Button>
                   </div>
                 </div>
               ))}
@@ -287,6 +250,35 @@ export function AdminNodes() {
           )}
         </TabsContent>
       </Tabs>
+      <Sheet open={!!editor} onOpenChange={open=>{if(!open&&!busy)setEditor(null)}}>
+        <SheetContent size="md">
+          <SheetHeader><SheetTitle>{editor==='import'?'批量导入节点':(form.id?'编辑':'添加')+({node:'节点',group:'分组',source:'订阅源'}[editor as 'node'|'group'|'source']||'')}</SheetTitle><SheetDescription>修改完成后保存，或返回当前列表。</SheetDescription></SheetHeader>
+          <SheetBody className="space-y-3">
+            {editor!=='import'&&<label className="grid gap-1.5 text-sm">名称<Input value={form.name||''} onChange={e=>set('name',e.target.value)}/></label>}
+            {editor==='group'&&<><label className="grid gap-1.5 text-sm">描述<Textarea value={form.description||''} onChange={e=>set('description',e.target.value)}/></label><label className="grid gap-1.5 text-sm">排序<Input type="number" value={form.sort_order??0} onChange={e=>set('sort_order',e.target.value)}/></label><div className="flex items-center justify-between text-sm">AI 分组<Switch aria-label="AI 分组" checked={!!form.is_ai} onCheckedChange={v=>set('is_ai',v)}/></div></>}
+            {editor==='source'&&<label className="grid gap-1.5 text-sm">订阅 URL<Input type="url" autoComplete="off" value={form.url||''} onChange={e=>set('url',e.target.value)}/></label>}
+            {editor==='node'&&<>
+              <label className="grid gap-1.5 text-sm">节点类型<Select disabled={!!form.id} value={form.type||'self_built'} onChange={e=>set('type',e.target.value)}><option value="self_built">自建节点</option><option value="external">外部节点</option></Select></label>
+              <label className="grid gap-1.5 text-sm">备注<Input value={form.remark||''} onChange={e=>set('remark',e.target.value)}/></label>
+              {form.type==='self_built'&&<><label className="grid gap-1.5 text-sm">入口入站<Select value={form.inbound_tag||''} onChange={e=>setForm(f=>({...f,inbound_tag:e.target.value,route_upstream_inbound_id:0}))}><option value="">请选择</option>{inbounds.map(i=><option key={i.id} value={i.tag}>{i.tag} · {String(i.type||'').toUpperCase()}</option>)}</Select></label>
+                <label className="grid gap-1.5 text-sm">落地入站<Select value={String(form.route_upstream_inbound_id||0)} onChange={e=>set('route_upstream_inbound_id',Number(e.target.value))}><option value="0">继承入口</option>{inbounds.filter(i=>i.tag!==form.inbound_tag&&i.enabled&&i.type!=='mixed').map(i=><option key={i.id} value={i.id}>{i.tag}</option>)}</Select></label>
+                {['v4','v6'].map(k=><div key={k} className="flex items-center justify-between text-sm">发布 IP{k}<Switch aria-label={'发布 IP'+k} checked={form['output_'+k]!==false} onCheckedChange={v=>set('output_'+k,v)}/></div>)}
+              </>}
+            </>}
+            {(editor==='node'&&form.type==='external'||editor==='import')&&<label className="grid gap-1.5 text-sm">分享链接<Textarea rows={editor==='import'?6:3} value={form.share_link||''} onChange={e=>set('share_link',e.target.value)} autoComplete="off"/></label>}
+            {(editor==='node'||editor==='source')&&<div className="flex items-center justify-between text-sm">启用<Switch aria-label="启用" checked={form.enabled!==false} onCheckedChange={v=>set('enabled',v)}/></div>}
+            {editor!=='group'&&<fieldset className="flex flex-wrap gap-2"><legend className="mb-1 text-sm">关联节点分组</legend>{groups.map(g=><label key={g.id} className="flex items-center gap-1 rounded border px-2 py-1 text-sm"><input type="checkbox" checked={(form.group_ids||[]).includes(g.id)} onChange={e=>set('group_ids',e.target.checked?[...(form.group_ids||[]),g.id]:(form.group_ids||[]).filter((id:number)=>id!==g.id))}/>{g.name}</label>)}</fieldset>}
+          </SheetBody>
+          <SheetFooter><Button variant="outline" disabled={busy} onClick={()=>setEditor(null)}>返回列表</Button><Button disabled={busy} onClick={save}>{editor==='import'?'确认导入':'保存'}</Button></SheetFooter>
+        </SheetContent>
+      </Sheet>
+      <ConfirmDialog open={!!deleteTarget} onOpenChange={o=>{if(!o&&!busy)setDeleteTarget(null)}} title={`确认删除「${deleteTarget?.name||''}」？`} description="此操作会删除这条记录，请核对所选内容。" loading={busy} destructive onConfirm={async()=>{
+        if(!deleteTarget||busy)return
+        setBusy(true)
+        try{await apiDelete(deleteTarget.path+'/'+deleteTarget.id);if(deleteTarget.path.endsWith('node-groups')&&selectedGroup===deleteTarget.id)setSelectedGroup('all');setDeleteTarget(null);toast.success('已删除');await load()}
+        catch(e:any){toast.error(e?.message||'删除失败')}finally{setBusy(false)}
+      }}/>
+
     </div>
   )
 }
