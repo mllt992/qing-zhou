@@ -1,3 +1,4 @@
+import { FilterChoices } from '@/components/shared/FilterChoices'
 import React, { useEffect, useRef, useState } from 'react'
 import { UserLedgerSummary56 } from './UserLedgerSummary56'
 import { RefreshCw, Undo2 } from 'lucide-react'
@@ -9,7 +10,6 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Label } from '@/components/ui/label'
 import { Input } from '@/components/ui/input'
-import { Select } from '@/components/ui/select'
 import { useNavigate } from 'react-router-dom'
 import { Textarea } from '@/components/ui/textarea'
 import {
@@ -218,10 +218,10 @@ export function UserOrders({ embedded = false }: { embedded?: boolean } = {}) {
           {[[`消费 ${spend(orders.filter(o=>paid(o.status)))} 积分`,`成功 ${paidCount} 单`],[`最近订单 ${orders.length} 单`,'最多展示最近 100 单'],[`已退 ${refunded.reduce((n,o)=>n+(o.refunded_points||0),0)} 积分`,`退款 ${refunded.length} 单`],[`近 30 天消费 ${spend(lastMonth)} 积分`,`${lastMonth.length} 单（限已读取订单）`]].map(([big,small])=><Card key={big} className="grid gap-1 p-3 text-sm"><strong>{big}</strong><small className="text-muted-foreground">{small}</small></Card>)}
         </section>
         <UserLedgerSummary56 ledger="订单" entries={orders.filter(o=>paid(o.status)).map(o=>({date:o.created_at,label:orderType(o.type),value:o.price_points||0}))} />
-        <div className="flex flex-wrap items-end gap-2">
-          <label className="grid gap-1 text-xs">订单状态<Select value={statusFilter} onChange={e=>{setStatusFilter(e.target.value);setPage(1)}}><option value="">全部</option><option value="success">已完成</option><option value="refunded">已退款</option></Select></label>
-          <label className="grid gap-1 text-xs">商品类型<Select value={typeFilter} onChange={e=>{setTypeFilter(e.target.value);setPage(1)}}><option value="">全部</option><option value="plan">订阅套餐</option><option value="traffic">流量包</option></Select></label>
-          <label className="grid gap-1 text-xs">搜索套餐或订单号<Input type="search" value={query} onChange={e=>{setQuery(e.target.value);setPage(1)}} /></label>
+        <div className="flex min-w-0 flex-wrap items-end gap-2">
+          <FilterChoices showLabel label="订单状态" value={statusFilter} onChange={value=>{setStatusFilter(value);setPage(1)}} options={[["", "全部"], ["success", "已完成"], ["refunded", "已退款"]]} />
+          <FilterChoices showLabel label="商品类型" value={typeFilter} onChange={value=>{setTypeFilter(value);setPage(1)}} options={[["", "全部"], ["plan", "订阅套餐"], ["traffic", "流量包"]]} />
+          <label className="grid min-w-44 flex-1 basis-52 gap-1 text-xs sm:flex-none">搜索套餐或订单号<Input type="search" value={query} onChange={e=>{setQuery(e.target.value);setPage(1)}} /></label>
           <Button variant="ghost" onClick={()=>{setQuery('');setTypeFilter('');setStatusFilter('');setPage(1)}}>重置筛选</Button>
         </div>
       </>}

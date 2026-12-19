@@ -1,3 +1,4 @@
+import { FilterChoices } from '@/components/shared/FilterChoices'
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import {
@@ -1145,22 +1146,20 @@ export function AdminUsers() {
 
           {/* 筛选行 + 视图切换 */}
           <div className="my-3 flex flex-wrap items-end gap-2">
-            <label className="grid gap-1 text-xs">
+            <label className="grid w-48 min-w-0 max-w-full gap-1 text-xs">
               搜索用户
               <Input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="账号、昵称、邮箱或套餐"
-                className="w-48"
               />
             </label>
 
-            <label className="grid gap-1 text-xs">
+            <label className="grid w-36 min-w-0 max-w-full gap-1 text-xs">
               用户组
               <Select
                 value={groupFilter}
                 onChange={(e) => setGroupFilter(e.target.value)}
-                className="w-36"
               >
                 <option value="all">全部分组</option>
                 <option value="none">未分组</option>
@@ -1172,12 +1171,11 @@ export function AdminUsers() {
               </Select>
             </label>
 
-            <label className="grid gap-1 text-xs">
+            <label className="grid w-40 min-w-0 max-w-full gap-1 text-xs">
               排序
               <Select
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value)}
-                className="w-40"
               >
                 <option value="created">注册时间 · 新到旧</option>
                 <option value="expiry">到期日 · 近到远</option>
@@ -1834,12 +1832,10 @@ export function AdminUsers() {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="text-xs font-semibold">已有套餐{plansLoaded ? `（${userPlans.length}）` : ''}</div>
                     {plansLoaded && userPlans.length > 0 && <div role="group" aria-label="套餐筛选和分组" className="flex flex-wrap items-center gap-2">
-                      <div className="w-28">
-                        <Select aria-label="已有套餐状态" className="h-8 text-xs" value={planFilter} disabled={planWriteBusy} onChange={e => {resetPlanAction();setPlanFilter(e.target.value)}}>
-                          <option value="all">全部套餐</option><option value="active">生效中</option><option value="queued">排队中</option><option value="finished">已结束</option>
-                        </Select>
-                      </div>
-                      <Button variant={aggregatePlans ? 'secondary' : 'outline'} size="sm" aria-pressed={aggregatePlans} disabled={planWriteBusy} onClick={() => setAggregatePlans(v => !v)}>聚合同套餐</Button>
+                      <FilterChoices label="已有套餐状态" value={planFilter} disabled={planWriteBusy}
+                        options={[[ 'all', '全部套餐' ], [ 'active', '生效中' ], [ 'queued', '排队中' ], [ 'finished', '已结束' ]]}
+                        onChange={value => { resetPlanAction(); setPlanFilter(value) }} />
+                      <Button variant={aggregatePlans ? 'secondary' : 'outline'} aria-pressed={aggregatePlans} disabled={planWriteBusy} onClick={() => setAggregatePlans(v => !v)}>聚合同套餐</Button>
                     </div>}
                   </div>
                   {userPlansError ? <ErrorState message={userPlansError} onRetry={() => setPlansRefresh((n) => n + 1)} />

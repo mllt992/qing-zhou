@@ -514,8 +514,8 @@ export function UserRouting() {
             {!detailBusy && !detailError && !textEditable && <p className="text-sm">此来源只支持编辑名称与动作，保存不会替换原内容。</p>}
             {textEditable && !detailBusy && !detailError && <><div className="space-y-1.5">
               <Label>快速添加匹配条目</Label>
-              <div className="flex flex-wrap gap-2">
-                <div className="w-48">
+              <div className="grid min-w-0 gap-2 sm:grid-cols-[minmax(9rem,11rem)_minmax(0,1fr)_auto]">
+                <div className="min-w-0">
                   <Select disabled={saving} value={matchType} onChange={(e) => setMatchType(e.target.value)}>
                     {MATCH_TYPES.map((t) => (
                       <option key={t.value} value={t.value}>{t.label}</option>
@@ -523,7 +523,7 @@ export function UserRouting() {
                   </Select>
                 </div>
                 <Input
-                  className="min-w-[140px] flex-1"
+                  className="min-w-0"
                   disabled={saving} value={entryValue}
                   onChange={(e) => setEntryValue(e.target.value)}
                   placeholder="example.com"

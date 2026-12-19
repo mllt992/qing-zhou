@@ -69,8 +69,8 @@ describe('AdminUsers plan management targets the selected account only', () => {
     const {ui, open, writes} = setup(async () => json([expired, queued, active, secondActive]))
     const drawer = await open('Alice')
     const panel = within(drawer)
-    const filter = panel.getByRole('combobox', {name: '已有套餐状态'})
-    expect(filter).toHaveValue('active')
+    const filter = panel.getByRole('group', {name: '已有套餐状态'})
+    expect(within(filter).getByRole('button', {name:'生效中'})).toHaveAttribute('aria-pressed','true')
     const meter = await panel.findByRole('progressbar', {name: '同名续期套餐已用流量'})
     expect(meter).toHaveAttribute('aria-valuenow', '25')
     expect(meter.firstElementChild).toHaveStyle({width: '25%'})
@@ -79,7 +79,7 @@ describe('AdminUsers plan management targets the selected account only', () => {
     expect(panel.queryByText('已到期')).not.toBeInTheDocument()
     expect(panel.queryByText('预计最晚生效')).not.toBeInTheDocument()
 
-    await ui.selectOptions(filter, 'all')
+    await ui.click(within(filter).getByRole('button', {name:'全部套餐'}))
     expect(panel.getAllByText('同名续期套餐')).toHaveLength(3)
     await ui.click(panel.getByRole('button', {name: '聚合同套餐'}))
     expect(panel.getAllByRole('region').map(section => section.getAttribute('aria-label'))).toEqual([
@@ -88,7 +88,7 @@ describe('AdminUsers plan management targets the selected account only', () => {
       '同名续期套餐 · 排队中',
       '同名续期套餐 · 已结束',
     ])
-    await ui.selectOptions(filter, 'finished')
+    await ui.click(within(filter).getByRole('button', {name:'已结束'}))
     expect(panel.getByText('已到期')).toBeVisible()
     const historical = panel.getByRole('progressbar', {name: '同名续期套餐已用流量'})
     expect(historical).toHaveAttribute('aria-valuenow', '100')
@@ -96,20 +96,20 @@ describe('AdminUsers plan management targets the selected account only', () => {
     expect(panel.queryByText('另一份在用套餐')).not.toBeInTheDocument()
     await ui.click(panel.getByRole('button', { name: '关闭抽屉' }))
     const bobDrawer = await open('Bob')
-    expect(within(bobDrawer).getByRole('combobox', {name: '已有套餐状态'})).toHaveValue('active')
+    expect(within(within(bobDrawer).getByRole('group', {name: '已有套餐状态'})).getByRole('button', {name:'生效中'})).toHaveAttribute('aria-pressed','true')
     expect(writes).toHaveLength(0)
   })
 
   it('aligns the history controls and preserves both grant flows with explicit duration units', async () => {
     const {ui, open, writes} = setup()
     const panel = within(await open('Alice'))
-    const filter = await panel.findByRole('combobox', {name: '已有套餐状态'})
+    const filter = await panel.findByRole('group', {name: '已有套餐状态'})
     const aggregate = panel.getByRole('button', {name: '聚合同套餐'})
     const tools = panel.getByRole('group', {name: '套餐筛选和分组'})
     expect(tools).toContainElement(filter)
     expect(tools).toContainElement(aggregate)
-    expect(filter).toHaveClass('h-8')
-    expect(aggregate).toHaveClass('h-8')
+    expect(within(filter).getByRole('button', {name:'生效中'})).toHaveClass('h-9')
+    expect(aggregate).toHaveClass('h-9')
     const product = panel.getByRole('combobox', {name: '发放的商品套餐'})
     const submit = panel.getByRole('button', {name: '确认发放'})
     expect(submit).toBeDisabled()

@@ -1,3 +1,4 @@
+import { FilterChoices } from '@/components/shared/FilterChoices'
 import { DisclosureSummary } from '@/components/shared/DisclosureSummary'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
@@ -661,9 +662,9 @@ export function AdminServers() {
         <TabsContent value="servers">
           <section className="qzmon-panel mb-3" aria-label="机器更新">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-              <div className="w-fit min-w-0 max-w-full shrink-0"><Select aria-label="更新组件" className="max-w-full" disabled={updateBusy} value={updateKind} onChange={e=>setUpdateKind(e.target.value==='probe'?'probe':'core')}><option value="core">sing-box 内核</option><option value="probe">资源探针</option></Select></div>
+              <FilterChoices label="更新组件" value={updateKind} options={[[ 'core', 'sing-box 内核' ], [ 'probe', '资源探针' ]]} disabled={updateBusy} onChange={setUpdateKind} />
               <p className="text-sm text-muted-foreground" role="status">{!componentTarget ? '暂未获取目标版本' : eligibleUpdates.length ? `待升级 ${eligibleUpdates.length} 台` : '暂无待升级机器'}{componentTarget && <span className="ml-2 text-xs">{updateKind==='core'?'内核目标':'探针目标'} {componentTarget}</span>}</p>
-              <Button size="sm" className="shrink-0 sm:ml-auto" disabled={updateBusy||!componentTarget||!eligibleUpdates.length} onClick={()=>setUpdateConfirm({kind:updateKind,rows:eligibleUpdates})}>{updateBusy?'升级中…':'一键升级'}</Button>
+              <Button className="shrink-0 sm:ml-auto" disabled={updateBusy||!componentTarget||!eligibleUpdates.length} onClick={()=>setUpdateConfirm({kind:updateKind,rows:eligibleUpdates})}>{updateBusy?'升级中…':'一键升级'}</Button>
             </div>
             {updateRun && <details className="border-t border-border pt-2 text-xs">
               <DisclosureSummary className="cursor-pointer" aria-live="polite">

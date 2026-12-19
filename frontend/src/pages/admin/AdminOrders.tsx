@@ -4,6 +4,7 @@ import { apiDelete, apiGet, apiPost } from '@/api'
 import { formatDateTime } from '@/utils/format'
 import { useToast } from '@/contexts/ToastContext'
 import { Card } from '@/components/ui/card'
+import { FilterChoices } from '@/components/shared/FilterChoices'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Select } from '@/components/ui/select'
@@ -184,25 +185,24 @@ export function AdminOrders() {
         </Button>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="relative w-64">
+      <div className="flex flex-wrap items-center gap-2" aria-label="订单筛选与排序" role="group">
+        <div className="relative w-64 min-w-0 max-w-full">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             value={query}
             onChange={(e) => { setQuery(e.target.value); setPage(1); setSelectedGroup(null); setSelectedIds([]) }}
+            aria-label="搜索订单"
             placeholder="搜索订单号、用户名或套餐…"
             className="pl-8"
           />
         </div>
-        <Select aria-label="订单状态" className="w-32" value={orderStatus} onChange={e => { setOrderStatus(e.target.value); setPage(1); setSelectedGroup(null); setSelectedIds([]) }}>
-          <option value="">全部状态</option><option value="success">成功</option><option value="refunded">已退款</option>
-        </Select>
-        <Select aria-label="订单排序" className="w-40" value={orderSort} onChange={e => { setOrderSort(e.target.value); setPage(1); setSelectedGroup(null); setSelectedIds([]) }}>
-          <option value="created_at:desc">时间 · 新到旧</option><option value="created_at:asc">时间 · 旧到新</option>
-          <option value="price_points:desc">积分 · 高到低</option><option value="price_points:asc">积分 · 低到高</option>
-        </Select>
+        <FilterChoices label="订单状态" value={orderStatus} options={[[ '', '全部状态' ], ['success', '成功'], ['refunded', '已退款']]}
+          onChange={value => { setOrderStatus(value); setPage(1); setSelectedGroup(null); setSelectedIds([]) }} />
+        <FilterChoices label="订单排序" value={orderSort}
+          options={[[ 'created_at:desc', '最新' ], ['created_at:asc', '最早'], ['price_points:desc', '积分最高'], ['price_points:asc', '积分最低']]}
+          onChange={value => { setOrderSort(value); setPage(1); setSelectedGroup(null); setSelectedIds([]) }} />
         {!loading && !error && selectedIds.length > 0 && (
-          <Button variant="destructive" size="sm" onClick={() => setBatchDeleteTargets([...new Set(selectedIds)])}>
+          <Button variant="destructive" className="h-9 min-h-9" onClick={() => setBatchDeleteTargets([...new Set(selectedIds)])}>
             <Trash2 className="h-3.5 w-3.5" /> 批量删除 ({selectedIds.length})
           </Button>
         )}

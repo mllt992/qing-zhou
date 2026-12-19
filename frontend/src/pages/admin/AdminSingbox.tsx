@@ -824,20 +824,20 @@ export function AdminSingbox() {
 
         {/* 1. 入站代理 */}
         <TabsContent value="inbounds" className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <Input aria-label="搜索入站" placeholder="名称、协议或服务器" value={inboundSearch} onChange={e=>setInboundSearch(e.target.value)} className="w-auto max-w-full"/>
-              <Select aria-label="筛选服务器" value={inboundScope===null?'all':String(inboundScope)} onChange={e=>setInboundScope(e.target.value==='all'?null:Number(e.target.value))}><option value="all">所有服务器</option><option value="0">面板本机</option>{servers.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</Select>
+          <div className="flex flex-wrap items-end justify-between gap-x-3 gap-y-2 sm:items-center">
+            <div role="group" aria-label="入站筛选" className="flex min-w-0 flex-[1_1_14rem] flex-wrap items-center gap-2 sm:flex-1">
+              <Input aria-label="搜索入站" placeholder="名称、协议或服务器" value={inboundSearch} onChange={e=>setInboundSearch(e.target.value)} className="w-full sm:w-56"/>
+              <Select aria-label="筛选服务器" containerClassName="w-full sm:w-64" value={inboundScope===null?'all':String(inboundScope)} onChange={e=>setInboundScope(e.target.value==='all'?null:Number(e.target.value))}><option value="all">所有服务器</option><option value="0">面板本机</option>{servers.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</Select>
+              {!!visibleInbounds.length && <label className="flex h-9 items-center gap-2 whitespace-nowrap text-xs"><Checkbox checked={visibleInbounds.every(i=>selectedIds.includes(i.id))} onCheckedChange={on=>{const ids=visibleInbounds.map(i=>i.id);setSelectedIds(prev=>on?[...new Set([...prev,...ids])]:prev.filter(id=>!ids.includes(id)))}}/>全选当前结果</label>}
             </div>
-            <div className="flex items-center gap-2">
-              {selectedIds.length > 0 && <><Button size="sm" variant="ghost" onClick={()=>setSelectedIds([])}>清除选择</Button><DropdownMenu><DropdownMenuTrigger asChild><Button size="sm" variant="outline">批量操作（{selectedIds.length}）</Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={()=>askBatch('enable',selectedIds)}>批量启用</DropdownMenuItem><DropdownMenuItem onSelect={()=>askBatch('disable',selectedIds)}>批量停用</DropdownMenuItem><DropdownMenuSeparator/><DropdownMenuItem onSelect={()=>askBatch('remove',selectedIds)}>批量删除</DropdownMenuItem></DropdownMenuContent></DropdownMenu></>}
-              <Button size="sm" onClick={() => openInboundDrawer(undefined,inboundScope??0)}>
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              {selectedIds.length > 0 && <><Button variant="ghost" onClick={()=>setSelectedIds([])}>清除选择</Button><DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline">批量操作（{selectedIds.length}）</Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={()=>askBatch('enable',selectedIds)}>批量启用</DropdownMenuItem><DropdownMenuItem onSelect={()=>askBatch('disable',selectedIds)}>批量停用</DropdownMenuItem><DropdownMenuSeparator/><DropdownMenuItem onSelect={()=>askBatch('remove',selectedIds)}>批量删除</DropdownMenuItem></DropdownMenuContent></DropdownMenu></>}
+              <Button onClick={() => openInboundDrawer(undefined,inboundScope??0)}>
                 <Plus className="h-3.5 w-3.5" /> 新建入站
               </Button>
             </div>
           </div>
 
-          {!!visibleInbounds.length && <label className="flex items-center gap-2 text-sm"><Checkbox checked={visibleInbounds.every(i=>selectedIds.includes(i.id))} onCheckedChange={on=>{const ids=visibleInbounds.map(i=>i.id);setSelectedIds(prev=>on?[...new Set([...prev,...ids])]:prev.filter(id=>!ids.includes(id)))}}/>全选当前结果</label>}
           {!visibleServerGroups.length ? (
             <EmptyState
               title={inbounds.length ? "没有符合条件的入站" : "暂无入站配置"}
@@ -1001,7 +1001,7 @@ export function AdminSingbox() {
             <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-sm font-semibold">入口至出口链路</h2><Button variant="outline" size="sm" onClick={() => setTab('inbounds')}>返回入站配置</Button></div>
             <div className="flex flex-wrap items-center justify-between gap-2"><div aria-label="链路图例" className="flex flex-wrap gap-1.5">{[['客户端','客户端'],['入口：','入口'],['中转落地：','落地'],['代理出口：','代理出口'],['互联网','互联网']].map(([key,label])=><span key={key} className={`rounded-md border px-2 py-1 text-xs ${topologyTone(key)}`}>{label}</span>)}</div><div className="flex flex-wrap items-center gap-2"><Button size="sm" variant="outline" aria-pressed={showEgressDetails} onClick={()=>setShowEgressDetails(v=>!v)}>{showEgressDetails?'隐藏连接信息':'显示连接信息'}</Button>{topologyId != null && <Button size="sm" variant="ghost" onClick={()=>setTopologyId(null)}>显示全部链路</Button>}</div></div>
             {inbounds.length===0?<EmptyState title="暂无链路"/>:<>
-              <Select aria-label="当前入站" value={topologyId != null && inbounds.some(i=>i.id===topologyId)?String(topologyId):''} onChange={e=>setTopologyId(e.target.value?Number(e.target.value):null)}>
+              <Select aria-label="当前入站" containerClassName="max-w-72" value={topologyId != null && inbounds.some(i=>i.id===topologyId)?String(topologyId):''} onChange={e=>setTopologyId(e.target.value?Number(e.target.value):null)}>
                 <option value="">全部入站链路</option>{inbounds.map(ib=><option key={ib.id} value={ib.id}>{ib.tag}</option>)}
               </Select>
               {[...new Set([0,...servers.map(server=>server.id),...inbounds.map(item=>item.server_id||0)])].map(id=>{
@@ -1093,9 +1093,9 @@ export function AdminSingbox() {
         <TabsContent value="preview">
           <Card className="p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="flex items-center gap-2 text-xs text-muted-foreground">预览服务器<Select aria-label="预览服务器" value={previewServer} onChange={e=>setPreviewServer(Number(e.target.value))}><option value="0">面板本机</option>{servers.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</Select></label>
-              <Button variant="outline" size="sm" disabled={previewBusy} onClick={runPreviewCheck}>校验所选服务器</Button>
-              <Button variant="outline" size="sm" onClick={loadPreview}>
+              <label className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">预览服务器<Select aria-label="预览服务器" containerClassName="max-w-64" value={previewServer} onChange={e=>setPreviewServer(Number(e.target.value))}><option value="0">面板本机</option>{servers.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</Select></label>
+              <Button variant="outline" disabled={previewBusy} onClick={runPreviewCheck}>校验所选服务器</Button>
+              <Button variant="outline" onClick={loadPreview}>
                 <RefreshCw className="h-3.5 w-3.5" /> 重新生成
               </Button>
             </div>

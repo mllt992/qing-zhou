@@ -5,11 +5,11 @@ import { apiDelete, apiGet, apiPost, apiPut } from '@/api'
 import { copyText } from '@/utils/clipboard'
 import { fmtDateTime } from '@/utils/format'
 import { useToast } from '@/contexts/ToastContext'
+import { FilterChoices } from '@/components/shared/FilterChoices'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Select } from '@/components/ui/select'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
@@ -338,11 +338,8 @@ export function AdminCodes() {
             )}
           </div>
           <div className="g87-toolbar">
-            <label className="g87-field w-36">兑换码状态
-              <Select aria-label="兑换码状态" value={pointStatus} onChange={(e) => { setPointStatus(e.target.value as PointStatus); setPointPage(1); setSelectedPointIds([]) }}>
-                <option value="all">全部状态</option>{['unused','used','disabled','expired'].map((x) => <option key={x} value={x}>{pointLabels[x]}</option>)}
-              </Select>
-            </label>
+            <FilterChoices label="兑换码状态" value={pointStatus} options={[[ 'all', '全部状态' ], ['unused', pointLabels.unused], ['used', pointLabels.used], ['disabled', pointLabels.disabled], ['expired', pointLabels.expired]]}
+              onChange={value => { setPointStatus(value as PointStatus); setPointPage(1); setSelectedPointIds([]) }} />
             <label className="g87-field w-52">搜索已载入记录
               <Input type="search" value={pointQuery} onChange={(e) => {
                 if (pointHistory.current) { pointHistory.current.abort(); pointHistory.current = undefined; setPointMoreLoading(false) }
@@ -477,9 +474,8 @@ export function AdminCodes() {
             <Button size="sm" variant="outline" onClick={() => void copy(issuedRegs.join('\n'))}><Copy size={14} />复制全部新注册码</Button>
           </div>}
           <div className="g87-toolbar">
-            <Select aria-label="注册码状态" value={regStatus} onChange={e => { setRegStatus(e.target.value as RegStatus); setRegPage(1) }}>
-              <option value="all">全部状态</option><option value="available">可用</option><option value="exhausted">已用尽</option><option value="disabled">已停用</option>
-            </Select>
+            <FilterChoices label="注册码状态" value={regStatus} options={[[ 'all', '全部状态' ], ['available', '可用'], ['exhausted', '已用尽'], ['disabled', '已停用']]}
+              onChange={value => { setRegStatus(value as RegStatus); setRegPage(1) }} />
             <Input aria-label="搜索注册码" className="max-w-xs" placeholder="搜索注册码、备注或核销用户" value={regQuery} onChange={e => {setRegQuery(e.target.value); setRegPage(1)}} />
           </div>
           {regLoading ? <LoadingState text="加载注册码…" /> : regError ? <ErrorState message={regError} onRetry={reloadRegs} /> : filteredRegs.length === 0 ? (

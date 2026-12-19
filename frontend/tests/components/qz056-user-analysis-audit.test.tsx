@@ -7,12 +7,17 @@ const api = vi.hoisted(()=>({ apiGet:vi.fn(), apiList:vi.fn() }))
 vi.mock('@/api',()=>api)
 afterEach(()=>{cleanup();vi.resetAllMocks()})
 const user = { id:9, username:'测试用户', status:'active', packages:'套餐甲', range_traffic:8192, traffic:10000, traffic_limit:20000, expiry_at:0, last_online_at:0, online:true, spend:12, points:20, created_at:1720000000 }
-const launch=(row = user)=>{
+const packages = [
+  {package_id:1,name:'套餐甲',enabled:true,revenue:90,traffic:102400,buckets:2,orders:7},
+  {package_id:2,name:'套餐乙',enabled:true,revenue:30,traffic:2048,buckets:0,orders:3},
+]
+const launch=(row = user, stats = packages)=>{
   api.apiList.mockImplementation(async (path:string) => path.endsWith('/stats/packages') ?
-    [{package_id:1,name:'套餐甲',revenue:90,traffic:102400,buckets:2,orders:7},{package_id:2,name:'套餐乙',revenue:30,traffic:2048,buckets:0,orders:3}]
+    stats
     : path.endsWith('/usage/packages') ? [{id:1,name:'套餐甲'}]
     : path.includes('/stats/user/9/traffic') ? [{date:'2024-07-03',up:2048,down:4096}] : [])
   api.apiGet.mockImplementation(async (path:string) => {
+    if (path.includes('/api/admin/stats/overview')) return { packages_on: stats.filter(p => p.enabled).length, period: { revenue: 120, orders: 10 } }
     if (!path.includes('/stats/users?')) return {}
     const q = new URLSearchParams(path.split('?')[1])
     return { rows:[row], total:22,range_days:Number(q.get('range')?.slice(0,-1)) }
@@ -26,6 +31,22 @@ it('calculates package share against all revenue and average against plan bucket
   expect(screen.getByText('收入占比：25% · 份均用量：—')).toBeVisible()
 })
 
+it('hides retired package rows without changing the share denominator or headline totals',async()=>{
+  launch(user, [packages[0], {...packages[1], name:'已下架示例套餐', enabled:false}])
+  expect(await screen.findByText('收入占比：75% · 份均用量：50.0 KB')).toBeVisible()
+  expect(screen.queryByText('已下架示例套餐')).not.toBeInTheDocument()
+  expect(screen.getByText(/收入占比按全部套餐历史收入计算/)).toBeVisible()
+  expect(screen.getByText('120 积分')).toBeVisible()
+  expect(screen.getByText('10 笔订单 · 在售商品 1 个')).toBeVisible()
+})
+
+it('shows a specific empty state when all historical packages are off shelf',async()=>{
+  launch(user, packages.map(p=>({...p, enabled:false})))
+  expect(await screen.findByText('暂无在售套餐')).toBeVisible()
+  expect(screen.queryByText('套餐甲')).not.toBeInTheDocument()
+  expect(screen.getByText('120 积分')).toBeVisible()
+})
+
 it('uses server filters, returns to page 1 on range change, and requests actual recorded daily traffic',async()=>{
   launch()
   fireEvent.mouseDown(await screen.findByRole('tab',{name:'用户分析'}),{button:0,ctrlKey:false})
@@ -33,9 +54,9 @@ it('uses server filters, returns to page 1 on range change, and requests actual 
   fireEvent.change(screen.getByRole('textbox',{name:'用户名或邮箱'}),{target:{value:'fixture@example.invalid'}})
   fireEvent.click(screen.getByRole('button',{name:'搜索'}))
   await screen.findByText('测试用户')
-  fireEvent.change(screen.getByRole('combobox',{name:'账号状态'}),{target:{value:'active'}})
+  fireEvent.click(within(screen.getByRole('group',{name:'账号状态'})).getByRole('button',{name:'正常'}))
   fireEvent.change(screen.getByRole('combobox',{name:'套餐'}),{target:{value:'1'}})
-  fireEvent.change(screen.getByRole('combobox',{name:'账号到期'}),{target:{value:'expiring_7d'}})
+  fireEvent.click(within(screen.getByRole('group',{name:'账号到期'})).getByRole('button',{name:'7 天内到期'}))
   fireEvent.change(screen.getByRole('combobox',{name:'用户分析排序'}),{target:{value:'last_online'}})
   fireEvent.click(screen.getByRole('button',{name:'排序：降序'}))
   fireEvent.click(screen.getByRole('checkbox',{name:'仅在线'}))

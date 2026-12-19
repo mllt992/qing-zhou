@@ -1,3 +1,4 @@
+import { FilterChoices } from '@/components/shared/FilterChoices'
 import { Fragment, useEffect, useState } from 'react'
 import { Layers3 } from 'lucide-react'
 import { apiGet, apiList } from '@/api'
@@ -127,15 +128,11 @@ export function UserAnalysis({ range, packages, refresh }: {range: OverviewRange
         <label className="min-w-0 flex-1 space-y-1 text-xs"><span>用户名或邮箱</span><Input className="h-9" aria-label="用户名或邮箱" value={draft} onChange={e=>setDraft(e.target.value)} /></label>
         <Button type="submit" variant="outline" className="h-9 shrink-0">搜索</Button>
       </form>
-      <label className="min-w-0 flex-[1_0_8rem] space-y-1 text-xs sm:flex-[0_1_8rem]"><span>状态</span>
-        <Select aria-label="账号状态" value={filters.status} onChange={e=>change('status',e.target.value)}><option value="">全部状态</option><option value="active">正常</option><option value="banned">已封禁</option></Select>
-      </label>
+      <FilterChoices showLabel label="账号状态" value={filters.status} options={[[ '', '全部' ], [ 'active', '正常' ], [ 'banned', '已封禁' ]]} onChange={v=>change('status',v)} />
       <label className="min-w-0 flex-[1_0_10rem] space-y-1 text-xs sm:flex-[0_1_10rem]"><span>套餐</span>
         <Select aria-label="套餐" value={filters.package_id} onChange={e=>change('package_id',e.target.value)}><option value="">全部套餐</option>{packages.map(p=><option key={p.value} value={p.value}>{p.label}</option>)}</Select>
       </label>
-      <label className="min-w-0 flex-[1_0_9rem] space-y-1 text-xs sm:flex-[0_1_9rem]"><span>账号到期</span>
-        <Select aria-label="账号到期" value={filters.expiry} onChange={e=>change('expiry',e.target.value)}><option value="">全部到期状态</option><option value="active">未到期</option><option value="expiring_7d">7 天内到期</option><option value="expired">已到期</option></Select>
-      </label>
+      <FilterChoices showLabel label="账号到期" value={filters.expiry} options={[[ '', '全部' ], [ 'active', '未到期' ], [ 'expiring_7d', '7 天内到期' ], [ 'expired', '已到期' ]]} onChange={v=>change('expiry',v)} />
       <label className="min-w-0 flex-[1_0_9rem] space-y-1 text-xs sm:flex-[0_1_9rem]"><span>排序字段</span>
         <Select aria-label="用户分析排序" value={filters.sort} onChange={e=>change('sort',e.target.value)}>{sorts.map(([key,label])=><option key={key} value={key}>{label}</option>)}</Select>
       </label>

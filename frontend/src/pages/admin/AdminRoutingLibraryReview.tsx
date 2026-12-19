@@ -1,10 +1,10 @@
+import { FilterChoices } from '@/components/shared/FilterChoices'
 import { useEffect, useState } from 'react'
 import { apiGet, apiList, apiPost } from '@/api'
 import { useToast } from '@/contexts/ToastContext'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
-import { Select } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { ErrorState, LoadingState } from '@/components/shared/EmptyState'
@@ -63,9 +63,7 @@ export function AdminRoutingLibraryReview() {
   return <section className="space-y-3">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <p className="text-sm text-muted-foreground">审核通过后，用户可以在社区规则库预览和添加这一版。旧版不会被替换。</p>
-      <Select aria-label="审核状态" className="w-auto" value={status} onChange={e => { setRows(null); setError(''); setPage(0); setStatus(e.target.value) }}>
-        <option value="">全部状态</option><option value="pending">待审核</option><option value="approved">已上架</option><option value="rejected">未通过</option>
-      </Select>
+      <FilterChoices label="审核状态" value={status} options={[[ '', '全部状态' ], [ 'pending', '待审核' ], [ 'approved', '已上架' ], [ 'rejected', '未通过' ]]} onChange={next => { setRows(null); setError(''); setPage(0); setStatus(next) }} />
     </div>
     {error ? <ErrorState message={error} onRetry={reload} /> : !rows ? <LoadingState /> : !rows.length ?
       <p className="text-sm text-muted-foreground">没有符合条件的投稿</p> :
