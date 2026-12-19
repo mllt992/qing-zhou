@@ -104,12 +104,14 @@ export function AdminSiteLayout055() {
       if (e?.status === 409) { setConfirm(null); await load() }
     } finally { setBusy(false) }
   }
-  const exportConfig = () => {
+  const exportLayout = (format: 'json' | 'js') => {
     const cfg = preview ?? state?.current ?? DEFAULT_SITE_THEME
-    const url = URL.createObjectURL(new Blob([JSON.stringify(cfg, null, 2)], { type: 'application/json' }))
+    const content = JSON.stringify(cfg, null, 2)
+    const source = format === 'json' ? content : kind === 'js' && preview ? draft : 'registerTheme(' + content + ');\n'
+    const url = URL.createObjectURL(new Blob([source], { type: format === 'json' ? 'application/json' : 'text/javascript' }))
     const anchor = document.createElement('a')
     anchor.href = url
-    anchor.download = 'qingzhou-layout-v1.json'
+    anchor.download = 'qingzhou-layout-v1.' + format
     anchor.click()
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
@@ -134,7 +136,8 @@ export function AdminSiteLayout055() {
       <Button variant="outline" size="sm" disabled={!draft.trim() || busy} onClick={tryLayout}>试用布局</Button>
       {trialSiteTheme && <Button variant="ghost" size="sm" onClick={stopTrialSiteTheme}>结束试用</Button>}
       <Button size="sm" disabled={!state || !preview || busy || !!error} onClick={() => setConfirm('activate')}>保存并启用</Button>
-      <Button variant="outline" size="sm" onClick={exportConfig}><Download size={14} /> 导出配置</Button>
+      <Button variant="outline" size="sm" onClick={() => exportLayout('json')}><Download size={14} /> 导出配置</Button>
+      <Button variant="ghost" size="sm" disabled={busy} onClick={() => exportLayout('js')}><Download size={14} /> {kind === 'js' && preview ? '导出 JS 源码' : '下载 JS 模板'}</Button>
       <Button variant="outline" size="sm" disabled={!state?.can_rollback || busy || !!error} onClick={() => setConfirm('rollback')}><RotateCcw size={14} /> 回滚布局</Button>
       <Button variant="ghost" size="sm" disabled={!state?.current || busy || !!error} onClick={() => setConfirm('reset')}>恢复内置布局</Button>
     </div>

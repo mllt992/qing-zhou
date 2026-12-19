@@ -95,6 +95,35 @@ describe('真实监控契约', () => {
     expect(fetch.mock.calls.some(([url, init]) => url.endsWith('/servers/9/dns') && init?.body === '{"domain":"new.example.invalid","domain_v6":"","sync_v4":false,"sync_v6":false}')).toBe(true)
   })
 
+  it('只手动检测已启用服务器，区分 TCP 结果与 SSH，批量先确认', async () => {
+    const fetch = vi.fn(async (p: string, _init?: RequestInit) => {
+      if (p === '/api/admin/servers') return json([
+        { id: 9, name: '已配置服务器', host: 'server.example.invalid', enabled: true },
+        { id: 10, name: '停用服务器', host: 'disabled.example.invalid', enabled: false },
+        { id: 11, name: '无 TCP 入站', host: 'quic.example.invalid', enabled: true },
+      ])
+      if (p === '/api/admin/servers/9/tcp-check') return json({ state: 'reachable', ms: 17, port: 443, checked_at: 100 })
+      if (p === '/api/admin/servers/11/tcp-check') return json({ state: 'unavailable', reason: 'no_tcp_inbound', checked_at: 100 })
+      return json([])
+    })
+    vi.stubGlobal('fetch', fetch)
+    const user = userEvent.setup()
+    render(<ToastProvider><MemoryRouter initialEntries={['/admin/servers']}><AdminServers /></MemoryRouter></ToastProvider>)
+    expect(await screen.findByRole('button', { name: 'TCP 检测：停用服务器' })).toBeDisabled()
+    const calls = () => fetch.mock.calls.filter(([p]) => p.endsWith('/tcp-check'))
+    expect(calls()).toHaveLength(0)
+    await user.click(screen.getByRole('button', { name: '全部 TCP 检测' }))
+    const dialog = await screen.findByRole('dialog', { name: '检测已启用的服务器？' })
+    expect(calls()).toHaveLength(0)
+    await user.click(within(dialog).getByRole('button', { name: '开始检测' }))
+    expect(await screen.findByText('TCP 可达 · 17 ms')).toBeVisible()
+    expect(await screen.findByText('没有支持检测的已启用 TCP 入站')).toBeVisible()
+    expect(calls().map(([p, r]) => [p, r?.method, r?.body])).toEqual([
+      ['/api/admin/servers/9/tcp-check', 'POST', undefined],
+      ['/api/admin/servers/11/tcp-check', 'POST', undefined],
+    ])
+  })
+
   it('管理端区分真实网络中断和机器负载矩阵；单机详情与资产抽屉可直达', async () => {
     const fetch = vi.fn(async (p: string) => {
       if (p === '/api/admin/servers') return json([{ id: 9, name: '东京机房', host: '192.0.2.9' }])

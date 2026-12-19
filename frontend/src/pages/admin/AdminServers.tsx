@@ -103,6 +103,16 @@ interface AlertItem {
 }
 
 type NodeVersion = { server_id: number; name: string; version?: string; checked_at?: number; error?: string; upgrading?: boolean; upgrade_error?: string; too_old?: boolean; upgradable?: boolean; has_vision_framing_fix?: boolean; has_transport_read_buffer_fix?: boolean; has_trojan_handshake_fix?: boolean }
+type TCPResult = { state: 'reachable' | 'unreachable' | 'unavailable'; port?: number; ms?: number; checked_at: number; reason?: string }
+const tcpReasons: Record<string, string> = {
+  server_disabled: '已停用 · 未检测',
+  no_tcp_inbound: '没有支持检测的已启用 TCP 入站',
+  target_unavailable: '未取得可检测的公网地址',
+  busy: '检测繁忙，请稍后重试',
+  connection_failed: '面板无法连通该入站端口',
+  timeout: '面板连接超时',
+}
+const tcpKey = (s: ServerItem) => [s.host, s.updated_at, s.enabled].join('|')
 type VersionReport = { nodes?: NodeVersion[]; min_supported?: string; current_release_version?: string }
 type DNSDraft = { s: ServerItem; domain: string; domain_v6: string; sync_v4: boolean; sync_v6: boolean }
 type RelayView = { enabled: boolean; per_user_enabled: boolean; cumulative_enabled: boolean }
@@ -145,6 +155,12 @@ export function AdminServers() {
   const [dnsSaving, setDNSSaving] = useState(false)
   const [enableConfirm, setEnableConfirm] = useState<{ s: ServerItem; enabled: boolean } | null>(null)
   const [connections, setConnections] = useState<Record<number, { status: string; ts: number }>>({})
+  const [tcpResults, setTCPResults] = useState<Record<number, TCPResult & { configKey: string }>>({})
+  const [tcpPending, setTCPPending] = useState<number | null>(null)
+  const [tcpConfirm, setTCPConfirm] = useState(false)
+  const [tcpBatch, setTCPBatch] = useState(false)
+  const tcpController = useRef<AbortController | null>(null)
+  useEffect(() => () => tcpController.current?.abort(), [tab])
   const [servers, setServers] = useState<ServerItem[]>([])
   const [monitorServers, setMonitorServers] = useState<ServerItem[]>([])
   const [alerts, setAlerts] = useState<AlertItem[]>([])
@@ -321,6 +337,34 @@ export function AdminServers() {
     try { await apiPost('/api/admin/nodes/singbox/refresh'); toast.success('已开始检测内核；完成后刷新查看结果。') }
     catch (e: any) { toast.error(e?.message || '内核检测未启动') }
   }
+  const checkTCP = async (targets: ServerItem[], batch = false) => {
+    if (tcpController.current || !targets.length) return
+    const controller = new AbortController()
+    tcpController.current = controller
+    setTCPConfirm(false)
+    setTCPBatch(batch)
+    try {
+      for (const target of targets) {
+        if (controller.signal.aborted) break
+        setTCPPending(target.id)
+        let result: TCPResult
+        try {
+          const response = await apiPost<TCPResult>(`/api/admin/servers/${target.id}/tcp-check`, undefined, { signal: controller.signal, timeoutMs: 6500 })
+          result = response && ['reachable', 'unreachable', 'unavailable'].includes(response.state)
+            ? response : { state: 'unavailable', checked_at: 0, reason: '未取得检测结果' }
+        } catch (error: any) {
+          result = { state: 'unavailable', checked_at: 0, reason: error?.message || '未取得检测结果，请稍后重试' }
+        }
+        if (controller.signal.aborted) break
+        setTCPResults((previous) => ({ ...previous, [target.id]: { ...result, configKey: tcpKey(target) } }))
+      }
+    } finally {
+      tcpController.current = null
+      setTCPPending(null)
+      setTCPBatch(false)
+    }
+  }
+  const tcpTargets = servers.filter((server) => server.id > 0 && server.enabled !== false)
   const openDNS = (s: ServerItem) => setDNS({ s, domain: s.domain || '', domain_v6: s.domain_v6 || '', sync_v4: false, sync_v6: false })
   const saveDNS = async () => {
     if (!dns) return
@@ -404,7 +448,14 @@ export function AdminServers() {
               {typeof relay?.per_user_enabled === 'boolean' && <Switch aria-label="逐用户中转统计" disabled={!relay.enabled} checked={relay.per_user_enabled} onCheckedChange={setRelayConfirm} />}
             </div>
           </details>
-          <header className="sv88-toolbar mt-3"><div><h2>服务器列表</h2>{versions?.min_supported && <Badge variant="outline">内核要求 ≥ {versions.min_supported}</Badge>}</div><Button size="sm" variant="outline" onClick={() => void refreshVersions()}>重新检测内核</Button></header>
+          <header className="sv88-toolbar mt-3"><div><h2>服务器列表</h2>{versions?.min_supported && <Badge variant="outline">内核要求 ≥ {versions.min_supported}</Badge>}</div><div className="flex flex-wrap items-center gap-2">
+            {tcpBatch ? <Button size="sm" variant="outline" onClick={() => tcpController.current?.abort()}>停止 TCP 检测</Button> : <Button size="sm" variant="outline" disabled={!tcpTargets.length || tcpPending != null} onClick={() => setTCPConfirm(true)}>全部 TCP 检测</Button>}
+            <Button size="sm" variant="outline" onClick={() => void refreshVersions()}>重新检测内核</Button>
+          </div></header>
+          <details className="sv88-disclosure">
+            <summary><ChevronDown size={14}/><strong>状态检测说明</strong></summary>
+            <div className="sv88-disclosed"><p>TCP 只从面板验证各已启用服务器的一条已配置入站，不验证 SSH、内核或实际用户链路。未取得结果不等于阻断，探针状态单独显示。</p></div>
+          </details>
           {versions?.current_release_version && <div className="mb-2 text-xs text-muted-foreground">当前发布内核 {versions.current_release_version}</div>}
           {servers.length === 0 ? (
             <EmptyState
@@ -419,6 +470,8 @@ export function AdminServers() {
             <div className="sv88-list">
               {servers.map((s, idx) => {
                 const version = versionFor(s.id)
+                const savedTCP = tcpResults[s.id]
+                const tcp = savedTCP?.configKey === tcpKey(s) ? savedTCP : undefined
                 const tone = s.enabled === false ? 'neutral' : version?.error || version?.too_old || s.status === 'error' ? 'warn' : connections[s.id]?.status === 'SSH 已连通' ? 'good' : 'neutral'
                 return <article
                   key={s.id}
@@ -507,6 +560,17 @@ export function AdminServers() {
                       </span>
                     </header>
                     <dl>
+                      <div>
+                        <dt>TCP 连通</dt>
+                        <dd className="flex min-w-0 flex-wrap items-center gap-2">
+                          <span role="status" className="sv88-dottext" data-tone={tcp?.state === 'reachable' ? 'good' : tcp?.state === 'unreachable' ? 'warn' : 'neutral'} title={tcp?.reason ? tcpReasons[tcp.reason] || tcp.reason : undefined}>
+                            {s.enabled === false ? '已停用 · 未检测' : tcpPending === s.id ? '检测中…' : tcp?.state === 'reachable' ? `TCP 可达${typeof tcp.ms === 'number' ? ' · ' + Math.round(tcp.ms) + ' ms' : ''}` : tcp?.state === 'unreachable' ? '面板侧未连通' : tcp ? (tcp.reason && (tcpReasons[tcp.reason] || tcp.reason)) || '未取得检测结果' : '尚未检测'}
+                          </span>
+                          {tcp?.port ? <small>端口 {tcp.port}</small> : null}
+                          {tcp?.checked_at ? <small>{fmtDateTime(tcp.checked_at)}</small> : null}
+                          <Button size="sm" variant="ghost" disabled={s.enabled === false || tcpPending != null || tcpBatch} aria-label={`TCP 检测：${s.name}`} onClick={() => void checkTCP([s])}>{tcp ? '重测' : '检测'}</Button>
+                        </dd>
+                      </div>
                       <div>
                         <dt>SSH 连通</dt>
                         <dd>{s.enabled === false ? '已停用' : connections[s.id]?.status || '尚未检测'}{connections[s.id] && ' · ' + fmtDateTime(connections[s.id].ts)}</dd>
@@ -797,6 +861,7 @@ export function AdminServers() {
         </SheetContent>
       </Sheet>
 
+      <ConfirmDialog open={tcpConfirm} onOpenChange={setTCPConfirm} title="检测已启用的服务器？" confirmText="开始检测" description={`依次检测 ${tcpTargets.length} 台已启用服务器的已配置入站，不修改服务器配置；可随时停止剩余检测。`} onConfirm={() => checkTCP(tcpTargets, true)} />
       <ConfirmDialog open={confirmAlerts} onOpenChange={setConfirmAlerts} title="忽略全部未读告警？" loading={confirmBusy} description="此操作会将当前未读机器告警标记为已处理，不会改变机器采样或配置。" onConfirm={async () => {
         setConfirmBusy(true)
         try {

@@ -197,3 +197,11 @@
   .frame[data-custom-cards=triple] :is(.tiles,.grid2,.user-tiles82,.qzmon-cards,.qz055-product-cards),
   .qzpublic[data-custom-cards=triple] :is(.qzpublic-steps,.qzpublic-machines ul) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+
+/* Filter widths follow the available row, including when custom dates are active. */
+.ops88-filters .ops88-field { min-inline-size: 0; }
+.ops88-filters .ops88-date input { padding-inline: 8px; }
+.ops88-filters .ops88-keyword { flex-grow: 1; }
+@media (max-width: 620px) {
+  .ops88-filters .ops88-keyword { flex-basis: calc(100% - 76px); }
+}

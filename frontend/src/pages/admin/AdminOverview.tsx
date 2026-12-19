@@ -604,8 +604,8 @@ export function AdminOverview() {
 
         <TabsContent value="analysis" className="space-y-4">
           <Card className="p-4">
-            <div className="flex flex-wrap items-end gap-2.5">
-              <div className="grid w-32 gap-1 text-xs">
+            <div className="ops88-filters">
+              <div className="ops88-field ops88-period">
                 <span className="font-medium text-muted-foreground">时间范围</span>
                 <Select aria-label="时间范围" value={period} onChange={(e) => setPeriod(e.target.value as Period)}>
                   <option value="7d">近 7 天</option>
@@ -618,11 +618,11 @@ export function AdminOverview() {
 
               {period === 'custom' && (
                 <>
-                  <div className="grid w-36 gap-1 text-xs">
+                  <div className="ops88-field ops88-date">
                     <span className="font-medium text-muted-foreground">开始日期</span>
                     <Input type="date" aria-label="开始日期" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
                   </div>
-                  <div className="grid w-36 gap-1 text-xs">
+                  <div className="ops88-field ops88-date">
                     <span className="font-medium text-muted-foreground">结束日期</span>
                     <Input type="date" aria-label="结束日期" min={startDate || undefined} value={endDate} onChange={(e) => setEndDate(e.target.value)} />
                   </div>
@@ -633,12 +633,12 @@ export function AdminOverview() {
               <MultiSelectFilter label="机器" options={machineOpts} selected={selectedMachines} onChange={setSelectedMachines} />
               <MultiSelectFilter label="套餐" options={packageOpts} selected={selectedPackages} onChange={setSelectedPackages} />
 
-              <div className="grid min-w-[140px] flex-1 gap-1 text-xs">
+              <div className="ops88-field ops88-keyword">
                 <span className="font-medium text-muted-foreground">关键词</span>
                 <Input type="search" aria-label="关键词" value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="过滤当前排行榜…" />
               </div>
 
-              <Button variant="outline" size="default" onClick={resetFilters}>
+              <Button variant="outline" size="default" className="ops88-reset" onClick={resetFilters}>
                 <RotateCcw className="h-3.5 w-3.5" /> 重置
               </Button>
             </div>
