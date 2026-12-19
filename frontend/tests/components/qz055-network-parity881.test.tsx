@@ -206,3 +206,27 @@ it('restores single egress paste as a parse-only operation and writes only after
   fireEvent.click(sheet.getByRole('button',{name:'保存出口'}))
   await waitFor(()=>expect(api.apiPost).toHaveBeenLastCalledWith('/api/admin/sb/egresses',expect.objectContaining({host:'example.invalid',tls_enabled:true,tls_insecure:false})))
 })
+
+it('creates a landing once, separately confirms attachment, and retries attachment without recreating',async()=>{
+  const source={...inbound,type:'vless',options:'{}'}
+  const landing={...source,id:99,tag:source.tag+'-landing',listen_port:444,upstream_inbound_id:0,egress_id:0}
+  let created=false
+  api.apiList.mockImplementation(async (url:string)=>url.endsWith('/inbounds')?(created?[source,landing]:[source]):url.endsWith('/servers')?[{id:2,name:'甲服务器'}]:[])
+  api.apiPost.mockImplementation(async()=>{created=true;return landing})
+  api.apiPut.mockRejectedValueOnce(new Error()).mockResolvedValueOnce({...source,upstream_inbound_id:99})
+  render(<MemoryRouter><AdminSingbox/></MemoryRouter>)
+  fireEvent.keyDown(await screen.findByRole('button',{name:'更多操作 测试入站'}),{key:'Enter'})
+  fireEvent.click(await screen.findByRole('menuitem',{name:'串联新落地'}))
+  const pane=within(await screen.findByRole('dialog'))
+  fireEvent.change(pane.getByLabelText('监听端口'),{target:{value:'444'}})
+  fireEvent.click(pane.getByRole('switch',{name:'启用',exact:true}))
+  fireEvent.click(pane.getByRole('button',{name:'保存新落地'}))
+  await pane.findByText(/已保存。点击确认串联/)
+  expect(api.apiPut).not.toHaveBeenCalled()
+  fireEvent.click(pane.getByRole('button',{name:'确认串联'}))
+  await waitFor(()=>expect(api.toast.error).toHaveBeenCalledWith(expect.stringContaining('未确认串联')))
+  fireEvent.click(pane.getByRole('button',{name:'确认串联'}))
+  await waitFor(()=>expect(api.toast.success).toHaveBeenCalledWith(expect.stringContaining('落地已串联')))
+  expect(api.apiPost).toHaveBeenCalledTimes(1)
+  expect(api.apiPut).toHaveBeenLastCalledWith('/api/admin/sb/inbounds/1/landing',{upstream_inbound_id:99})
+})

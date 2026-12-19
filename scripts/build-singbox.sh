@@ -12,7 +12,7 @@ source "$script_root/singbox-pins.sh"
 # with_quic registers hysteria2 plus the hysteria-realm service
 # (include/quic.go registerQUICServices → hysteria2.RegisterRealmService).
 # Hysteria Realm on 1.14.x depends on that tag; do not drop with_quic.
-TAGS=with_gvisor,with_quic,with_grpc,with_dhcp,with_wireguard,with_utls,with_acme,with_clash_api,with_v2ray_api,with_tailscale,with_ccm,with_ocm,with_cloudflared,with_naive_outbound,with_usbip,with_openvpn,with_openconnect,with_purego,badlinkname,tfogo_checklinkname0
+TAGS=with_gvisor,with_quic,with_grpc,with_dhcp,with_wireguard,with_utls,with_acme,with_clash_api,with_v2ray_api,with_tailscale,with_cloudflared,with_naive_outbound,with_usbip,with_openvpn,with_openconnect,with_purego,http2legacy,badlinkname,tfogo_checklinkname0
 GO=${GO:-go}
 export GOWORK=off GOTOOLCHAIN=local
 output_dir=
@@ -36,8 +36,8 @@ done
 [[ -n "$output_dir" ]] || { usage >&2; exit 2; }
 [[ "$architectures" =~ ^(amd64|arm64)(,(amd64|arm64))*$ ]] || { echo 'Only linux/amd64 and linux/arm64 are supported' >&2; exit 2; }
 for command in "$GO" git python3 sha256sum; do command -v "$command" >/dev/null || { echo "Missing command: $command" >&2; exit 1; }; done
-# v1.14.8 go.mod is `go 1.26.0` with no toolchain line. Upstream CI builds this
-# tag with Go 1.26.11 (SB_GO_VERSION). Go 1.25 cannot compile the module.
+# v1.14.10 go.mod is `go 1.26.0` with no toolchain line. Upstream CI builds this
+# tag with Go 1.26.12 (SB_GO_VERSION). Go 1.25 cannot compile the module.
 [[ $("$GO" env GOVERSION) == "$SB_GO_VERSION" ]] || { echo "Use the pinned $SB_GO_VERSION toolchain" >&2; exit 1; }
 mkdir -p "$output_dir"
 output_dir=$(cd "$output_dir" && pwd)

@@ -487,6 +487,7 @@ func (a *API) Router() http.Handler {
 		ar.Post("/api/admin/sb/tls/ech-keygen", a.handleAdminGenerateECHKeypair)
 		ar.Post("/api/admin/sb/tls/reorder", a.handleAdminReorderSbTls)
 		ar.Put("/api/admin/sb/tls/cert/{id}", a.handleAdminSaveCertTls)
+		ar.Put("/api/admin/sb/tls/{id}/name", a.handleAdminRenameSbTls)
 		ar.Put("/api/admin/sb/tls/{id}", a.handleAdminSaveSbTls)
 		ar.Delete("/api/admin/sb/tls/{id}", a.handleAdminDeleteSbTls)
 
@@ -517,6 +518,7 @@ func (a *API) Router() http.Handler {
 		// Before the /{id} routes: chi would otherwise read "reorder" as an id.
 		ar.Post("/api/admin/sb/inbounds/reorder", a.handleAdminReorderSbInbounds)
 		ar.Put("/api/admin/sb/inbounds/{id}", a.handleAdminSaveSbInbound)
+		ar.Put("/api/admin/sb/inbounds/{id}/landing", a.handleAdminAttachSbInboundLanding)
 		ar.Delete("/api/admin/sb/inbounds/{id}", a.handleAdminDeleteSbInbound)
 		ar.Post("/api/admin/sb/inbounds/{id}/ack-upstream", a.handleAdminAckUpstreamBroken)
 		ar.Post("/api/admin/sb/inbounds/{id}/tls-check", a.handleAdminInboundTLSCheck)

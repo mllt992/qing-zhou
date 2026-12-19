@@ -41,21 +41,25 @@ const LegacyTrojanHandshakeFixVersion = "1.14.2+qz-vmess.9b95ab8c9478-transport.
 // 1.14.4 keep Vision, transport, and Trojan capabilities.
 const Release1144Version = "1.14.4+qz-trojan.b85be9da"
 
-// PreviousReleaseVersion is the 1.14.5 release core: official sing-box 1.14.5
-// plus the same Trojan patch. Already-installed 1.14.5 nodes keep their
+// Release1145Version is the 1.14.5 release core: official sing-box 1.14.5 plus
+// the same Trojan patch.
+const Release1145Version = "1.14.5+qz-trojan.b85be9da"
+
+// PreviousReleaseVersion is the 1.14.8 release core: official sing-box 1.14.8
+// plus the same Trojan patch. Already-installed 1.14.8 nodes keep their
 // capabilities; a higher official semver does not.
-const PreviousReleaseVersion = "1.14.5+qz-trojan.b85be9da"
+const PreviousReleaseVersion = "1.14.8+qz-trojan.b85be9da"
 
 // CurrentReleaseVersion / TrojanHandshakeFixVersion is the current release
-// core: official sing-box 1.14.8 (which already includes the Vision and
+// core: official sing-box 1.14.10 (which already includes the Vision and
 // WS/HTTPUpgrade fixes, plus sing-vmess f97239c0f17e) and the same Trojan
 // maintenance patch.
-const CurrentReleaseVersion = "1.14.8+qz-trojan.b85be9da"
+const CurrentReleaseVersion = "1.14.10+qz-trojan.b85be9da"
 const TrojanHandshakeFixVersion = CurrentReleaseVersion
 
 func HasVisionFramingFix(version string) bool {
 	switch version {
-	case VisionFramingFixVersion, TransportReadBufferFixVersion, LegacyTrojanHandshakeFixVersion, Release1144Version, PreviousReleaseVersion, CurrentReleaseVersion:
+	case VisionFramingFixVersion, TransportReadBufferFixVersion, LegacyTrojanHandshakeFixVersion, Release1144Version, Release1145Version, PreviousReleaseVersion, CurrentReleaseVersion:
 		return true
 	default:
 		return false
@@ -64,7 +68,7 @@ func HasVisionFramingFix(version string) bool {
 
 func HasTransportReadBufferFix(version string) bool {
 	switch version {
-	case TransportReadBufferFixVersion, LegacyTrojanHandshakeFixVersion, Release1144Version, PreviousReleaseVersion, CurrentReleaseVersion:
+	case TransportReadBufferFixVersion, LegacyTrojanHandshakeFixVersion, Release1144Version, Release1145Version, PreviousReleaseVersion, CurrentReleaseVersion:
 		return true
 	default:
 		return false
@@ -72,7 +76,7 @@ func HasTransportReadBufferFix(version string) bool {
 }
 
 func HasTrojanHandshakeFix(version string) bool {
-	return version == LegacyTrojanHandshakeFixVersion || version == Release1144Version || version == PreviousReleaseVersion || version == CurrentReleaseVersion
+	return version == LegacyTrojanHandshakeFixVersion || version == Release1144Version || version == Release1145Version || version == PreviousReleaseVersion || version == CurrentReleaseVersion
 }
 
 // Info is what the panel knows about one node's sing-box.

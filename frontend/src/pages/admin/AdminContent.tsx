@@ -208,6 +208,7 @@ export function AdminContent() {
   const [ticketDetailPending, setTicketDetailPending] = useState(false)
   const [ticketDetailError, setTicketDetailError] = useState('')
   const ticketRequest = useRef<AbortController | null>(null)
+  const ticketWritePending = useRef(false)
   const ticketID = useRef<number | null>(null)
   useEffect(() => () => ticketRequest.current?.abort(), [])
 
@@ -422,8 +423,9 @@ export function AdminContent() {
   }
 
   const sendAdminTicketReply = async (nextStatus = 'replied') => {
-    if (!activeTicket || ticketDetailPending || ticketDetailError || saving || !ticketReply.trim()) return
+    if (!activeTicket || ticketDetailPending || ticketDetailError || saving || ticketWritePending.current || !ticketReply.trim()) return
     const target = activeTicket
+    ticketWritePending.current = true
     setSaving(true)
     try {
       await apiPost(`/api/admin/tickets/${target.id}/reply`, {
@@ -436,11 +438,15 @@ export function AdminContent() {
     } catch (e: any) {
       toast.error(e?.message || '发送失败')
     } finally {
+      ticketWritePending.current = false
       setSaving(false)
     }
   }
 
   const setTicketStatus = async (id: number, status: string) => {
+    if (ticketWritePending.current || saving || ticketID.current !== id || ticketDetailPending || ticketDetailError) return
+    ticketWritePending.current = true
+    setSaving(true)
     try {
       await apiPut(`/api/admin/tickets/${id}/status`, { status })
       toast.success('工单状态已更新')
@@ -448,6 +454,9 @@ export function AdminContent() {
       load()
     } catch (e: any) {
       toast.error(e?.message || '更新状态失败')
+    } finally {
+      ticketWritePending.current = false
+      setSaving(false)
     }
   }
 

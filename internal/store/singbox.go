@@ -153,6 +153,16 @@ func (s *Store) SaveSbTls(t *SbTls) (int64, error) {
 	return id, tx.Commit()
 }
 
+// RenameSbTls changes the display label only and leaves stored configuration intact.
+func (s *Store) RenameSbTls(id int64, name string) (bool, error) {
+	res, err := s.db.Exec(`UPDATE sb_tls SET name=?, updated_at=? WHERE id=?`, name, time.Now().Unix(), id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
 // ReorderSbTls sets sort_order to each id's position in the given slice, so
 // ListSbTls (ORDER BY sort_order, id) renders in this exact order. The admin
 // page groups TLS profiles by machine but sort_order is global, so callers
@@ -395,6 +405,44 @@ func (s *Store) SaveSbInbound(n *SbInbound) (int64, error) {
 		}
 	}
 	return n.ID, tx.Commit()
+}
+
+// ErrInboundLandingChanged means a stale or ineligible chain must not be overwritten.
+var ErrInboundLandingChanged = errors.New("入口或落地配置已改变，请刷新后重试")
+
+// AttachSbInboundLanding updates only the relation, conditional on the saved
+// state of both rows. A second admin's changes cannot be overwritten between
+// the frontend refresh and this write.
+func (s *Store) AttachSbInboundLanding(sourceID, landingID int64) error {
+	if sourceID <= 0 || landingID <= 0 || sourceID == landingID {
+		return ErrInboundLandingChanged
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE sb_inbounds SET upstream_inbound_id=?, updated_at=?
+		WHERE id=? AND enabled=1 AND upstream_inbound_id=0 AND egress_id=0 AND upstream_broken=0
+		AND NOT EXISTS (SELECT 1 FROM inbound_repairs WHERE inbound_id=?)
+		AND EXISTS (SELECT 1 FROM sb_inbounds AS landing WHERE landing.id=? AND landing.enabled=1
+			AND landing.type<>'mixed' AND landing.upstream_inbound_id=0 AND landing.egress_id=0 AND landing.upstream_broken=0
+			AND NOT EXISTS (SELECT 1 FROM inbound_repairs WHERE inbound_id=landing.id))`,
+		landingID, time.Now().Unix(), sourceID, sourceID, landingID)
+	if err != nil {
+		return err
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows != 1 {
+		return ErrInboundLandingChanged
+	}
+	if err := s.validateRelayTopologySave(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // AckUpstreamBroken clears the downgrade warning on an inbound whose landing was
