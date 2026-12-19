@@ -1000,7 +1000,7 @@ export function AdminServers() {
                     <p className="flex flex-wrap items-center gap-1.5">探针上报版本：<span className="font-mono">{m.probe_version || '尚未上报'}</span>{!probePending && probeEligible(m) && <UpgradeChip description={`探针上报版本 ${m.probe_version} 低于探针发布目标 ${m.probe_target_version}`}/>}</p>
                     {m.last_seen && <p>上报于 {fmtDateTime(m.last_seen)}</p>}
                     {m.probe_target_version && <p>探针更新目标：<span className="font-mono">{m.probe_target_version}</span></p>}
-                    {probePending ? <p role="status">探针任务已提交，正在等待安装结果。</p> : m.probe_upgrade_error ? <MachineFailure title="探针升级失败" reason={safeMachineFailure('probe',m.probe_upgrade_error)} at={m.probe_upgraded_at} disabled={updateBusy||probeSubmitting} onRetry={()=>setProbeTarget(m)}/> : m.probe_upgraded_at ? <p role="status">探针安装任务已完成，完成时间：{fmtDateTime(m.probe_upgraded_at)}。以最新上报确认版本和在线状态。</p> : null}
+                    {probePending ? <p role="status">探针任务已提交，正在等待安装结果。</p> : m.probe_upgrade_error ? <MachineFailure title="探针任务失败" reason={safeMachineFailure('probe',m.probe_upgrade_error)} at={m.probe_upgraded_at} disabled={updateBusy||probeSubmitting} onRetry={()=>setProbeTarget(m)}/> : m.probe_upgraded_at ? <p role="status">探针安装任务已完成，完成时间：{fmtDateTime(m.probe_upgraded_at)}。以最新上报确认版本和在线状态。</p> : null}
                   </div>}
                   <div className="qzmon-actions">
                     {selectedId == null && <Button size="sm" variant="outline" onClick={() => navigate(`/admin/monitor/${m.id}`)}>查看详情<ArrowRight size={14} /></Button>}
