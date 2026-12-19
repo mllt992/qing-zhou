@@ -222,7 +222,7 @@ export function AdminUsers() {
     try { localStorage.setItem(USER_GROUP_VIEW_PREF, value ? 'grouped' : 'flat') } catch {}
   }
 
-  const [statFilter, setStatFilter] = useState<StatFilter>('全部')
+  const [statFilter, setStatFilter] = useState<StatFilter>('正常')
   const [groupFilter, setGroupFilter] = useState('all')
   const [sortBy, setSortBy] = useState('created')
   const [query, setQuery] = useState('')

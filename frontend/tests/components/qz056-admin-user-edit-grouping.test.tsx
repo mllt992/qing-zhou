@@ -7,10 +7,10 @@ import { AdminUsers } from '@/pages/admin/AdminUsers'
 const user = { id: 42, username: 'alex', email: 'alex@example.test', role: 'user', status: 'active', points: 5, group_ids: [1, 2], remark: '原备注' }
 const others = [{ id: 43, username: 'sam', role: 'user', status: 'active', points: 1, group_ids: [] }]
 const groups = [{ id: 1, name: '运营组', sort_order: 1 }, { id: 2, name: '售后组', sort_order: 2 }]
-function mount(view: 'card' | 'table', plansFail = false, groupConflict = false) {
+function mount(view: 'card' | 'table', plansFail = false, groupConflict = false, includeBanned = false) {
   localStorage.setItem('qz_admin_users_view', view)
   const writes: { endpoint: string; body: any }[] = []
-  let users = [user, ...others]
+  let users = [user, ...others, ...(includeBanned ? [{ id: 44, username: 'suspended-example', role: 'user', status: 'banned', points: 0, group_ids: [] }] : [])]
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
     const url = String(input), method = init?.method || 'GET'
     const reply = (data: any, status = 200) => new Response(JSON.stringify({ code: status === 200 ? 0 : status, data, msg: '模拟读取失败' }), { status })
@@ -36,6 +36,19 @@ afterEach(() => {
 })
 
 describe('用户编辑与真实分组视图', () => {
+  it.each(['card', 'table'] as const)('%s 默认只展示正常用户，仍可切换到全部和已封禁', async (view) => {
+    mount(view, false, false, true)
+    expect((await screen.findAllByRole('button', { name: '编辑用户 alex' }))[0]).toBeVisible()
+    const stats = within(screen.getByLabelText('用户统计'))
+    expect(stats.getByRole('button', { name: '2 正常' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByRole('button', { name: '编辑用户 suspended-example' })).not.toBeInTheDocument()
+    fireEvent.click(stats.getByRole('button', { name: '3 全部' }))
+    expect(screen.getByRole('button', { name: '编辑用户 suspended-example' })).toBeVisible()
+    fireEvent.click(stats.getByRole('button', { name: '1 已封禁' }))
+    expect(screen.getByRole('button', { name: '编辑用户 suspended-example' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: '编辑用户 alex' })).not.toBeInTheDocument()
+  })
+
   it('卡片显示两个真实组和未分组；多组显示但只有一个勾选状态', async () => {
     mount('card')
     const first = await screen.findByRole('region', { name: '运营组' })
