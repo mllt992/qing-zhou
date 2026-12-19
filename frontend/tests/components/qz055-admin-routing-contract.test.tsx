@@ -65,8 +65,9 @@ describe('AdminRouting matches versioned Go API contracts', () => {
     await user.click(await screen.findByRole('button', { name: '新建策略' }))
     const editor = screen.getByRole('dialog')
     await user.type(within(editor).getByLabelText('策略名称'), '真实规则')
-    await user.selectOptions(within(editor).getByLabelText('执行动作'), 'block')
+    await user.selectOptions(within(editor).getByLabelText('策略默认动作'), 'block')
     await user.selectOptions(within(editor).getByLabelText('用户控制'), 'locked_off')
+    await user.click(within(editor).getByRole('button', { name: '批量粘贴' }))
     await user.type(within(editor).getByLabelText(/规则条目/), 'example.test')
     await user.click(within(editor).getByRole('button', { name: '保存策略' }))
     await waitFor(() => expect(JSON.parse(String(sent('/policies', 'POST')?.body))).toMatchObject({ version: 42, action: 'block', user_control: 'locked_off', text: 'example.test' }))
@@ -78,6 +79,35 @@ describe('AdminRouting matches versioned Go API contracts', () => {
     await user.click(screen.getByRole('switch', { name: '允许用户导入规则' }))
     await user.click(screen.getByRole('button', { name: '保存配置' }))
     await waitFor(() => expect(JSON.parse(String(sent('/settings', 'PUT')?.body))).toMatchObject({ version: 42, user_import_enabled: true, limits: { user: { max_entries: 100 } } }))
+  })
+
+  it('submits mixed structured rules in visible priority order and validates incomplete rows', async () => {
+    const {user,sent}=setup()
+    await user.click(await screen.findByRole('button',{name:'新建策略'}))
+    const editor=within(screen.getByRole('dialog'))
+    await user.type(editor.getByLabelText('策略名称'),'分场景路由')
+    await user.type(editor.getByLabelText('规则 1 匹配值'),'docs.example.test')
+    await user.selectOptions(editor.getByLabelText('规则 1 动作'),'direct')
+    await user.click(editor.getByRole('button',{name:'添加匹配规则'}))
+    await user.selectOptions(editor.getByLabelText('规则 2 匹配类型'),'ip_cidr')
+    await user.click(editor.getByRole('button',{name:'保存策略'}))
+    expect(sent('/policies','POST')).toBeUndefined()
+    await user.type(editor.getByLabelText('规则 2 匹配值'),'192.0.2.0/24')
+    await user.selectOptions(editor.getByLabelText('规则 2 动作'),'proxy')
+    await user.click(editor.getByRole('button',{name:'上移规则 2'}))
+    await user.click(editor.getByRole('button',{name:'添加匹配规则'}))
+    await user.selectOptions(editor.getByLabelText('规则 3 匹配类型'),'geoip')
+    expect(editor.getByLabelText('规则 3 匹配值')).toHaveValue('')
+    await user.click(editor.getByRole('button',{name:'保存策略'}))
+    expect(sent('/policies','POST')).toBeUndefined()
+    await user.selectOptions(editor.getByLabelText('规则 3 匹配值'),'jp')
+    await user.click(editor.getByRole('button',{name:'保存策略'}))
+    await waitFor(()=>expect(JSON.parse(String(sent('/policies','POST')?.body))).toMatchObject({version:42,entries:[
+      {type:'ip_cidr',value:'192.0.2.0/24',action:'proxy'},
+      {type:'domain',value:'docs.example.test',action:'direct'},
+      {type:'geoip',value:'jp',action:'inherit'},
+    ]}))
+    expect(JSON.parse(String(sent('/policies','POST')?.body))).not.toHaveProperty('text')
   })
 
   it('requires a server-parsed preview before saving an import', async () => {

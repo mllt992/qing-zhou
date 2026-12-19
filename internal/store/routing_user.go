@@ -585,7 +585,7 @@ func (s *Store) UserRoutingEntries(userID, setID int64, offset, limit int, q str
 		return out, nil
 	}
 	q = strings.ToLower(strings.TrimSpace(q))
-	all := routing.Flatten(doc)
+	all := routing.AdminEntrySamples(doc)
 	filtered := make([]routing.Sample, 0, len(all))
 	for _, item := range all {
 		if q == "" || strings.Contains(strings.ToLower(item.Value), q) || strings.Contains(item.Type, q) {
@@ -670,19 +670,38 @@ func (s *Store) UserRoutingEffective(userID int64, profile string, hasAI bool) (
 		case owner == "admin" && control != "locked_on":
 			item.reason = "管理员设定为不生效"
 		}
-		if item.reason == "" && strings.EqualFold(action, "ai") && !hasAI {
-			item.reason = "用户无 AI 节点"
-		}
 		var doc routing.Document
 		if item.reason == "" {
+			noAI := strings.EqualFold(action, "ai") && !hasAI
 			if err := json.Unmarshal([]byte(content), &doc); err != nil || doc.Empty() {
 				item.reason = "没有可匹配的条目"
+			} else if noAI && len(doc.AdminEntries) == 0 {
+				item.reason = "用户无 AI 节点"
 			} else {
-				for _, sample := range routing.Flatten(doc) {
-					item.keys = append(item.keys, sample.Type+"\x00"+strings.ToLower(sample.Value))
+				skippedAI := false
+				if len(doc.AdminEntries) == len(doc.Rules) && len(doc.AdminEntries) != 0 {
+					for i, entry := range doc.AdminEntries {
+						if noAI && entry.Action == "" {
+							skippedAI = true
+							continue
+						}
+						for _, sample := range routing.Flatten(routing.Document{Rules: []routing.Rule{doc.Rules[i]}}) {
+							item.keys = append(item.keys, sample.Type+"\x00"+strings.ToLower(sample.Value))
+						}
+					}
+				} else {
+					for _, sample := range routing.Flatten(doc) {
+						item.keys = append(item.keys, sample.Type+"\x00"+strings.ToLower(sample.Value))
+					}
 				}
 				if len(item.keys) == 0 {
-					item.reason = "没有可匹配的条目"
+					if skippedAI {
+						item.reason = "用户无 AI 节点"
+					} else {
+						item.reason = "没有可匹配的条目"
+					}
+				} else if skippedAI {
+					item.item.Reason = "没有 AI 节点，仅适用显式设置为其他动作的条目"
 				}
 			}
 		}

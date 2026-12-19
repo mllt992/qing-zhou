@@ -36,7 +36,23 @@ interface RoutingPolicyItem {
   source_kind?: string
 }
 
-interface RoutingLibraryItem { id:number; name:string; description?:string; source_kind:string; source_format?:string; preset_key?:string; ref_count:number; entry_count:number; opaque?:boolean; fetch_error?:string; text?:string }
+type RuleEntry = { type: string; value: string; action?: string }
+const ruleTypes = [
+  ['domain', '完整域名', 'example.com'],
+  ['domain_suffix', '域名后缀', 'example.com'],
+  ['domain_keyword', '域名关键词', 'example'],
+  ['ip', '单个 IP', '192.0.2.10'],
+  ['ip_cidr', 'IP 网段', '192.0.2.0/24'],
+  ['geoip', '目的 IP 所在国家或地区', 'CN'],
+] as const
+const entryActions = [['inherit', '跟随策略默认'], ['direct', '直连'], ['proxy', '代理'], ['block', '拒绝']]
+const newRuleEntry = (): RuleEntry => ({ type: 'domain', value: '', action: 'inherit' })
+const geoRegions = [['cn','中国大陆'],['us','美国'],['jp','日本'],['sg','新加坡'],['de','德国'],['gb','英国'],['tw','中国台湾']]
+const editableEntry = (row: RuleEntry) => ruleTypes.some(([key]) => key === row.type)
+  && entryActions.some(([key]) => key === (row.action || 'inherit'))
+  && (row.type !== 'geoip' || geoRegions.some(([code]) => code === row.value.toLowerCase()))
+const entryPayload = (rows: RuleEntry[]) => rows.map(row => ({ type: row.type, value: row.value.trim(), action: row.action || 'inherit' }))
+interface RoutingLibraryItem { id:number; name:string; description?:string; source_kind:string; source_format?:string; preset_key?:string; ref_count:number; entry_count:number; opaque?:boolean; fetch_error?:string; text?:string; entries?:RuleEntry[] }
 const librarySource:Record<string,string>={manual:'手工维护',text:'文本导入',file:'文件导入',url:'URL 导入',preset:'内置预设'}
 function readableRefreshError(error:string) {
   if(error.includes('超时'))return '上次刷新下载超时'
@@ -64,6 +80,7 @@ export function AdminRouting() {
   const toast = useToast()
   const [version, setVersion] = useState(0)
   const [policies, setPolicies] = useState<RoutingPolicyItem[]>([])
+  const [adoption, setAdoption] = useState<Record<string, number>>({})
   const [presets, setPresets] = useState<RoutingPreset[]>([])
   const [presetNote, setPresetNote] = useState('')
   const [presetError, setPresetError] = useState('')
@@ -82,7 +99,7 @@ export function AdminRouting() {
   const [detail,setDetail]=useState<RoutingLibraryItem|null>(null)
   const [detailStatus,setDetailStatus]=useState<'loading'|'ready'|'failed'>('ready')
   const canEditLibraryMetadata=!!detail&&!detail.preset_key&&detail.ref_count===1
-  const canEditContent=canEditLibraryMetadata&&!detail?.opaque&&typeof detail?.text==='string'&&['manual','text','file'].includes(detail?.source_kind||'')
+  const canEditContent=canEditLibraryMetadata&&!detail?.opaque&&(detail?.entries?.length ? detail.entries.every(editableEntry) : typeof detail?.text==='string')&&['manual','text','file'].includes(detail?.source_kind||'')
 
 
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -91,6 +108,16 @@ export function AdminRouting() {
   const [action, setAction] = useState('proxy')
   const [userControl, setUserControl] = useState('optional_on')
   const [rawText, setRawText] = useState('')
+  const [entryMode, setEntryMode] = useState<'structured'|'text'>('structured')
+  const [entryRows, setEntryRows] = useState<RuleEntry[]>([newRuleEntry()])
+  const updateEntry = (index: number, patch: Partial<RuleEntry>) => setEntryRows(rows => rows.map((row, i) => i === index ? { ...row, ...patch } : row))
+  const moveEntry = (index: number, delta: number) => setEntryRows(rows => {
+    const target = index + delta
+    if (target < 0 || target >= rows.length) return rows
+    const next = [...rows]
+    ;[next[index], next[target]] = [next[target], next[index]]
+    return next
+  })
   const [description, setDescription] = useState('')
   const [enabled, setEnabled] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -120,7 +147,7 @@ export function AdminRouting() {
     setError('')
     try {
       const [pRes, prRes, sRes, libRes] = await Promise.allSettled([
-        apiGet<{ version?: number; items?: RoutingPolicyItem[] }>('/api/admin/routing/policies'),
+        apiGet<{ version?: number; items?: RoutingPolicyItem[]; effective_enabled_counts?: Record<string, number> }>('/api/admin/routing/policies'),
         apiGet<{ items: RoutingPreset[]; note?: string }>('/api/admin/routing/presets'),
         apiGet<RoutingSettings>('/api/admin/routing/settings'),
         apiGet<{items:RoutingLibraryItem[]}>('/api/admin/routing/rule-sets'),
@@ -130,6 +157,7 @@ export function AdminRouting() {
       if (pRes.status === 'fulfilled' && pRes.value) {
         setVersion(pRes.value.version || 0)
         setPolicies(Array.isArray(pRes.value) ? pRes.value : pRes.value.items || [])
+        setAdoption(pRes.value.effective_enabled_counts || {})
       } else if (pRes.status === 'rejected') {
         throw pRes.reason
       }
@@ -162,6 +190,8 @@ export function AdminRouting() {
     setDescription('')
     setEnabled(true)
     setRawText('')
+    setEntryMode('structured')
+    setEntryRows([newRuleEntry()])
     setDrawerOpen(true)
   }
 
@@ -174,13 +204,19 @@ export function AdminRouting() {
     setDescription(p.description || '')
     setEnabled(p.enabled)
     setRawText('')
+    setEntryMode('text')
+    setEntryRows([newRuleEntry()])
     setDrawerOpen(true)
     try {
       if(!p.rule_set_id)throw new Error()
       const item=await apiGet<RoutingLibraryItem>(`/api/admin/routing/rule-sets/${p.rule_set_id}`)
       if(item?.id!==p.rule_set_id)throw new Error()
       if(request!==editEpoch.current)return
-      setDetail(item);setRawText(item.text||'');setDetailStatus('ready')
+      setDetail(item);setRawText(item.text||'')
+      if (item.entries?.length && item.entries.every(editableEntry) && !item.opaque && item.ref_count === 1 && !item.preset_key && ['manual','text','file'].includes(item.source_kind)) {
+        setEntryRows(entryPayload(item.entries));setEntryMode('structured')
+      }
+      setDetailStatus('ready')
     } catch {
       if(request===editEpoch.current)setDetailStatus('failed')
     }
@@ -204,9 +240,12 @@ export function AdminRouting() {
   const handleSave = async () => {
     if(editLock.current||detailStatus==='loading')return
     if ((!editing||canEditLibraryMetadata)&&!name.trim())return toast.error('请填写策略名称')
-    if (!editing&&!rawText.trim())return toast.error('请填写至少一条规则')
-    const contentChanged=!!editing&&canEditContent&&rawText!==detail?.text
-    if(contentChanged&&!rawText.trim())return toast.error('规则条目不能为空；如不想更改，请恢复原文。')
+    const entries = entryPayload(entryRows)
+    const contentChanged = !editing || (canEditContent && (entryMode === 'structured'
+      ? JSON.stringify(entries) !== JSON.stringify(entryPayload(detail?.entries || []))
+      : rawText !== (detail?.text || '')))
+    if (contentChanged && entryMode === 'text' && !rawText.trim()) return toast.error('请填写至少一条规则')
+    if (contentChanged && entryMode === 'structured' && (!entries.length || entries.some(row => !row.value))) return toast.error('请填写所有规则的匹配值，或移除空白规则')
     editLock.current=true;setSaving(true)
     try {
       const payload:Record<string,unknown>={version,action,user_control:userControl,enabled}
@@ -214,7 +253,10 @@ export function AdminRouting() {
         payload.name=name.trim()
         payload.description=description
       }
-      if(!editing||contentChanged)payload.text=rawText
+      if (contentChanged) {
+        if (entryMode === 'structured') payload.entries = entries
+        else payload.text = rawText
+      }
       if(editing)await apiPut(`/api/admin/routing/policies/${editing.id}`,payload)
       else await apiPost('/api/admin/routing/policies',payload)
       toast.success(editing?'策略已更新':'策略已创建')
@@ -261,10 +303,10 @@ export function AdminRouting() {
   const showEntries = async (id: number, title: string, offset = 0) => {
     setEntries({ title, id, offset, text: '正在加载条目…' })
     try {
-      const res = await apiGet<{ items: { type: string; value: string }[]; total: number; opaque: boolean }>(
+      const res = await apiGet<{ items: { type: string; value: string; action?: string }[]; total: number; opaque: boolean }>(
         `/api/admin/routing/rule-sets/${id}/entries?offset=${offset}&limit=50`,
       )
-      const text = res.opaque ? '二进制规则无法以文本查看' : res.items?.map((item) => `${item.type}: ${item.value}`).join('\n') || '没有条目'
+      const text = res.opaque ? '二进制规则无法以文本查看' : res.items?.map((item) => `${item.type}: ${item.value}${item.action ? ' → ' + (entryActions.find(([key]) => key === item.action)?.[1] || item.action) : ''}`).join('\n') || '没有条目'
       setEntries((prev) => prev.id === id && prev.offset === offset ? { title, id, offset, text, total: res.opaque ? 0 : res.total } : prev)
     } catch (e: any) {
       setEntries((prev) => prev.id === id && prev.offset === offset ? { title, id, offset, text: e?.message || '加载条目失败' } : prev)
@@ -349,13 +391,14 @@ export function AdminRouting() {
                     <div className="net87-row-main">
                       <b>{p.name}</b>
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge variant="outline">{p.action}</Badge>
+                        <Badge variant="outline">默认：{actions.find(([key]) => key === p.action)?.[1] || p.action}</Badge>
                         <Badge variant={tierOf(p) === 'admin_locked' ? 'warn' : 'default'}>
                           {controls.find(([key]) => key === p.user_control)?.[1] || p.user_control}
                         </Badge>
                         {typeof p.entry_count === 'number' && (
                           <small>{p.entry_count} 条规则</small>
                         )}
+                        {typeof adoption[p.id] === 'number' && <Badge variant="outline" title="按有效普通账号及策略开关统计。不代表客户端已刷新、使用了智能分流或产生流量。">已启用 {adoption[p.id]} 人</Badge>}
                         {p.source_kind && <small>来源：{p.source_kind}</small>}
                       </div>
                     </div>
@@ -450,7 +493,7 @@ export function AdminRouting() {
       </div>
 
       <Sheet open={drawerOpen} onOpenChange={o=>{if(!o)closeEditor()}}>
-        <SheetContent size="md">
+        <SheetContent size="lg">
           <SheetHeader>
             <SheetTitle>{editing ? `编辑策略：${editing.name}` : '新建系统分流策略'}</SheetTitle>
             <SheetDescription>配置匹配条目、动作与用户覆盖权限</SheetDescription>
@@ -462,7 +505,7 @@ export function AdminRouting() {
                 <Input id="ap-name" disabled={!!editing&&!canEditLibraryMetadata} value={name} onChange={(e) => setName(e.target.value)} />
               </div>
               <div className="net87-field">
-                <Label htmlFor="ap-act">执行动作</Label>
+                <Label htmlFor="ap-act">策略默认动作</Label>
                 <Select id="ap-act" value={action} onChange={(e) => setAction(e.target.value)}>
                   {actions.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
                 </Select>
@@ -479,11 +522,48 @@ export function AdminRouting() {
                 <div className="flex items-center gap-2"><Switch aria-label="启用策略" checked={enabled} onCheckedChange={setEnabled} /> 启用策略</div>
               </div>
               <div className="net87-field net87-all">
-                <Label htmlFor="ap-raw">规则条目（每行一条）</Label>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-medium">匹配规则</h3>
+                  {!editing && <div className="flex gap-1" aria-label="录入方式">
+                    <Button type="button" size="sm" variant={entryMode === 'structured' ? 'secondary' : 'outline'} aria-pressed={entryMode === 'structured'} onClick={() => setEntryMode('structured')} disabled={saving}>逐条配置</Button>
+                    <Button type="button" size="sm" variant={entryMode === 'text' ? 'secondary' : 'outline'} aria-pressed={entryMode === 'text'} onClick={() => setEntryMode('text')} disabled={saving}>批量粘贴</Button>
+                  </div>}
+                </div>
                 {detailStatus==='loading'&&<p role="status">正在读取现有条目…</p>}
                 {detailStatus==='failed'&&<p role="alert">条目读取失败；只可修改策略动作和权限，不会覆盖规则集。</p>}
                 {editing&&detailStatus==='ready'&&!canEditContent&&<p className="text-sm">共享、预设、URL 来源、二进制或超限规则集在此只读。</p>}
-                <Textarea id="ap-raw" readOnly={!!editing&&!canEditContent} rows={8} className="font-mono text-xs" value={rawText} onChange={(e) => setRawText(e.target.value)} />
+                {entryMode === 'structured' ? <>
+                  <p className="text-xs text-muted-foreground">同一策略内从上到下匹配，首条命中生效。默认动作只用于选择「跟随策略默认」的条目。通用节点链接不包含分流。</p>
+                  {entryRows.some(row => row.type === 'geoip') && <p className="text-xs text-muted-foreground">按目的 IP 所在国家或地区匹配，依赖客户端的 GeoIP 数据。</p>}
+                  <ol className="space-y-2">
+                    {entryRows.map((row, index) => <li key={index} className="grid min-w-0 gap-2 rounded-lg border border-border p-2 sm:grid-cols-[8rem_minmax(0,1fr)_8rem_auto] sm:items-end">
+                      <label className="grid min-w-0 gap-1 text-xs">规则 {index + 1} · 类型
+                        <Select aria-label={`规则 ${index + 1} 匹配类型`} value={row.type} onChange={e => updateEntry(index, { type: e.target.value, value: e.target.value === 'geoip' || row.type === 'geoip' ? '' : row.value })} disabled={saving}>
+                          {ruleTypes.map(([key,label]) => <option key={key} value={key}>{label}</option>)}
+                        </Select>
+                      </label>
+                      <label className="grid min-w-0 gap-1 text-xs">匹配值
+                        {row.type === 'geoip' ? <Select aria-label={`规则 ${index + 1} 匹配值`} value={row.value.toLowerCase()} disabled={saving} onChange={e => updateEntry(index,{ value:e.target.value })}><option value="" disabled>请选择国家或地区</option>{geoRegions.map(([code,name]) => <option key={code} value={code}>{name}（{code.toUpperCase()}）</option>)}</Select>
+                          : <Input aria-label={`规则 ${index + 1} 匹配值`} value={row.value} placeholder={ruleTypes.find(([key]) => key === row.type)?.[2]} onChange={e => updateEntry(index, { value: e.target.value })} disabled={saving} />}
+                      </label>
+                      <label className="grid min-w-0 gap-1 text-xs">命中后
+                        <Select aria-label={`规则 ${index + 1} 动作`} value={row.action || 'inherit'} onChange={e => updateEntry(index, { action: e.target.value })} disabled={saving}>
+                          {entryActions.map(([key,label]) => <option key={key} value={key}>{label}</option>)}
+                        </Select>
+                      </label>
+                      <div className="flex gap-1">
+                        <Button type="button" variant="ghost" size="icon" aria-label={`上移规则 ${index + 1}`} onClick={() => moveEntry(index,-1)} disabled={saving || index === 0}><ArrowUp className="size-4" /></Button>
+                        <Button type="button" variant="ghost" size="icon" aria-label={`下移规则 ${index + 1}`} onClick={() => moveEntry(index,1)} disabled={saving || index === entryRows.length-1}><ArrowDown className="size-4" /></Button>
+                        <Button type="button" variant="ghost" size="icon" aria-label={`移除规则 ${index + 1}`} onClick={() => setEntryRows(rows => rows.filter((_,i) => i !== index))} disabled={saving || entryRows.length === 1}><Trash2 className="size-4" /></Button>
+                      </div>
+                    </li>)}
+                  </ol>
+                  <Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => setEntryRows(rows => [...rows,newRuleEntry()])}><Plus className="size-4" /> 添加匹配规则</Button>
+                </> : <>
+                  <Label htmlFor="ap-raw">规则条目（每行一条）</Label>
+                  <p className="text-xs text-muted-foreground">适合批量录入现有规则；如需从文件或 URL 导入，请使用规则集库。新建时动作统一使用策略默认值，且只有当前录入方式会保存。</p>
+                  <Textarea id="ap-raw" readOnly={saving||!!editing&&!canEditContent} rows={8} className="font-mono text-xs" value={rawText} onChange={(e) => setRawText(e.target.value)} />
+                </>}
               </div>
             </div>
           </SheetBody>

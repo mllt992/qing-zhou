@@ -145,35 +145,37 @@ type RoutingSettingsPatch struct {
 // RoutingWrite is a create or update of an admin policy, optionally with new
 // match content. Nil pointers mean "leave unchanged" on update.
 type RoutingWrite struct {
-	Version        int64   `json:"version"`
-	Name           string  `json:"name"`
-	Description    string  `json:"description"`
-	Text           *string `json:"text"`
-	Format         string  `json:"format"`
-	Action         string  `json:"action"`
-	UserControl    string  `json:"user_control"`
-	UserCanToggle  *bool   `json:"user_can_toggle"`
-	DefaultOn      *bool   `json:"default_on"`
-	Enabled        *bool   `json:"enabled"`
-	RuleSetID      int64   `json:"rule_set_id"`
-	AllowDuplicate bool    `json:"allow_duplicate"`
+	Version        int64                 `json:"version"`
+	Name           string                `json:"name"`
+	Description    string                `json:"description"`
+	Text           *string               `json:"text"`
+	Entries        *[]routing.AdminEntry `json:"entries"`
+	Format         string                `json:"format"`
+	Action         string                `json:"action"`
+	UserControl    string                `json:"user_control"`
+	UserCanToggle  *bool                 `json:"user_can_toggle"`
+	DefaultOn      *bool                 `json:"default_on"`
+	Enabled        *bool                 `json:"enabled"`
+	RuleSetID      int64                 `json:"rule_set_id"`
+	AllowDuplicate bool                  `json:"allow_duplicate"`
 }
 
 // RoutingRuleSetView is one library entry. Text is omitted above the manual cap.
 type RoutingRuleSetView struct {
-	ID           int64  `json:"id"`
-	Name         string `json:"name"`
-	Description  string `json:"description"`
-	SourceKind   string `json:"source_kind"`
-	SourceFormat string `json:"source_format"`
-	PresetKey    string `json:"preset_key"`
-	EntryCount   int    `json:"entry_count"`
-	ByteSize     int    `json:"byte_size"`
-	SHA256       string `json:"sha256"`
-	FetchError   string `json:"fetch_error"`
-	RefCount     int    `json:"ref_count"`
-	Opaque       bool   `json:"opaque"`
-	Text         string `json:"text,omitempty"`
+	ID           int64                `json:"id"`
+	Name         string               `json:"name"`
+	Description  string               `json:"description"`
+	SourceKind   string               `json:"source_kind"`
+	SourceFormat string               `json:"source_format"`
+	PresetKey    string               `json:"preset_key"`
+	EntryCount   int                  `json:"entry_count"`
+	ByteSize     int                  `json:"byte_size"`
+	SHA256       string               `json:"sha256"`
+	FetchError   string               `json:"fetch_error"`
+	RefCount     int                  `json:"ref_count"`
+	Opaque       bool                 `json:"opaque"`
+	Text         string               `json:"text,omitempty"`
+	Entries      []routing.AdminEntry `json:"entries,omitempty"`
 }
 
 type routingSetRow struct {
@@ -469,8 +471,11 @@ func (s *Store) CreateRoutingPolicy(in RoutingWrite) (int64, int64, error) {
 		}
 		version = next
 		setID := in.RuleSetID
-		if in.Text != nil || setID == 0 {
-			if in.Text == nil || strings.TrimSpace(*in.Text) == "" {
+		if setID != 0 && in.Entries != nil {
+			return routingErr(400, "请在关联已有规则集和创建逐条规则之间选择一种方式")
+		}
+		if in.Text != nil || in.Entries != nil || setID == 0 {
+			if in.Entries == nil && (in.Text == nil || strings.TrimSpace(*in.Text) == "") {
 				return routingErr(400, "请至少添加一条规则")
 			}
 			newID, err := s.insertRuleSet(tx, in, "admin", "manual", "", 0)
@@ -512,7 +517,7 @@ func (s *Store) UpdateRoutingPolicy(id int64, in RoutingWrite) (int64, error) {
 		if err != nil {
 			return err
 		}
-		if in.Text != nil {
+		if in.Text != nil || in.Entries != nil {
 			if _, err := s.replaceRuleSetContent(tx, setID, in); err != nil {
 				return err
 			}
@@ -762,7 +767,10 @@ func (s *Store) GetRoutingRuleSet(id int64) (RoutingRuleSetView, error) {
 	if !item.Opaque && item.EntryCount <= routing.ManualEntryCap && content != "" {
 		var doc routing.Document
 		if json.Unmarshal([]byte(content), &doc) == nil {
-			item.Text = routing.FormatText(doc)
+			item.Entries = routing.EditableAdminEntries(doc)
+			if len(doc.AdminEntries) == 0 {
+				item.Text = routing.FormatText(doc)
+			}
 		}
 	}
 	return item, nil
@@ -836,7 +844,7 @@ func (s *Store) RoutingBundle(userID int64) (*routing.Bundle, error) {
 			ID: id.Int64, SetID: setID.Int64, Action: action, Opaque: opaque != 0, RawFormat: format,
 			EntryCount: entries, ByteSize: size,
 		}
-		if !rule.Opaque && !rule.Hosted() {
+		if !rule.Opaque && (!rule.Hosted() || format == routing.AdminEntryFormat) {
 			if err := json.Unmarshal([]byte(content), &rule.Doc); err != nil || rule.Doc.Empty() {
 				continue
 			}
@@ -884,9 +892,26 @@ func (s *Store) RoutingBundle(userID int64) (*routing.Bundle, error) {
 	if len(picked) == 0 {
 		return nil, nil
 	}
-	bundle := &routing.Bundle{Rules: make([]routing.PolicyRule, len(picked))}
-	for i, item := range picked {
-		bundle.Rules[i] = item.rule
+	bundle := &routing.Bundle{Rules: make([]routing.PolicyRule, 0, len(picked))}
+	for _, item := range picked {
+		doc := item.rule.Doc
+		if item.rule.RawFormat != routing.AdminEntryFormat {
+			bundle.Rules = append(bundle.Rules, item.rule)
+			continue
+		}
+		// Each authored leaf keeps its exact place in this policy's sorted
+		// slot; the compiler must not collapse/reorder other actions.
+		if len(doc.AdminEntries) != len(doc.Rules) || len(doc.AdminEntries) == 0 {
+			continue
+		}
+		for j, entry := range doc.AdminEntries {
+			part := routing.PolicyRule{ID: item.rule.ID, Action: item.rule.Action, Doc: routing.Document{Version: doc.Version, Rules: []routing.Rule{doc.Rules[j]}}}
+			if entry.Action != "" {
+				part.Action = entry.Action
+			}
+			part.Mainland = strings.EqualFold(part.Action, "direct") && routing.DocumentHasMainland(part.Doc)
+			bundle.Rules = append(bundle.Rules, part)
+		}
 	}
 	if bundle.Empty() {
 		return nil, nil
@@ -971,6 +996,27 @@ func (s *Store) replaceRuleSetContent(tx *sql.Tx, setID int64, in RoutingWrite) 
 	if err != nil {
 		return routing.Document{}, err
 	}
+	var prior routing.Document
+	if in.Entries == nil && json.Unmarshal([]byte(set.content), &prior) == nil && len(prior.AdminEntries) > 0 {
+		return routing.Document{}, routingErr(409, "此规则集使用逐条动作，请刷新页面并使用新的规则编辑器。")
+	}
+	if in.Entries != nil {
+		var source, owner, preset string
+		if err := tx.QueryRow(`SELECT source_kind, owner_type, preset_key FROM routing_rule_sets WHERE id=?`, setID).Scan(&source, &owner, &preset); err != nil {
+			return routing.Document{}, err
+		}
+		if (source != "manual" && source != "text" && source != "file") || owner != "admin" || preset != "" || set.opaque {
+			return routing.Document{}, routingErr(400, "仅非共享手工、文本或可编辑文件规则集可使用逐条动作；其他来源请新建策略。")
+		}
+		var references int
+		if err := tx.QueryRow(`SELECT count(*) FROM routing_policies WHERE rule_set_id=?`, setID).Scan(&references); err != nil {
+			return routing.Document{}, err
+		}
+		if references != 1 {
+			return routing.Document{}, routingErr(409, "共享规则集不能在单个策略内替换。")
+		}
+	}
+
 	if strings.TrimSpace(in.Name) == "" {
 		in.Name = set.name
 	}
@@ -1033,17 +1079,33 @@ func (s *Store) renameRuleSet(tx *sql.Tx, setID int64, name, description string,
 }
 
 func (s *Store) parseManual(tx *sql.Tx, in RoutingWrite) (routing.Document, string, error) {
-	if in.Text == nil {
-		return routing.Document{}, "", routingErr(400, "请至少添加一条规则")
-	}
-	res := routing.Parse(*in.Text, in.Format)
-	if res.Rejected {
-		msg := res.RejectReason
-		if msg == "" {
-			msg = "请至少添加一条规则"
+	var doc routing.Document
+	var format string
+	if in.Entries != nil {
+		if in.Text != nil {
+			return doc, "", routingErr(400, "规则文本和逐条规则不能同时提交")
 		}
-		return routing.Document{}, "", &RoutingError{Status: 400, Msg: msg, Issues: res.Issues}
+		var err error
+		doc, err = routing.AdminDocument(*in.Entries)
+		if err != nil {
+			return doc, "", routingErr(400, err.Error())
+		}
+		format = routing.AdminEntryFormat
+	} else {
+		if in.Text == nil {
+			return doc, "", routingErr(400, "请至少添加一条规则")
+		}
+		res := routing.Parse(*in.Text, in.Format)
+		if res.Rejected {
+			msg := res.RejectReason
+			if msg == "" {
+				msg = "请至少添加一条规则"
+			}
+			return doc, "", &RoutingError{Status: 400, Msg: msg, Issues: res.Issues}
+		}
+		doc, format = res.Document, res.Format
 	}
+
 	limits := routing.DefaultLimits()
 	if raw := settingTx(tx, routingLimitsKey); raw != "" {
 		var parsed routing.Limits
@@ -1054,13 +1116,13 @@ func (s *Store) parseManual(tx *sql.Tx, in RoutingWrite) (routing.Document, stri
 		}
 	}
 	capEntries := routing.ManualCap(limits.Admin.MaxEntries)
-	if n := res.Document.EntryCount(); n > capEntries {
+	if n := doc.EntryCount(); n > capEntries {
 		if capEntries >= routing.ManualEntryCap {
 			return routing.Document{}, "", routingErr(400, fmt.Sprintf("条目过多：手动编辑最多 %d 条，当前 %d 条。更大的规则集将在后续导入功能中支持。", routing.ManualEntryCap, n))
 		}
 		return routing.Document{}, "", routingErr(400, fmt.Sprintf("条目过多：最多 %d 条，当前 %d 条", capEntries, n))
 	}
-	return res.Document, res.Format, nil
+	return doc, format, nil
 }
 
 func settingTx(tx *sql.Tx, key string) string {

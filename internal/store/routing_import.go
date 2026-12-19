@@ -234,7 +234,7 @@ func (s *Store) RoutingRuleEntries(setID int64, offset, limit int, q string) (Us
 func pageSamples(doc routing.Document, offset, limit int, q string) UserEntries {
 	out := UserEntries{Items: []routing.Sample{}}
 	q = strings.ToLower(strings.TrimSpace(q))
-	all := routing.Flatten(doc)
+	all := routing.AdminEntrySamples(doc)
 	filtered := make([]routing.Sample, 0, len(all))
 	for _, item := range all {
 		if q == "" || strings.Contains(strings.ToLower(item.Value), q) || strings.Contains(item.Type, q) {

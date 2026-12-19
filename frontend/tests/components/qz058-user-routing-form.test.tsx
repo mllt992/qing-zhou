@@ -54,3 +54,15 @@ it('shows line-by-line parse issues and requires explicit duplicate confirmation
   await user.click(confirm)
   await waitFor(() => expect(writes[1]).toMatchObject({ allow_duplicate: true, version: 1, name: '测试规则' }))
 })
+
+it('shows each system rule action alongside the strategy default', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(JSON.stringify({ code: 0, data: url.includes('/entries?')
+    ? { total: 2, items: [{ type: 'domain', value: 'app.example.test', action: 'proxy' }, { type: 'domain_suffix', value: 'example.test' }] }
+    : { version: 1, enabled: true, permissions: { user_rules: true }, my_rules: [], admin_rules: [{ policy_id: 1, name: '项目规则', rule_set_id: 2, action: 'direct', control: 'locked', enabled: true }] },
+  }))))
+  render(<ToastProvider><UserRouting /></ToastProvider>)
+  expect(await screen.findByText('默认：直连')).toBeVisible()
+  await userEvent.setup().click(screen.getByRole('button', { name: '查看条目' }))
+  const pre = await screen.findByText(/完整域名 · app\.example\.test → 走代理/)
+  expect(pre).toHaveTextContent(/域名后缀 · example\.test → 直连/)
+})

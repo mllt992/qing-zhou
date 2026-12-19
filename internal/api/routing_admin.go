@@ -41,7 +41,20 @@ func (a *API) handleAdminRoutingPolicies(w http.ResponseWriter, r *http.Request)
 		writeRoutingErr(w, err)
 		return
 	}
-	ok(w, J{"version": version, "overlay_enabled": overlay, "items": items, "stats": stats})
+	counts, countErr := a.st.RoutingAdoptionCounts(r.Context(), overlay)
+	result := J{"version": version, "overlay_enabled": overlay, "items": items, "stats": stats}
+	if countErr == nil {
+		visibleCounts := make(map[int64]int64, len(items))
+		for _, item := range items {
+			if !overlay || !item.Enabled {
+				visibleCounts[item.ID] = 0
+			} else if n, present := counts[item.ID]; present {
+				visibleCounts[item.ID] = n
+			}
+		}
+		result["effective_enabled_counts"] = visibleCounts
+	}
+	ok(w, result)
 }
 
 func (a *API) handleAdminRoutingCreatePolicy(w http.ResponseWriter, r *http.Request) {

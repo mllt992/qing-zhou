@@ -47,7 +47,7 @@ it.each([false,true])('a metadata-only policy edit never resubmits rule text (de
   const dialog=within(screen.getByRole('dialog'))
   if(readFails)expect(await dialog.findByRole('alert')).toHaveTextContent('条目读取失败')
   else await waitFor(()=>expect(dialog.getByLabelText(/规则条目/)).toHaveValue('domain:demo.invalid'))
-  await user.selectOptions(dialog.getByLabelText('执行动作'),'block')
+  await user.selectOptions(dialog.getByLabelText('策略默认动作'),'block')
   await user.click(dialog.getByRole('button',{name:'保存策略'}))
   await waitFor(()=>expect(get('/policies/11','PUT')).toBeDefined())
   expect(calls.mock.calls.some(([url])=>String(url).endsWith('/rule-sets/31'))).toBe(true)
