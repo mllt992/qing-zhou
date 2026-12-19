@@ -60,6 +60,10 @@ it('帮助编辑保存失败保留字段，重试后读取并回显持久化版�
   let doc = {id:2, category:'夹具章节', title:'原文档', sort_order:83, published:true, content:'原正文'}
   let attempts = 0
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === '/api/admin/help' && init?.method === 'POST') {
+      doc = {...doc, ...JSON.parse(String(init.body))}
+      return ok(doc)
+    }
     if (path === '/api/admin/help') return ok([doc])
     if (path === '/api/admin/help/2' && init?.method === 'PUT') {
       if (++attempts === 1) return fail('夹具文档写入失败')
@@ -82,6 +86,15 @@ it('帮助编辑保存失败保留字段，重试后读取并回显持久化版�
   fireEvent.click(await screen.findByRole('button',{name:'编辑',exact:true}))
   expect(screen.getByLabelText('标题')).toHaveValue('修改夹具文档')
   expect(screen.getByLabelText('正文（支持 Markdown）')).toHaveValue('持久化夹具正文')
+  fireEvent.click(screen.getByRole('button',{name:'取消'}))
+  fireEvent.click(screen.getByRole('button',{name:'新建文档',exact:true}))
+  fireEvent.change(screen.getByLabelText('标题'),{target:{value:'新建夹具草稿'}})
+  fireEvent.change(screen.getByLabelText('正文（支持 Markdown）'),{target:{value:'新草稿正文'}})
+  fireEvent.click(screen.getByRole('button',{name:'保存草稿'}))
+  await screen.findByText('新草稿正文',{exact:true})
+  fireEvent.click(await screen.findByRole('button',{name:'编辑',exact:true}))
+  expect(screen.getByLabelText('标题')).toHaveValue('新建夹具草稿')
+  expect(screen.getByRole('switch',{name:'发布给用户'})).not.toBeChecked()
 })
 
 it('手动通知隔离失败后返回编辑保留正文与接收人，明确确认后才重试', async () => {
