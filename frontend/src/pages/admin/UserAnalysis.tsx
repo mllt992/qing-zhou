@@ -1,6 +1,9 @@
 import { Fragment, useEffect, useState } from 'react'
+import { Layers3 } from 'lucide-react'
 import { apiGet, apiList } from '@/api'
 import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
@@ -12,8 +15,9 @@ import { fmtBytes, fmtDateTime } from '@/utils/format'
 
 export type OverviewRange = '7d' | '14d' | '30d' | '90d'
 type Daily = {date: string; up: number; down: number}
+type PlanName = { name: string; count: number }
 type Row = {
-  id: number; username: string; status: string; packages: string; range_traffic: number; traffic: number; traffic_limit: number
+  id: number; username: string; status: string; packages: string; package_names?: PlanName[]; range_traffic: number; traffic: number; traffic_limit: number
   expiry_at: number; last_online_at: number; online: boolean; spend: number; points: number; created_at: number
 }
 type UserReport = { rows: Row[]; total: number; range_days: number }
@@ -24,6 +28,31 @@ const sorts = [
 ]
 const widthPct = (n:number,max:number) => 100 * n / max
 const fmt = (n:number) => n.toLocaleString('zh-CN')
+
+function UserAnalysisPlans({ row }: { row: Row }) {
+  const plans = row.package_names ?? (row.packages ? [{ name: row.packages, count: 0 }] : [])
+  if (!plans.length) return <span className="text-muted-foreground">—</span>
+  const [first, ...remaining] = plans
+  return <Dialog>
+    <DialogTrigger asChild>
+      <Button size="sm" variant="ghost" aria-label={`查看 ${row.username} 的套餐`} className="w-full min-w-0 justify-start gap-1.5 px-1.5 text-xs">
+        <Layers3 aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 truncate">{first.name}</span>
+        {first.count > 1 && <span className="shrink-0 text-muted-foreground">{first.count} 份</span>}
+        {!!remaining.length && <Badge variant="outline" className="shrink-0">另 {remaining.length} 种</Badge>}
+      </Button>
+    </DialogTrigger>
+    <DialogContent>
+      <DialogHeader><DialogTitle>{row.username} 的套餐</DialogTitle><DialogDescription>按套餐名称合并显示，不改变套餐记录或用量。</DialogDescription></DialogHeader>
+      <ul className="divide-y rounded-md border">
+        {plans.map(plan => <li key={plan.name} className="flex items-start justify-between gap-3 px-3 py-2 text-sm">
+          <span className="min-w-0 break-words">{plan.name}</span>
+          {plan.count > 0 && <Badge variant="outline" className="shrink-0">{plan.count} 份</Badge>}
+        </li>)}
+      </ul>
+    </DialogContent>
+  </Dialog>
+}
 
 export function UserTrafficTrend({ id, range }: { id: number; range: OverviewRange }) {
   const [data, setData] = useState<Daily[] | undefined>()
@@ -93,26 +122,34 @@ export function UserAnalysis({ range, packages, refresh }: {range: OverviewRange
 
   return <Card className="min-w-0 space-y-3 p-4">
     <div><h2 className="font-semibold">用户分析</h2><p className="text-xs text-muted-foreground">仅普通用户。套餐筛选按名下套餐记录匹配；账号到期、最近在线与套餐用量分别显示。期间流量仅来自已有采样。</p></div>
-    <div className="flex flex-wrap items-end gap-2">
-      <form className="flex min-w-0 flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();change('q',draft.trim())}}>
-        <label className="space-y-1 text-xs"><span>用户名或邮箱</span><Input aria-label="用户名或邮箱" value={draft} onChange={e=>setDraft(e.target.value)} /></label>
-        <Button type="submit" size="sm" variant="outline">搜索</Button>
+    <div role="group" aria-label="用户分析筛选" className="flex flex-wrap items-end gap-x-3 gap-y-2">
+      <form className="flex min-w-0 flex-[1_0_15rem] items-end gap-2 sm:flex-[0_1_15rem]" onSubmit={e=>{e.preventDefault();change('q',draft.trim())}}>
+        <label className="min-w-0 flex-1 space-y-1 text-xs"><span>用户名或邮箱</span><Input className="h-9" aria-label="用户名或邮箱" value={draft} onChange={e=>setDraft(e.target.value)} /></label>
+        <Button type="submit" variant="outline" className="h-9 shrink-0">搜索</Button>
       </form>
-      <Select aria-label="账号状态" value={filters.status} onChange={e=>change('status',e.target.value)}><option value="">全部状态</option><option value="active">正常</option><option value="banned">已封禁</option></Select>
-      <Select aria-label="套餐" value={filters.package_id} onChange={e=>change('package_id',e.target.value)}><option value="">全部套餐</option>{packages.map(p=><option key={p.value} value={p.value}>{p.label}</option>)}</Select>
-      <Select aria-label="账号到期" value={filters.expiry} onChange={e=>change('expiry',e.target.value)}><option value="">全部到期状态</option><option value="active">未到期</option><option value="expiring_7d">7 天内到期</option><option value="expired">已到期</option></Select>
-      <Select aria-label="用户分析排序" value={filters.sort} onChange={e=>change('sort',e.target.value)}>{sorts.map(([key,label])=><option key={key} value={key}>{label}</option>)}</Select>
-      <Button variant="outline" size="sm" onClick={()=>change('desc',!filters.desc)}>排序：{filters.desc?'降序':'升序'}</Button>
-      <label className="flex items-center gap-1.5 py-2 text-xs"><Checkbox checked={filters.online} onCheckedChange={yes=>change('online',yes===true)} />仅在线</label>
-      <Button size="sm" variant="ghost" onClick={()=>{setDraft('');setFilters(initial);setPageState({page:1,range});setExpanded(null)}}>清除筛选</Button>
+      <label className="min-w-0 flex-[1_0_8rem] space-y-1 text-xs sm:flex-[0_1_8rem]"><span>状态</span>
+        <Select aria-label="账号状态" value={filters.status} onChange={e=>change('status',e.target.value)}><option value="">全部状态</option><option value="active">正常</option><option value="banned">已封禁</option></Select>
+      </label>
+      <label className="min-w-0 flex-[1_0_10rem] space-y-1 text-xs sm:flex-[0_1_10rem]"><span>套餐</span>
+        <Select aria-label="套餐" value={filters.package_id} onChange={e=>change('package_id',e.target.value)}><option value="">全部套餐</option>{packages.map(p=><option key={p.value} value={p.value}>{p.label}</option>)}</Select>
+      </label>
+      <label className="min-w-0 flex-[1_0_9rem] space-y-1 text-xs sm:flex-[0_1_9rem]"><span>账号到期</span>
+        <Select aria-label="账号到期" value={filters.expiry} onChange={e=>change('expiry',e.target.value)}><option value="">全部到期状态</option><option value="active">未到期</option><option value="expiring_7d">7 天内到期</option><option value="expired">已到期</option></Select>
+      </label>
+      <label className="min-w-0 flex-[1_0_9rem] space-y-1 text-xs sm:flex-[0_1_9rem]"><span>排序字段</span>
+        <Select aria-label="用户分析排序" value={filters.sort} onChange={e=>change('sort',e.target.value)}>{sorts.map(([key,label])=><option key={key} value={key}>{label}</option>)}</Select>
+      </label>
+      <Button variant="outline" className="h-9" onClick={()=>change('desc',!filters.desc)}>排序：{filters.desc?'降序':'升序'}</Button>
+      <label className="flex h-9 shrink-0 items-center gap-1.5 text-xs"><Checkbox checked={filters.online} onCheckedChange={yes=>change('online',yes===true)} />仅在线</label>
+      <Button className="h-9" variant="ghost" onClick={()=>{setDraft('');setFilters(initial);setPageState({page:1,range});setExpanded(null)}}>清除筛选</Button>
     </div>
     {error ? <ErrorState message="读取用户分析失败，未显示过期结果。" onRetry={()=>setRetry(n=>n+1)} /> : !result ? <LoadingState text="加载用户分析…" /> : result.rows.length === 0 ? <EmptyState title="没有符合条件的用户" /> : <>
       <div className="overflow-x-auto"><table className="min-w-[880px] w-full text-left text-xs">
-        <thead><tr className="bg-muted/45"><th className="p-2">用户</th><th>状态</th><th>套餐</th><th>近 {result.range_days} 天流量</th><th>累计流量 / 额度</th><th>账号到期</th><th>最近在线</th><th>已消费 / 余额（积分）</th><th>注册</th></tr></thead>
+        <thead><tr className="bg-muted/45"><th className="p-2">用户</th><th>状态</th><th className="w-56 px-2">套餐</th><th>近 {result.range_days} 天流量</th><th>累计流量 / 额度</th><th>账号到期</th><th>最近在线</th><th>已消费 / 余额（积分）</th><th>注册</th></tr></thead>
         <tbody>{result.rows.map(row=><Fragment key={row.id}>
           <tr className="border-b align-middle">
             <th className="p-2 font-medium"><Button size="sm" variant="ghost" aria-expanded={expanded===row.id} aria-label={`查看 ${row.username} 的逐日流量`} onClick={()=>setExpanded(v=>v===row.id?null:row.id)}>{row.username}</Button></th>
-            <td>{row.status==='banned'?'已封禁':row.status==='active'?'正常':row.status||'未知'} · {row.online?'在线':'离线'}</td><td className="max-w-32 break-words">{row.packages || '—'}</td>
+            <td>{row.status==='banned'?'已封禁':row.status==='active'?'正常':row.status||'未知'} · {row.online?'在线':'离线'}</td><td className="max-w-56 min-w-0 px-1.5"><UserAnalysisPlans row={row} /></td>
             <td>{row.range_traffic > 0 ? fmtBytes(row.range_traffic) : '无记录用量'}</td><td>{fmtBytes(row.traffic)} / {row.traffic_limit>0?fmtBytes(row.traffic_limit):'—'}</td>
             <td>{row.expiry_at?fmtDateTime(row.expiry_at):'未设'}</td><td>{row.last_online_at?fmtDateTime(row.last_online_at):'无记录'}</td>
             <td>{fmt(row.spend)} / {fmt(row.points)}</td><td>{fmtDateTime(row.created_at)}</td>

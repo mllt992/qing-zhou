@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -358,24 +359,30 @@ func (s *Store) PackageStats() ([]PackageStat, error) {
 
 // ---- 用户维度 ----
 
+type UserStatPackageName struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+}
+
 // UserStat is one user's row in the analysis table. RangeTraffic is what they
 // moved inside the selected window (from traffic_samples), as opposed to Traffic
 // which is the lifetime counter — the two answer different questions and the UI
 // shows both.
 type UserStat struct {
-	ID           int64  `json:"id"`
-	Username     string `json:"username"`
-	Status       string `json:"status"`
-	Packages     string `json:"packages"` // comma-joined bucket names
-	Traffic      int64  `json:"traffic"`
-	RangeTraffic int64  `json:"range_traffic"`
-	TrafficLimit int64  `json:"traffic_limit"`
-	ExpiryAt     int64  `json:"expiry_at"`
-	LastOnlineAt int64  `json:"last_online_at"`
-	Online       bool   `json:"online"`
-	Spend        int64  `json:"spend"`
-	Points       int64  `json:"points"`
-	CreatedAt    int64  `json:"created_at"`
+	ID           int64                 `json:"id"`
+	Username     string                `json:"username"`
+	Status       string                `json:"status"`
+	Packages     string                `json:"packages"` // legacy joined bucket names
+	PackageNames []UserStatPackageName `json:"package_names"`
+	Traffic      int64                 `json:"traffic"`
+	RangeTraffic int64                 `json:"range_traffic"`
+	TrafficLimit int64                 `json:"traffic_limit"`
+	ExpiryAt     int64                 `json:"expiry_at"`
+	LastOnlineAt int64                 `json:"last_online_at"`
+	Online       bool                  `json:"online"`
+	Spend        int64                 `json:"spend"`
+	Points       int64                 `json:"points"`
+	CreatedAt    int64                 `json:"created_at"`
 }
 
 // UserStatFilter narrows and orders the user analysis table. Zero values mean
@@ -472,6 +479,10 @@ func (s *Store) UserStats(f UserStatFilter) ([]UserStat, int64, error) {
 	q := `SELECT u.id, u.username, u.status,
 			COALESCE((SELECT GROUP_CONCAT(b.name, '、') FROM user_plans b
 				WHERE b.user_id=u.id AND b.kind='plan' AND b.name<>''), ''),
+			(SELECT json_group_array(json_object('name', grouped.name, 'count', grouped.quantity))
+				FROM (SELECT b.name, COUNT(*) AS quantity FROM user_plans b
+					WHERE b.user_id=u.id AND b.kind='plan' AND b.name<>''
+					GROUP BY b.name ORDER BY MIN(b.id)) grouped),
 			u.used_up+u.used_down,
 			COALESCE((SELECT SUM(t.up+t.down) FROM traffic_samples t
 				WHERE t.user_id=u.id AND t.ts>=?),0) AS range_traffic,
@@ -489,8 +500,12 @@ func (s *Store) UserStats(f UserStatFilter) ([]UserStat, int64, error) {
 	out := []UserStat{}
 	for rows.Next() {
 		var u UserStat
-		if err := rows.Scan(&u.ID, &u.Username, &u.Status, &u.Packages, &u.Traffic, &u.RangeTraffic,
+		var packageNames string
+		if err := rows.Scan(&u.ID, &u.Username, &u.Status, &u.Packages, &packageNames, &u.Traffic, &u.RangeTraffic,
 			&u.TrafficLimit, &u.ExpiryAt, &u.LastOnlineAt, &u.Spend, &u.Points, &u.CreatedAt); err != nil {
+			return nil, 0, err
+		}
+		if err := json.Unmarshal([]byte(packageNames), &u.PackageNames); err != nil {
 			return nil, 0, err
 		}
 		u.Online = u.LastOnlineAt > 0 && now-u.LastOnlineAt <= onlineWindow
