@@ -1,3 +1,4 @@
+import { PackageOverviewChart, type PackageOverviewRow } from './PackageOverviewChart'
 import { FilterChoices } from '@/components/shared/FilterChoices'
 import { AdminUpstreamOverview56 } from "./AdminUpstreamOverview56"
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -36,19 +37,7 @@ interface OverviewStats {
   period_prev?: { traffic?: number; new_users?: number; orders?: number; revenue?: number }
 }
 
-interface PackageStat {
-  package_id: number
-  name: string
-  enabled: boolean
-  orders?: number
-  revenue?: number
-  traffic?: number
-  buckets?: number
-  holders?: number
-  active_buckets?: number
-  quota?: number
-  expiring_7d?: number
-}
+type PackageStat = PackageOverviewRow
 
 type Dimension = 'users' | 'packages' | 'nodes' | 'machines'
 type Period = '7d' | '30d' | '90d' | 'all' | 'custom'
@@ -147,8 +136,6 @@ export function AdminOverview() {
   const [overviewRange, setOverviewRange] = useState<OverviewRange>()
   const [overview, setOverview] = useState<OverviewStats | null>(null)
   const [pkgStats, setPkgStats] = useState<PackageStat[]>([])
-  const listedPkgStats = pkgStats.filter(p => p.enabled === true)
-  const totalPackageRevenue = pkgStats.reduce((sum, p) => sum + (p.revenue ?? 0), 0)
   const [dist, setDist] = useState<Record<string, number>>({})
   const [trafficSeries, setTrafficSeries] = useState<Array<{ date: string; up: number; down: number }>>([])
   const [monitorSummary, setMonitorSummary] = useState<{ total: number; online: number }>({ total: 0, online: 0 })
@@ -513,7 +500,7 @@ export function AdminOverview() {
             </Card>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
             <Card className="lg:col-span-7">
               <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0">
                 <div>
@@ -577,36 +564,12 @@ export function AdminOverview() {
             <Card className="lg:col-span-5">
               <CardHeader>
                 <CardTitle>套餐收入与用量概况</CardTitle>
-                <CardDescription>仅显示在售套餐的历史订单、积分收入与累计流量；收入占比按全部套餐历史收入计算。</CardDescription>
+                <CardDescription>在售套餐 · 累计数据</CardDescription>
               </CardHeader>
               <CardContent>
-                {packageError ? <ErrorState message="读取套餐经营统计失败" onRetry={()=>loadOverview(ovRange)} /> : listedPkgStats.length > 0 ? (
-                  <div className="space-y-3 text-xs">
-                    {listedPkgStats.map((p) => {
-                      const pct = totalPackageRevenue > 0 && p.revenue != null ? p.revenue / totalPackageRevenue * 100 : null
-                      return (
-                        <div key={p.package_id} className="space-y-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="truncate font-medium">
-                              {p.name}
-                            </span>
-                            <span className="shrink-0 tabular-nums text-muted-foreground">
-                              {p.orders ?? 0} 单 · <strong className="text-foreground">{p.revenue ?? 0}</strong> 积分 · {fmtBytes(p.traffic ?? 0)}
-                            </span>
-                          </div>
-                          <p className="text-muted-foreground">收入占比：{pct == null ? '—' : pct.toLocaleString('zh-CN',{maximumFractionDigits:1}) + '%'} · 份均用量：{p.buckets && p.traffic != null ? fmtBytes(p.traffic / p.buckets) : '—'}</p>
-                          {pct != null && <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted" aria-hidden>
-                            <div className="h-full rounded-full bg-foreground/75" style={{ width: `${Math.min(100,Math.max(0,pct))}%` }} />
-                          </div>}
-                        </div>
-                      )
-                    })}
-                  </div>
-                ) : (
-                  pkgStats.length > 0
-                    ? <EmptyState title="暂无在售套餐" description="已下架套餐不在此展示，历史收入与订单仍计入统计。" />
-                    : <EmptyState title="暂无套餐经营统计" description="产生订单后将自动汇总套餐占比与份均用量。" />
-                )}
+                {packageError
+                  ? <ErrorState message="读取套餐经营统计失败" onRetry={() => loadOverview(ovRange)} />
+                  : <PackageOverviewChart rows={pkgStats} />}
               </CardContent>
             </Card>
           </div>

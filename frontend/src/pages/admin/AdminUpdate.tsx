@@ -217,18 +217,18 @@ export function AdminUpdate() {
             <Card>
               <CardHeader>
                 <CardTitle>最近版本更新</CardTitle>
-                <CardDescription>按发布时间从新到旧，点开版本查看更新说明</CardDescription>
+                <CardDescription>按发布时间从新到旧，默认展示更新说明，可逐条收起</CardDescription>
               </CardHeader>
               <CardContent>
                 {releasesError && <p role="alert" className="text-xs text-[var(--status-danger)]">{releasesError}</p>}
                 <div className="space-y-2">
-                  {releaseHistory.map((rel, index) => {
+                  {releaseHistory.map((rel) => {
                     const isCurrent = rel.tag === (releaseCurrent || checkInfo?.current)
                     const notes = rel.notes?.trim()
                     const date = rel.published_at ? new Date(rel.published_at) : null
                     return (
-                      <details key={rel.tag} open={index === 0} className="rounded-md bg-muted/50">
-                        <DisclosureSummary className="cursor-pointer rounded-md px-3 py-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                      <details key={rel.tag} open className="rounded-md bg-muted/50">
+                        <DisclosureSummary className="cursor-pointer flex-wrap gap-x-2 gap-y-1 rounded-md px-3 py-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                           <span className="ml-1 font-semibold">{rel.tag}</span>
                           {isCurrent && <Badge className="ml-2" variant="info">当前版本</Badge>}
                           {date && Number.isFinite(date.getTime()) && (

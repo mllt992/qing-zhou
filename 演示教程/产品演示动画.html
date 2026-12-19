@@ -156,7 +156,7 @@
 
   <div class="bar" id="bar"></div>
   <div class="hint" id="hint">空格 暂停 / 播放</div>
-  <div class="ctl"><button id="replay">↻ 重播</button><button id="toggle">⏸ 暂停</button></div>
+  <div class="ctl"><button id="replay">重播</button><button id="toggle">暂停</button></div>
 </div>
 
 <script>
@@ -197,7 +197,7 @@
     var sc = scenes[i];
     sc.classList.remove('out'); sc.classList.add('on');
     curDur = parseInt(sc.getAttribute('data-dur'),10) || 5000;
-    elapsedBefore = 0; startT = performance.now(); paused = false; toggle.textContent = '⏸ 暂停';
+    elapsedBefore = 0; startT = performance.now(); paused = false; toggle.textContent = '暂停';
     bar.style.width = '0%';
     animateScene(sc);
     rafId = requestAnimationFrame(progress);
@@ -211,11 +211,11 @@
   function pause(){
     if(paused) return;
     paused = true; clearTimeout(timer); cancelAnimationFrame(rafId);
-    elapsedBefore += performance.now() - startT; toggle.textContent = '▶ 播放';
+    elapsedBefore += performance.now() - startT; toggle.textContent = '播放';
   }
   function resume(){
     if(!paused) return;
-    paused = false; startT = performance.now(); toggle.textContent = '⏸ 暂停';
+    paused = false; startT = performance.now(); toggle.textContent = '暂停';
     var remain = Math.max(0, curDur - elapsedBefore);
     rafId = requestAnimationFrame(progress);
     timer = setTimeout(next, remain);
