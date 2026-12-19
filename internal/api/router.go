@@ -612,6 +612,7 @@ func (a *API) Router() http.Handler {
 		ar.Post("/api/admin/user-groups", a.handleAdminCreateUserGroup)
 		ar.Put("/api/admin/user-groups/{id}", a.handleAdminUpdateUserGroup)
 		ar.Delete("/api/admin/user-groups/{id}", a.handleAdminDeleteUserGroup)
+		ar.Get("/api/admin/user-groups/{id}/candidates", a.handleAdminUserGroupCandidates)
 		ar.Get("/api/admin/user-groups/{id}/members", a.handleAdminUserGroupMembers)
 		ar.Put("/api/admin/user-groups/{id}/members", a.handleAdminSetUserGroupMembers)
 		ar.Get("/api/admin/stats/overview", a.handleAdminOverview)

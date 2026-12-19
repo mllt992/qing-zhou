@@ -137,6 +137,50 @@ func (a *API) handleAdminUserGroupMembers(w http.ResponseWriter, r *http.Request
 	ok(w, userGroupMemberViews(users))
 }
 
+// GET /api/admin/user-groups/{id}/candidates?q=&package_id=&page=
+func (a *API) handleAdminUserGroupCandidates(w http.ResponseWriter, r *http.Request) {
+	id := atoi(chi.URLParam(r, "id"))
+	if id <= 0 {
+		fail(w, http.StatusBadRequest, "无效的用户组 id")
+		return
+	}
+	group, err := a.st.GetUserGroup(id)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "读取用户组失败")
+		return
+	}
+	if group == nil {
+		fail(w, http.StatusNotFound, "用户组不存在")
+		return
+	}
+	q := r.URL.Query()
+	page := atoi(q.Get("page"))
+	if page == 0 && q.Get("page") == "" {
+		page = 1
+	}
+	if page < 1 || page > 1_000_000 {
+		fail(w, http.StatusBadRequest, "无效的页码")
+		return
+	}
+	packageID := atoi(q.Get("package_id"))
+	if q.Get("package_id") != "" && packageID <= 0 {
+		fail(w, http.StatusBadRequest, "无效的套餐 id")
+		return
+	}
+	search := strings.TrimSpace(q.Get("q"))
+	if len(search) > 512 {
+		fail(w, http.StatusBadRequest, "关键词过长")
+		return
+	}
+	const pageSize = 20
+	users, total, err := a.st.ListUserGroupCandidates(id, packageID, search, pageSize, int(page-1)*pageSize)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "读取候选用户失败")
+		return
+	}
+	ok(w, J{"rows": userGroupMemberViews(users), "total": total, "page": page, "page_size": pageSize})
+}
+
 // PUT /api/admin/user-groups/{id}/members {user_ids} — replace the group's
 // membership wholesale, in one transaction.
 //
