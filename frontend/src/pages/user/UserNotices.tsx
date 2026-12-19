@@ -1,3 +1,4 @@
+import { refreshSidebarIndicators } from '@/utils/sidebarIndicators'
 import React, { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Bell, CheckCheck, MessageSquare, Pin, Plus, RefreshCw, Send } from 'lucide-react'
 import { apiGet, apiPost } from '@/api'
@@ -174,10 +175,12 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
     try {
       if (tab === 'inbox') {
         await apiPost('/api/user/notifications/read', { all: true })
+      refreshSidebarIndicators()
         setInbox((prev) => prev.map((n) => ({ ...n, read_at: Date.now() / 1000 })))
         setUnreadInbox(0)
       } else {
         await apiPost('/api/user/announcements/read', {})
+      refreshSidebarIndicators()
         setItems((prev) => prev.map((a) => ({ ...a, read: true })))
       }
       toast.success('已全部标为已读')
@@ -190,6 +193,7 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
     if (n.read_at > 0) return
     try {
       await apiPost('/api/user/notifications/read', { ids: [n.id] })
+      refreshSidebarIndicators()
       setInbox((prev) => prev.map((x) => (x.id === n.id ? { ...x, read_at: Math.floor(Date.now() / 1000) } : x)))
       setUnreadInbox((v) => Math.max(0, v - 1))
     } catch {}
@@ -227,6 +231,7 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
         priority: newPriority,
         body: newBody.trim(),
       })
+      refreshSidebarIndicators()
       toast.success('工单已提交')
       setCreateOpen(false)
       setNewSubject('')
@@ -248,6 +253,7 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
     setSubmitting(true)
     try {
       await apiPost(`/api/user/tickets/${activeTicket.id}/messages`, { body: replyBody.trim() })
+      refreshSidebarIndicators()
       setReplyBody('')
       toast.success('回复已发送')
       await openTicket(activeTicket)
@@ -263,6 +269,7 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
     if (!activeTicket) return
     try {
       await apiPost(`/api/user/tickets/${activeTicket.id}/close`, {})
+      refreshSidebarIndicators()
       toast.success('工单已关闭')
       setActiveTicket((prev) => (prev ? { ...prev, status: 'closed' } : null))
       load()

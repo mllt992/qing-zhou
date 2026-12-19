@@ -557,6 +557,14 @@ export function AdminSettings() {
                     />
                   </div>
                 </div>
+                <fieldset className="sys87-switch-list space-y-2">
+                  <legend className="text-sm font-semibold">侧栏提醒</legend>
+                  <p className="text-xs text-muted-foreground">只控制角标显示，不改变消息投递、工单状态或更新权限。</p>
+                  {([['sidebar_show_unread','用户未读通知和公告'],['sidebar_show_tickets','工单提醒（用户新回复／管理员待回复）'],['sidebar_show_updates','管理员面板新版本']] as const).map(([key,label])=><div key={key} className="flex items-center gap-2">
+                    <Switch id={key} checked={settings[key]==null||settings[key]===''||isOn(settings[key])} onCheckedChange={v=>setField(key,v?'true':'false')} />
+                    <Label htmlFor={key}>{label}</Label>
+                  </div>)}
+                </fieldset>
                 <div className="sys87-fields">
                   <div className="sys87-field">
                     <Label htmlFor="st-homepage-mode">首页模式</Label>

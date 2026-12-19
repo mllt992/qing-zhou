@@ -1,3 +1,4 @@
+import { refreshSidebarIndicators } from '@/utils/sidebarIndicators'
 import { useEffect, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { ArrowRight, Edit3, Mail, MessageSquare, Pin, Plus, RefreshCw, Save, Send, Trash2 } from 'lucide-react'
@@ -356,6 +357,7 @@ export function AdminContent() {
     setSaving(true)
     try {
       await apiDelete(deleteAction.path)
+      refreshSidebarIndicators()
       deleteAction.onDeleted?.()
       toast.success('已删除' + deleteAction.label)
       setDeleteAction(null)
@@ -433,6 +435,7 @@ export function AdminContent() {
         status: nextStatus,
       })
       toast.success('回复已发送')
+      refreshSidebarIndicators()
       if (ticketID.current === target.id) await openTicket(target)
       load()
     } catch (e: any) {
@@ -449,6 +452,7 @@ export function AdminContent() {
     setSaving(true)
     try {
       await apiPut(`/api/admin/tickets/${id}/status`, { status })
+      refreshSidebarIndicators()
       toast.success('工单状态已更新')
       if (ticketID.current === id) setActiveTicket((p) => (p?.id === id ? { ...p, status } : p))
       load()
