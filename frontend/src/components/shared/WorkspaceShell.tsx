@@ -466,7 +466,7 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
         </nav>
       )}
 
-      {/* 手机端抽屉导航（打开后所有分组全部展开且不可折叠） */}
+      {/* 手机端抽屉导航：所有分组展开，内容应滚动而非压缩品牌卡与工具区 */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 flex">
           <div
@@ -476,7 +476,7 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
           />
           <aside
             data-slot="sheet-content"
-            className="mobile-rail relative z-10 flex h-full w-[min(85vw,270px)] flex-col overflow-auto p-4 shadow-2xl"
+            className="mobile-rail relative z-10 flex h-full w-[min(85vw,270px)] flex-col overflow-auto p-4 shadow-2xl [&>*]:shrink-0"
           >
             <div className="mb-3 flex items-center justify-between gap-2">
               <div className="min-w-0">
