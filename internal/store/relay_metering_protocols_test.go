@@ -632,19 +632,7 @@ func TestRelayMeteringProtocolAuthMigrationUpgradeAndRetry(t *testing.T) {
 			// contains genuine prepared/applied identities, rather than fabricated
 			// credentials that could not have passed the previous planner.
 			const version = "000008_relay_protocol_auth_verification"
-			if _, err := f.st.db.Exec(`DROP TABLE node_source_key_aliases;
- DROP TABLE relay_user_retirements;
- ALTER TABLE relay_credential_audit DROP COLUMN user_id;
- DROP INDEX idx_traffic_polls_server_state_time;
- DROP INDEX idx_traffic_observations_identity_positive;
- ALTER TABLE relay_metering_users DROP COLUMN source_auth_hashes;
- DELETE FROM schema_migrations WHERE version>=?`, version); err != nil {
-				t.Fatal(err)
-			}
-			chain := f.st.migrations()
-			if err := f.st.runMigrations(chain[:7]); err != nil {
-				t.Fatalf("reconstructed fixture is not a valid version-7 database: %v", err)
-			}
+			rewindRelayFixtureToV7(t, f.st)
 			if failFirst {
 				if _, err := f.st.db.Exec(`CREATE TRIGGER reject_auth_migration BEFORE UPDATE OF state ON relay_metering_users WHEN NEW.state='accepted' BEGIN SELECT RAISE(ABORT,'synthetic auth migration failure'); END`); err != nil {
 					t.Fatal(err)

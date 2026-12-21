@@ -48,11 +48,16 @@ func semanticStartupFixture(t *testing.T, managed bool) (userMeteringFixture, *S
 	return f, target, hashes, links[0].Generation
 }
 
-func semanticRewindToV7(t *testing.T, st *Store) {
+// rewindRelayFixtureToV7 reconstructs the schema on an isolated test database.
+func rewindRelayFixtureToV7(t *testing.T, st *Store) {
 	t.Helper()
-	if _, err := st.db.Exec(`DROP TABLE node_source_key_aliases; DROP TABLE relay_user_retirements;
+	if _, err := st.db.Exec(`DROP TABLE routing_library_installs;
+ DROP TABLE routing_library_submissions;
+ DROP TABLE node_source_key_aliases;
+ DROP TABLE relay_user_retirements;
  ALTER TABLE relay_credential_audit DROP COLUMN user_id;
- DROP INDEX idx_traffic_polls_server_state_time; DROP INDEX idx_traffic_observations_identity_positive;
+ DROP INDEX idx_traffic_polls_server_state_time;
+ DROP INDEX idx_traffic_observations_identity_positive;
  ALTER TABLE relay_metering_users DROP COLUMN source_auth_hashes;
  DELETE FROM schema_migrations WHERE version>='000008_relay_protocol_auth_verification'`); err != nil {
 		t.Fatal(err)
@@ -69,7 +74,7 @@ func TestRelaySemanticStartupJWTKeyBeforeSeed(t *testing.T) {
 			if err := f.st.SetSetting("jwt_secret", "protocol-logic-state-fixture"); err != nil {
 				t.Fatal(err)
 			}
-			semanticRewindToV7(t, f.st)
+			rewindRelayFixtureToV7(t, f.st)
 			f.st.secretKey = nil       // main.go loads the fallback only AFTER Migrate+Seed.
 			f.st.db.SetMaxOpenConns(1) // Key/secret reads must use the migration transaction.
 			if err := f.st.Migrate(); err != nil {
@@ -127,7 +132,7 @@ func TestRelaySemanticStartupKeyPrecedenceAndMissingKey(t *testing.T) {
 				}
 			}
 			liveKey := append([]byte(nil), f.st.secretKey...)
-			semanticRewindToV7(t, f.st)
+			rewindRelayFixtureToV7(t, f.st)
 			if err := f.st.Migrate(); err != nil {
 				t.Fatal(err)
 			}
@@ -166,7 +171,7 @@ func TestRelaySemanticUpgradeRetainsInstalledOptOutCredentials(t *testing.T) {
 				t.Fatal(err)
 			}
 			if migrate {
-				semanticRewindToV7(t, f.st)
+				rewindRelayFixtureToV7(t, f.st)
 				if err := f.st.Migrate(); err != nil {
 					t.Fatal(err)
 				}
