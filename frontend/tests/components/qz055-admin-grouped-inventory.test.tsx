@@ -79,3 +79,36 @@ it('groups inbounds by machine identity even with identical addresses and keeps 
   expect(await screen.findByText('?from=singbox&inbound=3')).toBeVisible()
   expect(api.apiPut).not.toHaveBeenCalled()
 })
+
+it('restores node machine, IP output badges, route, audience and a safe single-field status toggle', async () => {
+  api.apiList.mockImplementation(async (url: string) => ({
+    '/api/admin/nodes': [
+      { id: 2, name: '东京中转', group_ids: [1], type: 'self_built', inbound_tag: 'jp-entry', protocol: 'vless', enabled: true, output_v4: true, output_v6: false },
+      { id: 3, name: '备用入口', group_ids: [1], type: 'self_built', inbound_tag: 'jp-entry', enabled: true },
+      { id: 4, name: '外部订阅节点', type: 'external', enabled: true },
+    ],
+    '/api/admin/node-groups': [{ id: 1, name: '家宽线路', description: '住宅落地' }],
+    '/api/admin/inbounds': [
+      { id: 10, tag: 'jp-entry', server_id: 7, upstream_inbound_id: 11, enabled: true },
+      { id: 11, tag: 'us-exit', server_id: 8, egress_id: 5, enabled: true },
+    ],
+    '/api/admin/servers': [{ id: 7, name: '日本 FRC', location: '东京' }, { id: 8, name: '美西落地', location: '洛杉矶' }],
+  })[url] || [])
+  api.apiGet.mockImplementation(async (url: string) => url.endsWith('/counts') ? { nodes: { 2: 3 }, groups: { 1: 3 } } : undefined)
+  api.apiPut.mockResolvedValue(undefined)
+  render(<MemoryRouter><AdminNodes /></MemoryRouter>)
+  const n = within(await screen.findByRole('article', { name: '东京中转' }))
+  expect(n.getByText('日本 FRC')).toBeVisible()
+  expect(n.getByText('IPv4 开启')).toBeVisible()
+  expect(n.getByText('IPv6 关闭')).toBeVisible()
+  expect(n.getByText('入口复用 ×2')).toBeVisible()
+  expect(n.getByRole('button', { name: '节点 东京中转 的可用用户' })).toHaveTextContent('可用用户 3')
+  expect(within(n.getByRole('list', { name: '东京中转 转发路径' })).getAllByRole('listitem').map(x=>x.textContent?.trim())).toEqual(['入口东京', '转发洛杉矶', '代理出口'])
+  const outside = within(screen.getByRole('article', { name: '外部订阅节点' }))
+  expect(outside.getByText('实际链路不可见')).toBeVisible()
+  expect(outside.queryByText('IPv4 开启')).not.toBeInTheDocument()
+  expect(api.apiPut).not.toHaveBeenCalled()
+  fireEvent.click(n.getByRole('switch', { name: '节点 东京中转 启用状态' }))
+  expect(await n.findByText('停用')).toBeVisible()
+  expect(api.apiPut).toHaveBeenCalledExactlyOnceWith('/api/admin/nodes/2', { enabled: false })
+})

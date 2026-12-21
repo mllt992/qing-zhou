@@ -1,6 +1,6 @@
 import { DisclosureSummary } from '@/components/shared/DisclosureSummary'
 import { useEffect, useState } from 'react'
-import { ArrowDown, ArrowRight, ArrowUp, DownloadCloud, Edit3, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowRight, ArrowUp, DownloadCloud, Edit3, GripVertical, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { apiDelete, apiGet, apiList, apiPost, apiPut } from '@/api'
 import { useToast } from '@/contexts/ToastContext'
 import { Card } from '@/components/ui/card'
@@ -16,6 +16,8 @@ import { Textarea } from '@/components/ui/textarea'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
 
 type AudienceTarget = { scope: 'node' | 'group'; id: number; name: string }
+type AudienceCounts = { nodes: Record<number, number>; groups: Record<number, number> }
+type NodeMachine = { id: number; name: string; location?: string }
 type AudienceResult = { users: {user_id: number; username: string}[]; total: number; page_size: number }
 export function AdminNodes() {
   const toast = useToast()
@@ -27,6 +29,9 @@ export function AdminNodes() {
   const [error, setError] = useState('')
 
   const [inbounds, setInbounds] = useState<any[]>([])
+  const [machines, setMachines] = useState<NodeMachine[]>([])
+  const [counts, setCounts] = useState<AudienceCounts>()
+  const [toggling, setToggling] = useState<number | null>(null)
   const [query, setQuery] = useState('')
   const [mode, setMode] = useState<'nodes'|'topology'|'sources'>('nodes')
   const [editor, setEditor] = useState<'group'|'node'|'source'|'import'|null>(null)
@@ -66,7 +71,7 @@ export function AdminNodes() {
     setForm(data ? {...data, group_ids:data.group_ids||[]} : {name:'', enabled:true, group_ids, type:'self_built',output_v4:true,output_v6:true,sort_order:0})
   }
   const openOrder = (kind: 'node'|'group' = 'node', groupId: number | null = null) => {
-    const list = kind === 'group' ? groups : groupId === null ? nodes : nodes.filter(n => (n.group_ids || []).includes(groupId))
+    const list = kind === 'group' ? groups : groupId === null ? nodes : nodes.filter(n => groupMatches(n, groupId))
     const ids = list.map(n => n.id)
     setOrderKind(kind)
     setOrderGroup(groupId)
@@ -134,17 +139,21 @@ export function AdminNodes() {
     setLoading(true)
     setError('')
     try {
-      const [nRes, gRes, sRes, inRes] = await Promise.allSettled([
+      const [nRes, gRes, sRes, inRes, machineRes, countRes] = await Promise.allSettled([
         apiList<any>('/api/admin/nodes'),
         apiList<any>('/api/admin/node-groups'),
         apiList<any>('/api/admin/node-sources'),
         apiList<any>('/api/admin/inbounds'),
+        apiList<NodeMachine>('/api/admin/servers'),
+        apiGet<AudienceCounts>('/api/admin/stats/audience/counts'),
       ])
       if (nRes.status === 'fulfilled') setNodes(nRes.value)
       else throw nRes.reason
       if (gRes.status === 'fulfilled') setGroups(gRes.value)
       if (sRes.status === 'fulfilled') setSources(sRes.value)
       setInbounds(inRes.status==='fulfilled'?inRes.value:[])
+      setMachines(machineRes.status === 'fulfilled' ? machineRes.value : [])
+      setCounts(countRes.status === 'fulfilled' && countRes.value?.nodes && countRes.value?.groups ? countRes.value : undefined)
     } catch (e: any) {
       setError(e?.message || '加载节点与分组失败')
     } finally {
@@ -201,6 +210,32 @@ export function AdminNodes() {
     }
     return [...path,'落地配置不可用']
   }
+  const machinesByID = new Map(machines.map(machine => [machine.id, machine]))
+  const inboundsByTag = new Map(inbounds.map(inbound => [inbound.tag, inbound]))
+  const inboundUse = new Map<string, number>()
+  for (const node of nodes) {
+    if (node.inbound_tag) inboundUse.set(node.inbound_tag, (inboundUse.get(node.inbound_tag) || 0) + 1)
+  }
+  const toggleNode = async (node: any, enabled: boolean) => {
+    if (toggling !== null) return
+    setToggling(node.id)
+    try {
+      await apiPut('/api/admin/nodes/' + node.id, { enabled })
+      setNodes(current => current.map(entry => entry.id === node.id ? { ...entry, enabled } : entry))
+      // The old count describes the old access state. It must not appear to
+      // be the count for the newly enabled or disabled node during refresh.
+      setCounts(undefined)
+      apiGet<AudienceCounts>('/api/admin/stats/audience/counts')
+        .then(next => setCounts(next?.groups && next?.nodes ? next : undefined)).catch(() => {})
+      toast.success(enabled ? '节点已启用' : '节点已停用')
+    } catch (e: any) {
+      toast.error(e?.message || '切换节点状态失败')
+    } finally {
+      setToggling(null)
+    }
+  }
+  const audienceLabel = (scope: 'nodes' | 'groups', id: number) => counts
+    ? `可用用户 ${counts[scope][id] ?? 0}` : '可用用户'
   if (loading && nodes.length === 0) return <LoadingState text="加载节点与分组…" />
   if (error && nodes.length === 0) return <ErrorState message={error} onRetry={load} />
 
@@ -224,85 +259,118 @@ export function AdminNodes() {
         </TabsList>
 
         <TabsContent value="nodes" className="space-y-4">
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-            {/* 左侧分组列表（始终展开不折叠） */}
-            <Card className="space-y-3 p-3.5 lg:col-span-4">
-              <div className="text-xs font-semibold">节点分组</div>
-              <div className="space-y-1">
-                <button
-                  type="button"
-                  onClick={() => setSelectedGroup('all')}
-                  aria-pressed={selectedGroup === 'all'}
-                  className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-xs ${
-                    selectedGroup === 'all' ? 'bg-accent font-semibold' : 'hover:bg-muted'
-                  }`}
-                >
-                  <span>全部节点</span>
-                  <span className="tabular-nums text-muted-foreground">{nodes.length}</span>
-                </button>
-                {groups.map((g) => (
-                  <div
-                    key={g.id}
-                    className={`flex items-center justify-between rounded-md px-2.5 py-1.5 text-xs ${
-                      selectedGroup === g.id ? 'bg-accent font-semibold' : 'hover:bg-muted'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      className="min-w-0 flex-1 truncate text-left"
-                      onClick={() => setSelectedGroup(g.id)}
-                      aria-pressed={selectedGroup === g.id}
-                    >
-                      {g.name}
-                    </button>
-                    <Button variant="ghost" size="sm" aria-label={`分组 ${g.name} 的可用用户`} onClick={()=>openAudience('group',g.id,g.name)}>可用用户</Button>
-                    <Button variant="ghost" size="icon" className="h-6 w-6" aria-label={`编辑分组 ${g.name}`} onClick={()=>show('group',g)}><Edit3 className="h-3 w-3"/></Button>
-                    <Button variant="ghost" size="icon" className="h-6 w-6" aria-label={`删除分组 ${g.name}`} onClick={()=>setDeleteTarget({name:g.name,path:'/api/admin/node-groups',id:g.id})}><Trash2 className="h-3 w-3 text-[var(--status-danger)]"/></Button>
-                  </div>
-                ))}
+          <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {[
+              ['全部节点', nodes.length], ['启用节点', nodes.filter(n => n.enabled !== false).length],
+              ['节点分组', groups.length], ['关联入站', new Set(nodes.map(n => n.inbound_tag).filter(Boolean)).size],
+            ].map(([label, value]) => (
+              <Card key={label} className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 px-3 py-2.5">
+                <dt className="text-xs text-muted-foreground">{label}</dt>
+                <dd className="text-lg font-semibold tabular-nums leading-none">{value}</dd>
+              </Card>
+            ))}
+          </dl>
+          <Card className="space-y-2 p-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Input aria-label="搜索节点" placeholder="名称、协议或入口" className="h-8 min-w-0 flex-1 sm:max-w-60" value={query} onChange={e=>setQuery(e.target.value)}/>
+              <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+                <Button variant="outline" size="sm" onClick={()=>show('group')}><Plus size={14}/>添加分组</Button>
+                <Button variant="outline" size="sm" disabled={groups.length < 2} onClick={()=>openOrder('group')}>分组排序</Button>
+                <Button variant="outline" size="sm" disabled={nodes.length < 2} onClick={()=>openOrder()}>全局排序</Button>
+                {selectedGroup !== 'all' && <Button size="sm" variant="outline" disabled={nodes.filter(n=>groupMatches(n, selectedGroup)).length < 2} onClick={()=>openOrder('node',selectedGroup)}>组内节点排序</Button>}
+                <Button variant="outline" size="sm" onClick={()=>show('import')}>批量导入</Button>
+                <Button size="sm" onClick={()=>show('node')}><Plus size={14}/>添加节点</Button>
               </div>
-              <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={()=>show('group')}><Plus size={14}/>添加分组</Button>
-                <Button variant="outline" size="sm" disabled={groups.length<2} onClick={()=>openOrder('group')}>分组排序</Button></div>
-            </Card>
+            </div>
+            <nav aria-label="节点分组" className="flex flex-wrap items-center gap-1.5 border-t border-border pt-2">
+              {[{id:'all' as const,name:'全部节点'}, ...groups].map(g=>(
+                <button key={g.id} type="button" onClick={()=>setSelectedGroup(g.id)} aria-pressed={selectedGroup === g.id}
+                  className={`max-w-full break-words rounded-md border px-2.5 py-1.5 text-xs outline-offset-2 ${selectedGroup === g.id ? 'border-primary/30 bg-primary/10 font-semibold text-primary' : 'border-transparent text-muted-foreground hover:bg-muted hover:text-foreground'}`}>
+                  {g.name}
+                </button>
+              ))}
+            </nav>
+          </Card>
 
-            {/* 右侧节点列表 */}
-            <Card className="p-4 lg:col-span-8">
-              <div className="mb-2 flex flex-wrap items-center gap-2"><Input aria-label="搜索节点" placeholder="名称、协议或入口" className="min-w-0 flex-1 sm:max-w-52" value={query} onChange={e=>setQuery(e.target.value)}/><Button size="sm" onClick={()=>show('node')}><Plus size={14}/>添加节点</Button><Button variant="outline" size="sm" onClick={()=>show('import')}>批量导入</Button><Button variant="outline" size="sm" disabled={nodes.length < 2} onClick={()=>openOrder()}>全局排序</Button>{selectedGroup!=='all'&&<Button size="sm" variant="outline" disabled={nodes.filter(n=>(n.group_ids||[]).includes(selectedGroup)).length<2} onClick={()=>openOrder('node',selectedGroup)}>组内节点排序</Button>}</div>
-              <p className="mb-3 text-xs text-muted-foreground">{selectedGroup === 'all' ? '全部节点' : selectedGroupName} · {visibleNodes.length} 个{selectedGroup === 'all' && displayGroups.length > 1 ? ' · 按分组展示' : ''}</p>
-              {visibleNodes.length === 0 ? (
-                <EmptyState title={query.trim() ? '没有符合条件的节点' : '当前分组下暂无节点'} />
-              ) : (
-                <div className="space-y-3">
-                  {displayGroups.map(group => (
-                    <details key={group.key} open className="group rounded-md border border-border">
-                      <DisclosureSummary className="rounded-md bg-muted/50 px-3 py-2 text-sm font-medium">
-                        <span className="min-w-0 break-words">{group.name}</span>
-                        <Badge variant="outline" className="ml-auto shrink-0 tabular-nums">{group.items.length} 个</Badge>
-                      </DisclosureSummary>
-                      <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,230px),1fr))] gap-2 p-2">
-                        {group.items.map(n => (
-                          <article key={n.id} aria-label={n.name} className="flex min-w-0 flex-col justify-between gap-2 rounded-md border border-border bg-card p-2.5 text-xs">
-                            <div className="space-y-1">
-                              <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
-                                <h3 className="min-w-0 grow break-all text-sm font-semibold">{n.name}</h3>
-                                {n.protocol && <Badge variant="outline">{n.protocol}</Badge>}
-                                <Badge variant={n.enabled !== false ? 'ok' : 'default'}>{n.enabled !== false ? '启用' : '停用'}</Badge>
-                              </div>
-                              {n.server && <p className="break-all font-mono text-muted-foreground">{n.server}{n.port ? ':' + n.port : ''}</p>}
-                            </div>
-                            <div className="flex items-center justify-end gap-1 border-t border-border pt-1.5">
-                              <Button size="sm" variant="ghost" aria-label={`节点 ${n.name} 的可用用户`} onClick={()=>openAudience('node',n.id,n.name)}>可用用户</Button><Button size="sm" variant="outline" onClick={()=>show('node',n)}>编辑</Button>
-                              <Button variant="ghost" size="icon" aria-label={`删除节点 ${n.name}`} onClick={()=>setDeleteTarget({name:n.name,path:'/api/admin/nodes',id:n.id})}><Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]"/></Button>
-                            </div>
-                          </article>
-                        ))}
+          {visibleNodes.length === 0 && selectedGroup === 'all' ? (
+            <EmptyState title={query.trim() ? '没有符合条件的节点' : '当前分组下暂无节点'} />
+          ) : (
+            <div className="space-y-3">
+              {displayGroups.map(group => {
+                const configured = typeof group.key === 'number' ? groupsByID.get(group.key) : undefined
+                const groupSize = configured ? nodes.filter(n => groupMatches(n, configured.id)).length : group.items.length
+                return (
+                  <details key={group.key} open className="rounded-xl border border-border bg-card">
+                    <DisclosureSummary className="rounded-t-xl border-b border-border bg-muted/35 px-3 py-2 text-sm font-semibold">
+                      <span className="min-w-0 break-words">{group.name}</span>
+                      <Badge variant="outline" className="ml-auto shrink-0 tabular-nums">{group.items.length} 个</Badge>
+                    </DisclosureSummary>
+                    {configured && <div className="flex flex-wrap items-center justify-between gap-2 px-3 pt-2">
+                      <span className="min-w-0 text-xs text-muted-foreground">{configured.description}</span>
+                      <div className="ml-auto flex flex-wrap gap-1">
+                        <Button variant="ghost" size="sm" aria-label={`分组 ${configured.name} 的可用用户`} onClick={()=>openAudience('group', configured.id, configured.name)}>{audienceLabel('groups',configured.id)}</Button>
+                        {selectedGroup === 'all' && <Button size="sm" variant="ghost" disabled={groupSize < 2} onClick={()=>openOrder('node', configured.id)}><GripVertical className="size-3.5"/>组内排序</Button>}
+                        <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={`编辑分组 ${configured.name}`} onClick={()=>show('group', configured)}><Edit3 className="size-3.5"/></Button>
+                        <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={`删除分组 ${configured.name}`} onClick={()=>setDeleteTarget({name:configured.name,path:'/api/admin/node-groups',id:configured.id})}><Trash2 className="size-3.5 text-[var(--status-danger)]"/></Button>
                       </div>
-                    </details>
-                  ))}
-                </div>
-              )}
-            </Card>
-          </div>
+                    </div>}
+                    {group.items.length === 0 ? <EmptyState title={query.trim() ? '没有符合条件的节点' : '当前分组下暂无节点'} /> :
+                      <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,300px),1fr))] gap-2.5 p-3">
+                        {group.items.map(n => {
+                          const entry = inboundsByTag.get(n.inbound_tag)
+                          const entryMachine = machinesByID.get(entry?.server_id)
+                          const enabled = n.enabled !== false
+                          const reuse = n.inbound_tag ? inboundUse.get(n.inbound_tag) || 0 : 0
+                          const groupOrder = configured?.id ?? null
+                          return (
+                            <article key={n.id} aria-label={n.name} className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border bg-background p-3 text-xs shadow-sm">
+                              <div className="flex min-w-0 items-start justify-between gap-2">
+                                <h3 className="min-w-0 break-words text-sm font-semibold">{n.name}</h3>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  <Badge variant={enabled ? 'ok' : 'default'}>{enabled ? '启用' : '停用'}</Badge>
+                                  <Switch checked={enabled} disabled={toggling !== null} aria-label={`节点 ${n.name} 启用状态`} onCheckedChange={value => void toggleNode(n, value)}/>
+                                </div>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Badge variant="outline">{n.type === 'external' ? '外部' : '自建'}</Badge>
+                                {n.protocol && <Badge variant="outline">{n.protocol.toUpperCase()}</Badge>}
+                                {n.type === 'self_built' && <>
+                                  <Badge variant={n.output_v4 === false ? 'default' : 'ok'}>IPv4 {n.output_v4 === false ? '关闭' : '开启'}</Badge>
+                                  <Badge variant={n.output_v6 === false ? 'default' : 'ok'}>IPv6 {n.output_v6 === false ? '关闭' : '开启'}</Badge>
+                                </>}
+                                {reuse > 1 && <Badge variant="outline">入口复用 ×{reuse}</Badge>}
+                              </div>
+                              {entry && <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted-foreground">
+                                <span>入站 <strong className="break-all font-medium text-foreground">{entry.tag}</strong></span>
+                                <span>机器 <strong className="font-medium text-foreground">{entryMachine?.name || (entry.server_id ? `服务器 #${entry.server_id}` : '面板本机')}</strong></span>
+                              </div>}
+                              <ol aria-label={n.name + ' 转发路径'} className="flex flex-wrap items-center gap-1.5 rounded-md border border-primary/10 bg-primary/5 p-2">
+                                {trace(n).map((hop, i) => {
+                                  const inbound = inboundsByTag.get(hop)
+                                  const machine = machinesByID.get(inbound?.server_id)
+                                  return <li key={i} className="flex min-w-0 items-center gap-1.5">
+                                    {i > 0 && <ArrowRight className="size-3 shrink-0 text-muted-foreground" aria-hidden="true"/>}
+                                    <span className="min-w-0 break-words"><span className="mr-1 text-muted-foreground">{inbound ? i === 0 ? '入口' : '转发' : ''}</span><strong className="font-medium">{machine?.location || machine?.name || hop}</strong></span>
+                                  </li>
+                                })}
+                              </ol>
+                              <div className="mt-auto flex flex-wrap items-center justify-between gap-1 border-t border-border pt-1.5">
+                                <Button size="sm" variant="ghost" className="px-1.5 text-muted-foreground" disabled={(configured ? groupSize : nodes.length) < 2} onClick={()=>openOrder('node', groupOrder)}><GripVertical className="size-3.5"/>排序</Button>
+                                <div className="ml-auto flex flex-wrap items-center gap-1">
+                                  <Button size="sm" variant="ghost" aria-label={`节点 ${n.name} 的可用用户`} onClick={()=>openAudience('node', n.id, n.name)}>{audienceLabel('nodes', n.id)}</Button>
+                                  <Button size="sm" variant="outline" onClick={()=>show('node', n)}>编辑</Button>
+                                  <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={`删除节点 ${n.name}`} onClick={()=>setDeleteTarget({name:n.name,path:'/api/admin/nodes',id:n.id})}><Trash2 className="size-3.5 text-[var(--status-danger)]"/></Button>
+                                </div>
+                              </div>
+                            </article>
+                          )
+                        })}
+                      </div>}
+                  </details>
+                )
+              })}
+            </div>
+          )}
         </TabsContent>
 
         <TabsContent value="topology" className="space-y-3">
