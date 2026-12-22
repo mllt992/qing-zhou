@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -63,22 +64,50 @@ func (a *API) handleAdminUpdateUserGroup(w http.ResponseWriter, r *http.Request)
 		fail(w, http.StatusBadRequest, "无效的用户组 id")
 		return
 	}
-	var g store.UserGroup
-	if err := json.NewDecoder(r.Body).Decode(&g); err != nil {
+	var req struct {
+		store.UserGroup
+		PackageIDs               []int64 `json:"package_ids"`
+		ExpectedPackageIDs       []int64 `json:"expected_package_ids"`
+		ConfirmedAccessChangeIDs []int64 `json:"confirmed_access_change_ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	if msg := validateUserGroup(&g); msg != "" {
+	if msg := validateUserGroup(&req.UserGroup); msg != "" {
 		fail(w, http.StatusBadRequest, msg)
 		return
 	}
-	g.ID = id
-	if err := a.st.UpdateUserGroup(g); err != nil {
-		fail(w, http.StatusInternalServerError, "更新用户组失败")
+	req.UserGroup.ID = id
+	var edit *store.UserGroupPackageEdit
+	if req.PackageIDs != nil {
+		edit = &store.UserGroupPackageEdit{PackageIDs: req.PackageIDs, ExpectedPackageIDs: req.ExpectedPackageIDs, ConfirmedAccessChangeIDs: req.ConfirmedAccessChangeIDs}
+	} else if req.ExpectedPackageIDs != nil || req.ConfirmedAccessChangeIDs != nil {
+		fail(w, http.StatusBadRequest, "商品绑定快照及确认必须和商品编号一起提交")
 		return
 	}
-	updated, _ := a.st.GetUserGroup(id)
-	ok(w, updated)
+	updated, packageIDs, err := a.st.UpdateUserGroupEdit(req.UserGroup, edit)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrUserGroupNotFound):
+			fail(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, store.ErrInvalidUserGroupPackages):
+			fail(w, http.StatusBadRequest, err.Error())
+		case errors.Is(err, store.ErrUserGroupPackageConflict), errors.Is(err, store.ErrUserGroupPackageAccessConflict):
+			fail(w, http.StatusConflict, err.Error())
+		default:
+			fail(w, http.StatusInternalServerError, "更新用户组失败")
+		}
+		return
+	}
+	if edit == nil {
+		ok(w, updated)
+		return
+	}
+	ok(w, struct {
+		*store.UserGroup
+		PackageIDs []int64 `json:"package_ids"`
+	}{updated, packageIDs})
 }
 
 // DELETE /api/admin/user-groups/{id}[?force=1]

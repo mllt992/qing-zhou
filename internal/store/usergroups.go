@@ -3,6 +3,8 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -65,6 +67,127 @@ func (s *Store) UpdateUserGroup(g UserGroup) error {
 	_, err := s.db.Exec(`UPDATE user_groups SET name=?, description=?, sort_order=? WHERE id=?`,
 		g.Name, g.Description, g.SortOrder, g.ID)
 	return err
+}
+
+// UserGroupPackageEdit replaces the selected group's package associations only.
+type UserGroupPackageEdit struct {
+	PackageIDs               []int64
+	ExpectedPackageIDs       []int64
+	ConfirmedAccessChangeIDs []int64
+}
+
+var (
+	ErrUserGroupNotFound              = errors.New("用户组不存在")
+	ErrInvalidUserGroupPackages       = errors.New("商品编号无效、重复，或缺少原商品绑定快照")
+	ErrUserGroupPackageConflict       = errors.New("商品绑定已变化，请刷新后重试")
+	ErrUserGroupPackageAccessConflict = errors.New("商品的公开或限定购买范围将变化，请刷新并确认后重试")
+)
+
+func checkedGroupPackageIDs(ids []int64) ([]int64, error) {
+	result := make([]int64, len(ids))
+	copy(result, ids)
+	slices.Sort(result)
+	for i, id := range result {
+		if id <= 0 || (i > 0 && result[i-1] == id) {
+			return nil, ErrInvalidUserGroupPackages
+		}
+	}
+	return result, nil
+}
+
+// UpdateUserGroupEdit commits metadata and optional package changes together.
+// SQLite's BEGIN IMMEDIATE in Open serializes the snapshot, risk check and
+// writes against package-side edits and other group editors.
+func (s *Store) UpdateUserGroupEdit(g UserGroup, edit *UserGroupPackageEdit) (*UserGroup, []int64, error) {
+	var desired, expected, confirmed []int64
+	if edit != nil {
+		if edit.PackageIDs == nil || edit.ExpectedPackageIDs == nil {
+			return nil, nil, ErrInvalidUserGroupPackages
+		}
+		var err error
+		if desired, err = checkedGroupPackageIDs(edit.PackageIDs); err != nil {
+			return nil, nil, err
+		}
+		if expected, err = checkedGroupPackageIDs(edit.ExpectedPackageIDs); err != nil {
+			return nil, nil, err
+		}
+		if confirmed, err = checkedGroupPackageIDs(edit.ConfirmedAccessChangeIDs); err != nil {
+			return nil, nil, err
+		}
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+	if err := tx.QueryRow(`SELECT created_at FROM user_groups WHERE id=?`, g.ID).Scan(&g.CreatedAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, ErrUserGroupNotFound
+		}
+		return nil, nil, err
+	}
+	g.Members = 0 // computed separately by the list, as before
+	if edit != nil {
+		current, err := queryInts(tx, `SELECT package_id FROM package_user_groups WHERE group_id=? ORDER BY package_id`, g.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !slices.Equal(current, expected) {
+			return nil, nil, ErrUserGroupPackageConflict
+		}
+		var add, remove, risks []int64
+		for _, id := range desired {
+			var exists int
+			if err := tx.QueryRow(`SELECT 1 FROM packages WHERE id=?`, id).Scan(&exists); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return nil, nil, fmt.Errorf("%w：商品 %d 不存在", ErrInvalidUserGroupPackages, id)
+				}
+				return nil, nil, err
+			}
+			if _, found := slices.BinarySearch(current, id); !found {
+				add = append(add, id)
+			}
+		}
+		for _, id := range current {
+			if _, found := slices.BinarySearch(desired, id); !found {
+				remove = append(remove, id)
+			}
+		}
+		for _, ids := range [][]int64{add, remove} {
+			for _, id := range ids {
+				// Count restrictions outside this group: absence means adding this
+				// group restricts a public package, or removing it makes it public.
+				var other int
+				if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM package_user_groups WHERE package_id=? AND group_id<>?)`, id, g.ID).Scan(&other); err != nil {
+					return nil, nil, err
+				}
+				if other == 0 {
+					risks = append(risks, id)
+				}
+			}
+		}
+		slices.Sort(risks)
+		if !slices.Equal(risks, confirmed) {
+			return nil, nil, ErrUserGroupPackageAccessConflict
+		}
+		for _, id := range remove {
+			if _, err := tx.Exec(`DELETE FROM package_user_groups WHERE package_id=? AND group_id=?`, id, g.ID); err != nil {
+				return nil, nil, err
+			}
+		}
+		for _, id := range add {
+			if _, err := tx.Exec(`INSERT INTO package_user_groups (package_id, group_id) VALUES (?,?)`, id, g.ID); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	if _, err := tx.Exec(`UPDATE user_groups SET name=?, description=?, sort_order=? WHERE id=?`, g.Name, g.Description, g.SortOrder, g.ID); err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	return &g, desired, nil
 }
 
 // DeleteUserGroup drops the group and every reference to it. Note the effect on
