@@ -196,6 +196,11 @@ interface UserGroup {
   member_count?: number
   sort_order?: number
 }
+type GroupProduct = { id: number; name: string; enabled?: boolean; user_group_ids?: number[] }
+const productIdsForGroup = (rows: GroupProduct[], groupId: number) =>
+  rows.filter(p => (p.user_group_ids ?? []).includes(groupId)).map(p => p.id).sort((a,b) => a-b)
+const sameProductIds = (a: number[], b: number[]) =>
+  [...a].sort((x,y) => x-y).join(',') === [...b].sort((x,y) => x-y).join(',')
 type GroupMember = Pick<AdminUser, 'id' | 'username' | 'email'>
 const memberIds = (items: GroupMember[]) => [...new Set(items.map((u) => u.id))].sort((a, b) => a - b)
 const sameMemberIds = (a: GroupMember[], b: GroupMember[]) => memberIds(a).join(',') === memberIds(b).join(',')
@@ -561,6 +566,12 @@ export function AdminUsers() {
   const [groupReadError, setGroupReadError] = useState('')
   const [groupSheet, setGroupSheet] = useState<{ mode: 'edit' | 'members'; group: UserGroup } | null>(null)
   const [groupForm, setGroupForm] = useState({ name: '', description: '', sort_order: 0 })
+  const [groupProducts, setGroupProducts] = useState<GroupProduct[] | null>(null)
+  const [groupProductIds, setGroupProductIds] = useState<number[]>([])
+  const [groupProductError, setGroupProductError] = useState('')
+  const [groupProductRetry, setGroupProductRetry] = useState(0)
+  const [groupProductQuery, setGroupProductQuery] = useState('')
+  const [groupAccessConfirm, setGroupAccessConfirm] = useState(false)
   const [groupDelete, setGroupDelete] = useState<UserGroup | null>(null)
   const [groupBusy, setGroupBusy] = useState(false)
   const groupWriteLock = useRef(false)
@@ -576,6 +587,34 @@ export function AdminUsers() {
   const [memberCandidatePage, setMemberCandidatePage] = useState(1)
   const [memberCandidateRetry, setMemberCandidateRetry] = useState(0)
   const [memberRefresh, setMemberRefresh] = useState(0)
+  const groupEditId = groupSheet?.mode === 'edit' ? groupSheet.group.id : undefined
+  const initialProductIds = groupProducts && groupEditId != null ? productIdsForGroup(groupProducts, groupEditId) : []
+  const groupProductsChanged = groupProducts != null && !sameProductIds(initialProductIds, groupProductIds)
+  const accessChangeProducts = (groupProducts ?? []).filter(p => {
+    const original = initialProductIds.includes(p.id)
+    const selected = groupProductIds.includes(p.id)
+    const count = new Set(p.user_group_ids ?? []).size
+    return (original && !selected && count === 1) || (!original && selected && count === 0)
+  })
+  useEffect(() => {
+    if (groupEditId == null) return
+    const controller = new AbortController()
+    setGroupProducts(null)
+    setGroupProductError('')
+    setGroupAccessConfirm(false)
+    void apiList<GroupProduct>('/api/admin/packages', { signal: controller.signal }).then(rows => {
+      if (controller.signal.aborted) return
+      if (rows.some(p => !Number.isSafeInteger(p.id) || p.id <= 0 ||
+        (p.user_group_ids != null && (!Array.isArray(p.user_group_ids) || p.user_group_ids.some(g => !Number.isSafeInteger(g) || g <= 0))))) {
+        throw new Error('商品关联数据无效，无法安全编辑')
+      }
+      setGroupProducts(rows)
+      setGroupProductIds(productIdsForGroup(rows, groupEditId))
+    }).catch((e: unknown) => {
+      if (!controller.signal.aborted) setGroupProductError(e instanceof Error ? e.message : '读取商品列表失败')
+    })
+    return () => controller.abort()
+  }, [groupEditId, groupProductRetry])
   const groupMemberId = groupSheet?.mode === 'members' ? groupSheet.group.id : undefined
   const confirmedMemberIds = new Set(membersDraft.map((m) => m.id))
   const savedMemberIds = new Set(membersBefore?.map((m) => m.id))
@@ -667,6 +706,11 @@ export function AdminUsers() {
     setMembersDraft([])
     setMemberConfirm(false)
     stopAddingMembers()
+    setGroupProducts(null)
+    setGroupProductIds([])
+    setGroupProductQuery('')
+    setGroupProductError('')
+    setGroupAccessConfirm(false)
     setGroupForm({ name: group.name, description: group.description || '', sort_order: group.sort_order ?? 0 })
     setGroupSheet({ mode, group })
   }
@@ -681,14 +725,37 @@ export function AdminUsers() {
     finally { groupWriteLock.current = false; setGroupBusy(false) }
   }
   const submitGroupEdit = () => {
-    if (groupSheet?.mode !== 'edit' || !groupForm.name.trim() || !Number.isSafeInteger(groupForm.sort_order)) return
+    if (groupSheet?.mode !== 'edit' || !groupForm.name.trim() || !Number.isSafeInteger(groupForm.sort_order) || (accessChangeProducts.length > 0 && !groupAccessConfirm)) return
     const id = groupSheet.group.id
     void runGroupWrite(async () => {
-      const updated = await apiPut<UserGroup>(`/api/admin/user-groups/${id}`, { name: groupForm.name.trim(), description: groupForm.description.trim(), sort_order: groupForm.sort_order })
+      const body = {
+        name: groupForm.name.trim(), description: groupForm.description.trim(), sort_order: groupForm.sort_order,
+        ...(groupProductsChanged ? {
+          package_ids: groupProductIds,
+          expected_package_ids: initialProductIds,
+          confirmed_access_change_ids: accessChangeProducts.map(p => p.id),
+        } : {}),
+      }
+      const updated = await apiPut<UserGroup & { package_ids?: number[] }>(`/api/admin/user-groups/${id}`, body)
       if (!updated || updated.id !== id) throw new Error('分组接口未返回已保存的记录，请刷新核对。')
+      if (groupProductsChanged && (!Array.isArray(updated.package_ids) || !sameProductIds(updated.package_ids, groupProductIds))) {
+        throw new Error('专属商品保存响应与选择不一致，请刷新核对。')
+      }
       setGroups((old) => old.map((g) => g.id === id ? { ...g, ...updated, members: g.members } : g))
+      if (groupProductsChanged) {
+        try { setPackages(await apiList<GroupProduct>('/api/admin/packages')) }
+        catch {
+          // The server confirmed the transaction. Preserve other group bindings
+          // in the current view; explicitly surface the stale refresh.
+          setPackages(old => old.map(p => {
+            const others = (p.user_group_ids ?? []).filter((g: number) => g !== id)
+            return { ...p, user_group_ids: groupProductIds.includes(p.id) ? [...others, id] : others }
+          }))
+          toast.error('分组已保存，商品列表刷新失败，请手动刷新核对')
+        }
+      }
       setGroupSheet(null)
-      toast.success('分组资料已保存')
+      toast.success(groupProductsChanged ? '分组资料及专属商品已保存' : '分组资料已保存')
     })
   }
   const submitGroupMembers = () => {
@@ -1529,16 +1596,51 @@ export function AdminUsers() {
         <SheetContent size="md">
           <SheetHeader backLabel={memberAdding ? '返回组员管理' : undefined} onBack={memberAdding ? stopAddingMembers : undefined}>
             <SheetTitle>{groupSheet?.mode === 'edit' ? '编辑分组' : memberAdding ? '添加组员' : '组员管理'} · {groupSheet?.group.name}</SheetTitle>
-            <SheetDescription>{groupSheet?.mode === 'edit' ? '更新此组的名称和说明，不改变成员。' : '成员关系只影响这个组的专属商品购买资格。'}</SheetDescription>
+            <SheetDescription>{groupSheet?.mode === 'edit' ? '更新分组资料和专属商品，不改变组员或其他分组。' : '成员关系只影响这个组的专属商品购买资格。'}</SheetDescription>
           </SheetHeader>
           {groupSheet?.mode === 'edit' ? <>
             <SheetBody className="space-y-3">
-              <div><Label htmlFor="edit-group-name">分组名称</Label><Input id="edit-group-name" value={groupForm.name} maxLength={64} disabled={groupBusy} onChange={(e) => setGroupForm((g) => ({ ...g, name: e.target.value }))} /></div>
-              <div><Label htmlFor="edit-group-description">分组说明</Label><Input id="edit-group-description" value={groupForm.description} disabled={groupBusy} onChange={(e) => setGroupForm((g) => ({ ...g, description: e.target.value }))} /></div>
-              <div><Label htmlFor="edit-group-sort">排序</Label><Input id="edit-group-sort" type="number" step="1" value={Number.isSafeInteger(groupForm.sort_order) ? groupForm.sort_order : ''} disabled={groupBusy} onChange={e => setGroupForm(g => ({ ...g, sort_order: e.target.value ? Number(e.target.value) : NaN }))} /></div>
+              <div className="grid gap-2"><Label className="leading-normal" htmlFor="edit-group-name">分组名称</Label><Input id="edit-group-name" value={groupForm.name} maxLength={64} disabled={groupBusy} onChange={(e) => setGroupForm((g) => ({ ...g, name: e.target.value }))} /></div>
+              <div className="grid gap-2"><Label className="leading-normal" htmlFor="edit-group-description">分组说明</Label><Input id="edit-group-description" value={groupForm.description} disabled={groupBusy} onChange={(e) => setGroupForm((g) => ({ ...g, description: e.target.value }))} /></div>
+              <div className="grid gap-2"><Label className="leading-normal" htmlFor="edit-group-sort">排序</Label><Input id="edit-group-sort" type="number" step="1" value={Number.isSafeInteger(groupForm.sort_order) ? groupForm.sort_order : ''} disabled={groupBusy} onChange={e => setGroupForm(g => ({ ...g, sort_order: e.target.value ? Number(e.target.value) : NaN }))} /></div>
+              <section aria-label="专属商品" className="grid gap-3 border-t border-border pt-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold">专属商品</h3>
+                  {groupProducts && <Badge variant="outline">已选 {groupProductIds.length} 项</Badge>}
+                </div>
+                {groupProductError ? <ErrorState message={groupProductError} onRetry={() => setGroupProductRetry(i => i+1)} /> :
+                  !groupProducts ? <LoadingState text="读取商品…" /> :
+                  <div className="grid gap-2">
+                    <div className="grid gap-2"><Label className="leading-normal" htmlFor="edit-group-product-search">搜索商品</Label>
+                      <Input id="edit-group-product-search" value={groupProductQuery} onChange={e => setGroupProductQuery(e.target.value)} placeholder="搜索商品名称" disabled={groupBusy} />
+                    </div>
+                    <div className="max-h-64 min-w-0 overflow-y-auto rounded-lg border border-border">
+                      {groupProducts.filter(p => p.name.toLowerCase().includes(groupProductQuery.trim().toLowerCase())).map(p => {
+                        const selected = groupProductIds.includes(p.id)
+                        const others = (p.user_group_ids ?? []).filter(g => g !== groupEditId)
+                        return <div key={p.id} className="flex min-w-0 items-start gap-2 border-b border-border p-2.5 last:border-0">
+                          <Checkbox id={`edit-group-product-${p.id}`} checked={selected} disabled={groupBusy} onCheckedChange={value => {
+                            setGroupProductIds(old => value === true ? [...new Set([...old, p.id])] : old.filter(id => id !== p.id))
+                            setGroupAccessConfirm(false)
+                          }} />
+                          <Label htmlFor={`edit-group-product-${p.id}`} className="min-w-0 flex-1 cursor-pointer leading-normal">
+                            <span className="block break-words font-medium">{p.name}</span>
+                            <span className="mt-1 block text-muted-foreground">{p.enabled === false ? '已下架 · ' : ''}{others.length ? `其他 ${others.length} 个用户组也可购` : initialProductIds.includes(p.id) ? '仅当前分组可购' : '公开商品'}</span>
+                          </Label>
+                        </div>
+                      })}
+                      {!groupProducts.some(p => p.name.toLowerCase().includes(groupProductQuery.trim().toLowerCase())) && <p className="p-3 text-xs text-muted-foreground">暂无匹配商品</p>}
+                    </div>
+                    {accessChangeProducts.length > 0 && <div className="grid gap-2 rounded-md border border-border p-3 text-xs">
+                      <p className="font-semibold">购买范围将发生变化</p>
+                      <ul className="grid gap-1">{accessChangeProducts.map(p => <li key={p.id}>{p.name}：{groupProductIds.includes(p.id) ? '从公开商品变为本组专属' : '移除最后一个限制后将向所有用户开放'}</li>)}</ul>
+                      <div className="flex items-start gap-2"><Checkbox id="confirm-group-product-access" checked={groupAccessConfirm} disabled={groupBusy} onCheckedChange={v => setGroupAccessConfirm(v === true)} /><Label htmlFor="confirm-group-product-access" className="leading-normal">我确认以上商品的购买权限变化</Label></div>
+                    </div>}
+                  </div>}
+              </section>
               {groupError && <p role="alert">{groupError}</p>}
             </SheetBody>
-            <SheetFooter><Button size="sm" variant="outline" disabled={groupBusy} onClick={closeGroup}>返回分组列表</Button><Button size="sm" disabled={groupBusy || !groupForm.name.trim() || !Number.isSafeInteger(groupForm.sort_order)} onClick={submitGroupEdit}>保存分组</Button></SheetFooter>
+            <SheetFooter><Button size="sm" variant="outline" disabled={groupBusy} onClick={closeGroup}>返回分组列表</Button><Button size="sm" disabled={groupBusy || !groupForm.name.trim() || !Number.isSafeInteger(groupForm.sort_order) || (accessChangeProducts.length > 0 && !groupAccessConfirm)} onClick={submitGroupEdit}>保存分组</Button></SheetFooter>
           </> : groupSheet?.mode === 'members' && <>
             <SheetBody className="space-y-3">
               {groupError && <p role="alert">{groupError}</p>}
@@ -1678,8 +1780,8 @@ export function AdminUsers() {
                       {editManual?.baseline ? <>
                         <label className="flex items-center gap-2"><input type="checkbox" checked={editDraft.manualEnabled} onChange={e => updateEdit({ manualEnabled: e.target.checked })} />启用手动额度</label>
                         {editDraft.manualEnabled && <div className="grid gap-2 sm:grid-cols-2">
-                          <div><Label htmlFor="edit-user-manual-traffic">额度（GiB）</Label><Input id="edit-user-manual-traffic" type="number" step="any" min="0" value={editDraft.manualTraffic} onChange={e => updateEdit({ manualTraffic: e.target.value })} /></div>
-                          <div><Label htmlFor="edit-user-manual-expiry">到期（留空永久）</Label><Input id="edit-user-manual-expiry" type="datetime-local" step="1" value={editDraft.manualExpiry} onChange={e => updateEdit({ manualExpiry: e.target.value })} /></div>
+                          <div className="grid gap-2"><Label className="leading-normal" htmlFor="edit-user-manual-traffic">额度（GiB）</Label><Input id="edit-user-manual-traffic" type="number" step="any" min="0" value={editDraft.manualTraffic} onChange={e => updateEdit({ manualTraffic: e.target.value })} /></div>
+                          <div className="grid gap-2"><Label className="leading-normal" htmlFor="edit-user-manual-expiry">到期（留空永久）</Label><Input id="edit-user-manual-expiry" type="datetime-local" step="1" value={editDraft.manualExpiry} onChange={e => updateEdit({ manualExpiry: e.target.value })} /></div>
                         </div>}
                       </> : !editManual?.error && <p role="status">读取现有额度…</p>}
                     </fieldset>
