@@ -33,7 +33,7 @@ curl -fsSL https://<你的面板域名>/install-singbox.sh | bash
 本机落地用脚本输出的默认值即可（`QZ_SINGBOX_*`）；远程落地在面板「服务器」新增并填写。
 
 ## 探针监控（可选，每台服务器）
-探针 `qingzhou-probe` 上报 CPU/内存/磁盘/负载，安装命令在面板「监控管理」页获取。
+探针 `qingzhou-probe` 上报 CPU/内存/磁盘/负载。在面板「服务器」对远程机器点「安装探针」，或一键升级已过期的探针。手工安装仍可用 `bash <(curl -sL <面板地址>/api/monitor/install.sh) <探针Token>`，令牌不要写入公开位置。
 
 > **注意**：探针二进制由面板托管下载（`/api/monitor/agent/linux-<arch>`），从 `QZ_PROBE_DIR`
 > 指定的目录读取，默认相对路径 `cmd/probe/dist`。二进制部署时该相对目录通常不存在，探针安装会
