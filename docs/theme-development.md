@@ -1,6 +1,6 @@
 # 轻舟前端主题包开发指南
 
-轻舟（QingZhou）内置稳定的 Vue 3 默认前端，同时支持管理员通过「系统设置 → 外观主题」在线安装官方主题或离线上传 `.zip` 主题包，实现多套前端共存、管理员个人 Cookie 试用、全站切换、一键回滚与 `/_qz/recovery` 独立恢复。
+轻舟（QingZhou）内置 React 工作台，同时支持管理员通过「系统管理 → 外观主题」在线安装官方主题或离线上传 `.zip` 主题包，实现多套前端共存、管理员个人 Cookie 试用、全站切换、一键回滚与 `/_qz/recovery` 独立恢复。`vue` 与 `builtin-vue` 是选择这套内嵌前端的保留标识。
 
 本文面向希望为轻舟制作自定义主题包（如 React / Vue / Svelte / Solid 等任意静态 SPA）的开发者。
 
@@ -129,7 +129,7 @@ export default defineConfig({
 - `GET /api/admin/themes/install-status` — 轮询下载安装状态
 - `POST /api/admin/themes/trial` / `DELETE /api/admin/themes/trial` — 开启或退出管理员个人试用 Cookie（2 小时有效，仅影响当前浏览器）
 - `POST /api/admin/themes/activate` — 设为全站默认主题
-- `POST /api/admin/themes/rollback` — 回滚到上一个主题或内置默认 Vue 主题
+- `POST /api/admin/themes/rollback` — 回滚到上一个主题或内嵌 React 工作台
 - `DELETE /api/admin/themes/{id}/{version}` — 删除未启用且非回滚目标的已安装版本
 
 ### 信任与二次确认
@@ -148,15 +148,17 @@ export default defineConfig({
 3. **应急恢复**：链接到 `window.__QZ_THEME__.recoveryUrl`（固定为 `/_qz/recovery`）。
 4. **试用到期**：`trialExp` 是 Unix 秒。在该时刻之后数秒整页刷新，服务端会丢掉过期 Cookie 并恢复默认前端。到期后不要继续显示「约 1 分钟后自动恢复」。
 
-内置 Vue 在「试用的主题文件缺失」或 `QZ_THEME=builtin` 且浏览器仍带着试用 Cookie 时，会把同一份 `window.__QZ_THEME__` 注入自己的 HTML，因此自带同样的试用条，并按 `trialExp` 自动刷新。外部主题替换了整页，必须自己实现上述行为，否则管理员只能靠 `/_qz/recovery` 或服务器上的 `QZ_THEME=builtin` / `qingzhou theme reset` 退出。`qingzhou theme reset` 会清空回滚目标，正在运行的面板下一次请求即回到内置 Vue，不必为此再重启。
+内嵌 React 在「试用的主题文件缺失」或 `QZ_THEME=builtin` 且浏览器仍带着试用 Cookie 时，会把同一份 `window.__QZ_THEME__` 注入自己的 HTML，因此自带同样的试用条，并按 `trialExp` 自动刷新。外部主题替换了整页，必须自己实现上述行为，否则管理员只能靠 `/_qz/recovery` 或服务器上的 `QZ_THEME=builtin` / `qingzhou theme reset` 退出。`qingzhou theme reset` 会清空回滚目标，正在运行的面板下一次请求即回到内嵌 React，不必为此再重启。
 
 试用 Cookie 绑定开启试用时的管理员会话。退出登录后 Cookie 会被清除，旧 Cookie 即使被重放也不会再生效。
 
-### 全量 31 个路由清单
+### 内置工作台路由
 
-- **公开页面**：`/`（探针监控首页）、`/#/oauth2/callback`
-- **用户控制台**：`/#/dashboard`、`/#/sub`、`/#/shop`、`/#/orders`、`/#/points`、`/#/notices`、`/#/help`、`/#/account`
-- **管理后台**：`/#/admin`、`/#/admin/monitor`、`/#/admin/monitor/:id`、`/#/admin/servers`、`/#/admin/nodes`、`/#/admin/singbox`、`/#/admin/setup`、`/#/admin/certs`、`/#/admin/users`、`/#/admin/user-groups`、`/#/admin/reg-codes`、`/#/admin/packages`、`/#/admin/orders`、`/#/admin/point-codes`、`/#/admin/announcements`、`/#/admin/manual-notifications`、`/#/admin/help`、`/#/admin/settings`、`/#/admin/update`、`/#/admin/api-tokens`、`/#/admin/upstreams`
+内置前端使用 Hash 路由。下面与 `frontend/src/App.tsx` 一致；同一页面的多个路径都要能打开。
+
+- **公开页面**：`/`（访客首页）、`/#/oauth2/callback`
+- **用户工作台**：`/#/dashboard`、`/#/sub`、`/#/routing`、`/#/shop`、`/#/orders`、`/#/points`、`/#/notices`、`/#/tickets`、`/#/help`、`/#/account`
+- **管理工作台**：`/#/admin`、`/#/admin/users`、`/#/admin/user-groups`、`/#/admin/packages`、`/#/admin/codes`、`/#/admin/point-codes`、`/#/admin/reg-codes`、`/#/admin/orders`、`/#/admin/refunds`、`/#/admin/routing`、`/#/admin/servers`、`/#/admin/monitor`、`/#/admin/monitor/:id`、`/#/admin/singbox`、`/#/admin/nodes`、`/#/admin/certs`、`/#/admin/setup`、`/#/admin/content`、`/#/admin/announcements`、`/#/admin/manual-notifications`、`/#/admin/tickets`、`/#/admin/help`、`/#/admin/settings`、`/#/admin/api-tokens`、`/#/admin/upstreams`、`/#/admin/update`
 
 ---
 
@@ -183,7 +185,7 @@ node scripts/verify-theme.mjs ./dist/my-theme-1.0.0.zip --strict
 1. `node scripts/verify-theme.mjs <zip> --strict` 零错误、零警告通过；
 2. 在轻舟后台上传该 ZIP 并开启「仅我试用」，验证访客/无痕窗口仍显示原主题；
 3. 核验公开页、登录/OAuth2、用户订阅与管理后台核心页面无控制台报错、无资源 404；
-4. 切换全站默认后，确认旧页面标签页仍可正常懒加载，且可通过后台回滚与 `/_qz/recovery` 恢复至内置 Vue 主题；
+4. 切换全站默认后，确认旧页面标签页仍可正常懒加载，且可通过后台回滚与 `/_qz/recovery` 恢复至内嵌 React；
 5. 向 `themes/catalog.json` 提交 PR，填写稳定的 Release `downloadUrl` 与精确 `sha256` 摘要。不要在 PR 里提交新的 `themes/catalog.json.sig`：私钥只在 CI 的 `RELEASE_SIGNING_KEY` 里，合并到 `main` 后会自动签名。
 
 ---
@@ -242,7 +244,7 @@ QZ_SIGNING_KEY=<base64 私钥> go run ./tools/sign themes/catalog.json
 
 拉取目录和主题包时会使用环境变量 `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY`。直连仍然拒绝回环、私网、链路本地和 CGNAT 地址；若目标应走代理，则连接你配置的代理地址（包括本机或局域网代理），方便在需要代理才能访问 GitHub 的网络里安装主题。
 
-源码构建和 Docker 镜像使用上面的默认目录公钥，官方目录在 `.sig` 有效时算已验证。把 `CatalogPublicKey` 用 `-X` 设成空字符串后，任何目录都不会被当成已验证。已经在用内置 Vue、没有安装主题的实例不受影响。
+源码构建和 Docker 镜像使用上面的默认目录公钥，官方目录在 `.sig` 有效时算已验证。把 `CatalogPublicKey` 用 `-X` 设成空字符串后，任何目录都不会被当成已验证。已经在用内嵌 React、没有安装主题的实例不受影响。
 
 ## 7. 应急恢复 (`/_qz/recovery`)
 
@@ -252,12 +254,12 @@ QZ_SIGNING_KEY=<base64 私钥> go run ./tools/sign themes/catalog.json
 https://你的面板域名/_qz/recovery
 ```
 
-该页面由 Go 服务端直接渲染，零外部资源依赖；输入管理员账号密码即可一键「退出试用」「回滚上一版本」或「恢复默认内置 Vue 主题」。
+该页面由 Go 服务端直接渲染，零外部资源依赖；输入管理员账号密码即可一键「退出当前浏览器试用」「回滚到上一版本主题」，或点「恢复全站为内置默认（Vue 3）」回到编进二进制的 React 工作台。
 
 只使用 OIDC、数据库里密码为 `!oauth2` 的管理员没有本地密码，这个页面无法验证身份。此时在服务器上：
 
 ```bash
-# 立刻强制内置 Vue（同时忽略 QZ_WEB_DIR），重启后生效
+# 立刻强制内嵌 React（同时忽略 QZ_WEB_DIR），重启后生效
 # 在 qingzhou.env 中加入：
 QZ_THEME=builtin
 
