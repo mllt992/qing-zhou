@@ -103,7 +103,7 @@ func (a *API) publicBase(r *http.Request) string {
 	// could set X-Forwarded-Host to poison the password-reset / verify links that
 	// are emailed to a victim (→ account takeover). Set QZ_PUBLIC_BASE or the
 	// 访问地址 setting to pin it.
-	if peerTrusted(r) {
+	if a.peerTrusted(r) {
 		if xf := r.Header.Get("X-Forwarded-Proto"); xf != "" {
 			scheme = xf
 		}

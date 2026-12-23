@@ -561,9 +561,56 @@ func (a *API) handleAdminAssignPlan(w http.ResponseWriter, r *http.Request) {
 	ok(w, a.adminUserViewLoadGroups(out))
 }
 
-// GET /api/admin/users?q=
+// GET /api/admin/users?q=&page=&page_size=&stat=&group_id=&sort=&dir=
+// Bare requests without page/paginated return the legacy []J array (top 200).
+// Requests with ?page= or ?paginated=1 search/filter ALL users in SQL and
+// bulk-load groups/buckets only for the current page.
 func (a *API) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
-	users, err := a.st.ListUsers(r.URL.Query().Get("q"), 200)
+	q := r.URL.Query()
+	paginated := q.Get("page") != "" || q.Get("paginated") == "1"
+	win := a.st.UserOnlineWindowSec()
+
+	var users []*store.User
+	var total int
+	var counts map[string]int
+	var page, pageSize int
+	var err error
+
+	if paginated {
+		page = int(atoi(q.Get("page")))
+		if page < 1 {
+			page = 1
+		}
+		pageSize = int(atoi(q.Get("page_size")))
+		if pageSize <= 0 {
+			pageSize = 20
+		}
+		if pageSize > 200 {
+			pageSize = 200
+		}
+		var groupID int64
+		switch rawGroup := strings.TrimSpace(q.Get("group_id")); rawGroup {
+		case "", "all":
+			groupID = 0
+		case "none", "-1":
+			groupID = -1
+		default:
+			groupID = int64(atoi(rawGroup))
+		}
+		desc := !strings.EqualFold(q.Get("dir"), "asc")
+		users, total, counts, err = a.st.ListUsersPage(store.AdminUserFilter{
+			Query:           q.Get("q"),
+			Stat:            q.Get("stat"),
+			GroupID:         groupID,
+			Sort:            q.Get("sort"),
+			Desc:            desc,
+			Limit:           pageSize,
+			Offset:          (page - 1) * pageSize,
+			OnlineWindowSec: win,
+		})
+	} else {
+		users, err = a.st.ListUsers(q.Get("q"), 200)
+	}
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "读取用户失败")
 		return
@@ -589,7 +636,6 @@ func (a *API) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
 	if kind, _ := r.Context().Value(ctxAuthKind).(string); kind != "api_token" {
 		telegramBound, _ = a.st.TelegramBoundUserIDs(ids) // nil on failure means unknown; omit the indicator
 	}
-	win := a.st.UserOnlineWindowSec()
 	out := make([]J, 0, len(users))
 	for _, u := range users {
 		// A user with no buckets still gets a (zero) roll-up: "holds nothing" is a
@@ -603,6 +649,16 @@ func (a *API) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
 			view["telegram_bot_bound"] = telegramBound[u.ID]
 		}
 		out = append(out, view)
+	}
+	if paginated {
+		ok(w, J{
+			"items":     out,
+			"total":     total,
+			"page":      page,
+			"page_size": pageSize,
+			"counts":    counts,
+		})
+		return
 	}
 	ok(w, out)
 }

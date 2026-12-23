@@ -49,7 +49,7 @@ func (a *API) handleThemeRecoveryAction(w http.ResponseWriter, r *http.Request) 
 	}
 	result := "bad_request"
 	defer func() {
-		log.Printf("audit: theme_recovery user=%q ip=%s action=%s result=%s", req.Username, clientIP(r), req.Action, result)
+		log.Printf("audit: theme_recovery user=%q ip=%s action=%s result=%s", req.Username, a.clientIP(r), req.Action, result)
 	}()
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

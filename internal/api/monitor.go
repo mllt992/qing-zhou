@@ -1230,14 +1230,65 @@ func (a *API) handleMonitorPublic(w http.ResponseWriter, r *http.Request) {
 
 // ---- Background tasks ----
 
-// StartMonitorTasks starts the periodic probe alert checker and metrics pruner.
+const (
+	minAlertCheckInterval = 30 * time.Second
+	maxAlertCheckInterval = 5 * time.Minute
+)
+
+// alertCheckInterval returns how often probe/resource alerts are evaluated.
+// Decoupled from the hourly DB pruning loop so consecutive-streak debouncing
+// (default 2 checks) fires within minutes instead of waiting 1-2 hours.
+func alertCheckInterval(st *store.Store) time.Duration {
+	d := intervalcfg.Probe(st)
+	if d < minAlertCheckInterval {
+		return minAlertCheckInterval
+	}
+	if d > maxAlertCheckInterval {
+		return maxAlertCheckInterval
+	}
+	return d
+}
+
+// runAlertCheckPass runs one lightweight probe/resource/restart alert sweep.
+func (a *API) runAlertCheckPass(now time.Time) {
+	if err := a.st.CheckProbeAlerts(); err != nil {
+		log.Printf("probe alert check: %v", err)
+	}
+	a.sweepDeviceNotifications(now)
+	// Prune old restart samples. Open circuits remain latched until a
+	// successful administrator-forced apply explicitly recovers them.
+	a.sweepRestartAlerts()
+}
+
+// StartMonitorTasks starts the fast probe alert checker and the hourly metrics pruner.
 func (a *API) StartMonitorTasks(ctx context.Context) {
 	a.StartLocalMetrics(ctx)
 	a.StartRestartWatch(ctx)
+
+	// Fast alert evaluation loop: tracks probe cadence (clamped to 30s..5m) so
+	// offline/CPU/memory/disk alerts with streak debouncing respond promptly.
 	go func() {
-		// Run soon after boot, then hourly. The initial delay gives the local
-		// sampler and Telegram bot time to settle without postponing a warning for
-		// a full hour after a restart.
+		initial := alertCheckInterval(a.st)
+		if initial > time.Minute {
+			initial = time.Minute
+		}
+		t := time.NewTimer(initial)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-a.alertIntervalCh:
+				resetAPITimer(t, alertCheckInterval(a.st))
+			case <-t.C:
+				a.runAlertCheckPass(time.Now())
+				t.Reset(alertCheckInterval(a.st))
+			}
+		}
+	}()
+
+	// Hourly retention / pruning maintenance loop: isolated from alert timing.
+	go func() {
 		t := time.NewTimer(1 * time.Minute)
 		defer t.Stop()
 		for {
@@ -1245,13 +1296,6 @@ func (a *API) StartMonitorTasks(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				if err := a.st.CheckProbeAlerts(); err != nil {
-					log.Printf("probe alert check: %v", err)
-				}
-				a.sweepDeviceNotifications(time.Now())
-				// Prune old restart samples. Open circuits remain latched until a
-				// successful administrator-forced apply explicitly recovers them.
-				a.sweepRestartAlerts()
 				// Keep enough data for a complete calendar month even on day 31.
 				if err := a.st.PruneMetrics(35); err != nil {
 					log.Printf("metrics prune: %v", err)
@@ -1261,14 +1305,18 @@ func (a *API) StartMonitorTasks(ctx context.Context) {
 				// an admin happened to open the overview page, so on an unattended
 				// panel the table grew without bound (DB bloat, slow daily-traffic
 				// GROUP BYs, ever-costlier WAL checkpoints).
-				if err := a.st.PruneTrafficLedger(time.Now()); err != nil {
+				now := time.Now()
+				if err := a.st.PruneTrafficLedger(now); err != nil {
 					log.Printf("traffic ledger prune: %v", err)
 				}
 				if err := a.st.PruneTrafficSamples(35); err != nil {
 					log.Printf("traffic samples prune: %v", err)
 				}
-				if err := a.st.PruneDeviceNotifyState(time.Now().AddDate(-2, 0, 0).Unix()); err != nil {
+				if err := a.st.PruneDeviceNotifyState(now.AddDate(-2, 0, 0).Unix()); err != nil {
 					log.Printf("device notify prune: %v", err)
+				}
+				if err := a.st.PruneMCPAuditLogs(now); err != nil {
+					log.Printf("mcp audit prune: %v", err)
 				}
 				t.Reset(time.Hour)
 			}

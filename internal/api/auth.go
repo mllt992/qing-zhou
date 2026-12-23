@@ -34,11 +34,19 @@ const (
 // proxy) are only honored when the direct peer is a trusted proxy; otherwise the
 // real socket peer is used so an untrusted client cannot spoof its IP.
 func clientIP(r *http.Request) string {
+	return clientIPWithTrust(r, peerTrusted(r))
+}
+
+func (a *API) clientIP(r *http.Request) string {
+	return clientIPWithTrust(r, a.peerTrusted(r))
+}
+
+func clientIPWithTrust(r *http.Request, trusted bool) string {
 	peer := r.RemoteAddr
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		peer = host
 	}
-	if peerTrusted(r) {
+	if trusted {
 		if xr := strings.TrimSpace(r.Header.Get("X-Real-IP")); xr != "" {
 			return xr
 		}
@@ -62,7 +70,7 @@ func (a *API) issueLoginWithSecurity(w http.ResponseWriter, r *http.Request, u *
 	if err != nil {
 		return "", err
 	}
-	if err := a.st.CreateSession(u.ID, jti, clientIP(r), r.UserAgent()); err != nil {
+	if err := a.st.CreateSession(u.ID, jti, a.clientIP(r), r.UserAgent()); err != nil {
 		return "", err
 	}
 	tok, err := auth.Issue(a.secret, u.ID, u.Role, jti, tokenTTL)

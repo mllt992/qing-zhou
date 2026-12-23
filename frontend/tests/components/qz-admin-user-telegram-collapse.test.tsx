@@ -14,7 +14,7 @@ it('shows the linked bot icon beside the login account, and folds each group wit
     { id: 3, username: '未分组账号', group_ids: [] },
   ].map(user => ({ ...user, role: 'user', status: 'active', points: 0 }))
   vi.stubGlobal('fetch', vi.fn(async (path: string) => new Response(JSON.stringify({ code: 0, data:
-    path === '/api/admin/users' ? users : path === '/api/admin/user-groups' ? [{ id: 10, name: '甲组' }, { id: 20, name: '乙组' }] : []
+    path.split('?')[0] === '/api/admin/users' ? users : path === '/api/admin/user-groups' ? [{ id: 10, name: '甲组' }, { id: 20, name: '乙组' }] : []
   }), { status: 200 })))
   render(<MemoryRouter><ToastProvider><AdminUsers /></ToastProvider></MemoryRouter>)
 

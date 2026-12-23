@@ -642,8 +642,8 @@ func renderHosted(set store.HostedRuleSet, ext string) ([]byte, string) {
 		if set.Opaque {
 			return nil, ""
 		}
-		if set.Content != "" {
-			return []byte(set.Content), "application/json; charset=utf-8"
+		if raw := singboxSourceRuleSet(set.Document); len(raw) > 0 {
+			return raw, "application/json; charset=utf-8"
 		}
 		return nil, ""
 	case "yaml", "yml":
@@ -655,51 +655,230 @@ func renderHosted(set store.HostedRuleSet, ext string) ([]byte, string) {
 		if set.Opaque {
 			return nil, ""
 		}
-		var b bytes.Buffer
-		for _, sample := range routing.Flatten(set.Document) {
-			b.WriteString(sample.Value)
-			b.WriteByte('\n')
-		}
-		return b.Bytes(), "text/plain; charset=utf-8"
+		return []byte(surgeRuleSet(set.Document)), "text/plain; charset=utf-8"
 	default:
 		return nil, ""
 	}
+}
+
+func singboxSourceRuleSet(doc routing.Document) []byte {
+	var dom, domSuffix, domKeyword, domRegex, ipCIDR, portRange, network []string
+	var ports []int
+	var extraRules []any
+	for _, r := range doc.Rules {
+		if r.Type == "logical" || r.Invert {
+			if obj := headlessRuleJSON(r); obj != nil {
+				extraRules = append(extraRules, obj)
+			}
+			continue
+		}
+		// Only group single-family plain rules; keep multi-field rules intact.
+		families := 0
+		if len(r.Domain)+len(r.DomainSuffix)+len(r.DomainKeyword)+len(r.DomainRegex) > 0 {
+			families++
+		}
+		if len(r.IPCIDR) > 0 {
+			families++
+		}
+		if len(r.Port) > 0 {
+			families++
+		}
+		if len(r.PortRange) > 0 {
+			families++
+		}
+		if len(r.Network) > 0 {
+			families++
+		}
+		if families > 1 {
+			if obj := headlessRuleJSON(r); obj != nil {
+				extraRules = append(extraRules, obj)
+			}
+			continue
+		}
+		dom = append(dom, r.Domain...)
+		domSuffix = append(domSuffix, r.DomainSuffix...)
+		domKeyword = append(domKeyword, r.DomainKeyword...)
+		domRegex = append(domRegex, r.DomainRegex...)
+		ipCIDR = append(ipCIDR, r.IPCIDR...)
+		ports = append(ports, r.Port...)
+		portRange = append(portRange, r.PortRange...)
+		network = append(network, r.Network...)
+	}
+	var rules []any
+	domObj := map[string]any{}
+	if len(dom) > 0 {
+		domObj["domain"] = dom
+	}
+	if len(domSuffix) > 0 {
+		domObj["domain_suffix"] = domSuffix
+	}
+	if len(domKeyword) > 0 {
+		domObj["domain_keyword"] = domKeyword
+	}
+	if len(domRegex) > 0 {
+		domObj["domain_regex"] = domRegex
+	}
+	if len(domObj) > 0 {
+		rules = append(rules, domObj)
+	}
+	if len(ipCIDR) > 0 {
+		rules = append(rules, map[string]any{"ip_cidr": ipCIDR})
+	}
+	if len(ports) == 1 {
+		rules = append(rules, map[string]any{"port": ports[0]})
+	} else if len(ports) > 1 {
+		rules = append(rules, map[string]any{"port": ports})
+	}
+	if len(portRange) > 0 {
+		rules = append(rules, map[string]any{"port_range": portRange})
+	}
+	if len(network) > 0 {
+		rules = append(rules, map[string]any{"network": network})
+	}
+	rules = append(rules, extraRules...)
+	if len(rules) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(map[string]any{"version": 2, "rules": rules})
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+func headlessRuleJSON(r routing.Rule) map[string]any {
+	if r.Type == "logical" {
+		var children []any
+		for _, c := range r.Rules {
+			if obj := headlessRuleJSON(c); obj != nil {
+				children = append(children, obj)
+			}
+		}
+		if len(children) == 0 {
+			return nil
+		}
+		out := map[string]any{"type": "logical", "mode": r.Mode, "rules": children}
+		if r.Invert {
+			out["invert"] = true
+		}
+		return out
+	}
+	obj := map[string]any{}
+	if len(r.Domain) > 0 {
+		obj["domain"] = r.Domain
+	}
+	if len(r.DomainSuffix) > 0 {
+		obj["domain_suffix"] = r.DomainSuffix
+	}
+	if len(r.DomainKeyword) > 0 {
+		obj["domain_keyword"] = r.DomainKeyword
+	}
+	if len(r.DomainRegex) > 0 {
+		obj["domain_regex"] = r.DomainRegex
+	}
+	if len(r.IPCIDR) > 0 {
+		obj["ip_cidr"] = r.IPCIDR
+	}
+	if len(r.Port) == 1 {
+		obj["port"] = r.Port[0]
+	} else if len(r.Port) > 1 {
+		obj["port"] = r.Port
+	}
+	if len(r.PortRange) > 0 {
+		obj["port_range"] = r.PortRange
+	}
+	if len(r.Network) > 0 {
+		obj["network"] = r.Network
+	}
+	if len(obj) == 0 {
+		return nil
+	}
+	if r.Invert {
+		obj["invert"] = true
+	}
+	return obj
+}
+
+func surgeRuleSet(doc routing.Document) string {
+	var b bytes.Buffer
+	for _, sample := range routing.Flatten(doc) {
+		val := strings.TrimSpace(sample.Value)
+		if val == "" || strings.ContainsAny(val, ",=\n\r#;") {
+			continue
+		}
+		switch sample.Type {
+		case "domain":
+			b.WriteString("DOMAIN," + val + "\n")
+		case "domain_suffix":
+			b.WriteString("DOMAIN-SUFFIX," + val + "\n")
+		case "domain_keyword":
+			b.WriteString("DOMAIN-KEYWORD," + val + "\n")
+		case "ip_cidr":
+			if strings.Contains(val, ":") {
+				b.WriteString("IP-CIDR6," + val + ",no-resolve\n")
+			} else {
+				b.WriteString("IP-CIDR," + val + ",no-resolve\n")
+			}
+		case "geoip":
+			b.WriteString("GEOIP," + val + ",no-resolve\n")
+		}
+	}
+	return b.String()
 }
 
 func clashPayload(doc routing.Document) string {
 	var b strings.Builder
 	b.WriteString("payload:\n")
 	for _, sample := range routing.Flatten(doc) {
-		kind := clashPayloadKind(sample.Type)
-		if kind == "" || strings.ContainsAny(sample.Value, "\n,") {
+		kind, noResolve := clashPayloadKind(sample.Type, sample.Value)
+		if kind == "" || strings.ContainsAny(sample.Value, "\r\n,") {
 			continue
 		}
+		val := sample.Value
+		if sample.Type == "port_range" {
+			val = strings.ReplaceAll(val, ":", "-")
+		} else if sample.Type == "network" {
+			val = strings.ToUpper(val)
+		}
+		entry := kind + "," + val
+		if noResolve {
+			entry += ",no-resolve"
+		}
 		b.WriteString("  - ")
-		b.WriteString(kind)
-		b.WriteByte(',')
-		b.WriteString(sample.Value)
+		b.WriteString(yamlQuoteLine(entry))
 		b.WriteByte('\n')
 	}
 	return b.String()
 }
 
-func clashPayloadKind(kind string) string {
+func yamlQuoteLine(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+func clashPayloadKind(kind, value string) (string, bool) {
 	switch kind {
 	case "domain":
-		return "DOMAIN"
+		return "DOMAIN", false
 	case "domain_suffix":
-		return "DOMAIN-SUFFIX"
+		return "DOMAIN-SUFFIX", false
 	case "domain_keyword":
-		return "DOMAIN-KEYWORD"
+		return "DOMAIN-KEYWORD", false
 	case "domain_regex":
-		return "DOMAIN-REGEX"
+		return "DOMAIN-REGEX", false
 	case "ip_cidr":
-		return "IP-CIDR"
+		if strings.Contains(value, ":") {
+			return "IP-CIDR6", true
+		}
+		return "IP-CIDR", true
 	case "geosite":
-		return "GEOSITE"
+		return "GEOSITE", false
 	case "geoip":
-		return "GEOIP"
+		return "GEOIP", true
+	case "port", "port_range":
+		return "DST-PORT", false
+	case "network":
+		return "NETWORK", false
 	default:
-		return ""
+		return "", false
 	}
 }

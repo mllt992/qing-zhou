@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"sync"
+	"sync/atomic"
 
 	_ "modernc.org/sqlite"
 )
@@ -22,6 +23,10 @@ type Store struct {
 	// Consecutive-observation counters for flappy probe alerts; see alerts.go.
 	streakMu sync.Mutex
 	streaks  map[alertStreakKey]int
+
+	// Counts MCP audit writes so row-cap pruning runs every 64 inserts rather
+	// than issuing a DELETE on every hot-path insert (#224).
+	mcpAuditWrites atomic.Uint64
 }
 
 // Open opens (creating if needed) the SQLite database at path and applies the
@@ -36,7 +41,8 @@ func Open(path string) (*Store, error) {
 	// which busy_timeout does NOT retry — a valid purchase would fail spuriously.
 	// Under WAL, readers never block on the reserved write lock, so this is safe.
 	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)" +
-		"&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate"
+		"&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)" +
+		"&_pragma=cache_size(-16384)&_pragma=temp_store(MEMORY)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err

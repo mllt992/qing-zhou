@@ -149,56 +149,109 @@ export function AdminOverview() {
   const [usageRetry, setUsageRetry] = useState(0)
   const [usageSort, setUsageSort] = useState<'total' | 'up' | 'down'>('total')
   const [usageLoading, setUsageLoading] = useState(false)
+  const analysisOptsLoaded = useRef(false)
+  const localMonitorNode = useRef<{ id: number; name?: string; local?: boolean } | undefined>(undefined)
 
-  const loadOverview = async (r: OverviewRange = ovRange) => {
+  // Progressive overview loading (#176): core KPIs resolve immediately without
+  // waiting for secondary charts, monitor lists, or analysis filter catalogs.
+  const loadOverview = (r: OverviewRange = ovRange) => {
     const seq = ++loadSequence.current
     setLoading(true)
     setError('')
-    try {
-      const [ov, pkgs, distRes, trRes, monSrvs, al, us, srvs, pkgList] = await Promise.allSettled([
-        apiGet<OverviewStats>(`/api/admin/stats/overview?range=${r}`),
-        apiList<PackageStat>('/api/admin/stats/packages'),
-        apiGet<any>(`/api/admin/stats/distribution?range=${r}`),
-        apiList<any>(`/api/admin/stats/traffic?range=${r}`),
-        apiList<any>('/api/admin/monitor/servers'),
-        apiList<any>('/api/admin/monitor/alerts?unread=1'),
-        apiList<{ id: number; username: string }>('/api/admin/stats/usage/users?limit=500'),
-        apiList<any>('/api/admin/servers'),
-        apiList<{ id: number; name: string }>('/api/admin/stats/usage/packages'),
-      ])
-      if (seq !== loadSequence.current) return
-      if (ov.status === 'fulfilled') { setOverview(ov.value || {}); setOverviewRange(r) }
-      else throw ov.reason
-      setPackageError(pkgs.status !== 'fulfilled')
-      setPkgStats(pkgs.status === 'fulfilled' ? pkgs.value : [])
-      setDist(distRes.status === 'fulfilled' ? distRes.value?.distribution ?? {} : {})
-      setTrafficSeries(trRes.status === 'fulfilled' ? trRes.value : [])
-      if (monSrvs.status === 'fulfilled') {
-        const list = monSrvs.value
+
+    apiGet<OverviewStats>(`/api/admin/stats/overview?range=${r}`)
+      .then((val) => {
+        if (seq !== loadSequence.current) return
+        setOverview(val || {})
+        setOverviewRange(r)
+      })
+      .catch((e: any) => {
+        if (seq === loadSequence.current) setError(e?.message || '加载运营工作台失败')
+      })
+      .finally(() => {
+        if (seq === loadSequence.current) setLoading(false)
+      })
+
+    apiList<PackageStat>('/api/admin/stats/packages')
+      .then((val) => {
+        if (seq !== loadSequence.current) return
+        setPackageError(false)
+        setPkgStats(val)
+      })
+      .catch(() => {
+        if (seq !== loadSequence.current) return
+        setPackageError(true)
+        setPkgStats([])
+      })
+
+    apiGet<any>(`/api/admin/stats/distribution?range=${r}`)
+      .then((val) => {
+        if (seq === loadSequence.current) setDist(val?.distribution ?? {})
+      })
+      .catch(() => {
+        if (seq === loadSequence.current) setDist({})
+      })
+
+    apiList<any>(`/api/admin/stats/traffic?range=${r}`)
+      .then((val) => {
+        if (seq === loadSequence.current) setTrafficSeries(val)
+      })
+      .catch(() => {
+        if (seq === loadSequence.current) setTrafficSeries([])
+      })
+
+    apiList<any>('/api/admin/monitor/servers')
+      .then((list) => {
+        if (seq !== loadSequence.current) return
+        localMonitorNode.current = list.find((s: any) => s.id === 0 && s.local)
         setMonitorSummary({
           total: list.length,
           online: list.filter((s: any) => s.status === 'online').length,
         })
-      }
-      if (al.status === 'fulfilled') setAlerts(al.value)
-      if (us.status === 'fulfilled') {
-        setUserOpts(usageOptions(us.value))
-      }
+      })
+      .catch(() => {})
+
+    apiList<any>('/api/admin/monitor/alerts?unread=1')
+      .then((val) => {
+        if (seq === loadSequence.current) setAlerts(val)
+      })
+      .catch(() => {})
+  }
+
+  // Lazy-load heavy analysis dropdown catalogs only when the admin opens 用量分析 or 用户分析.
+  const packagesOptsLoaded = useRef(false)
+  useEffect(() => {
+    if ((tab !== 'analysis' && tab !== 'user') || packagesOptsLoaded.current) return
+    packagesOptsLoaded.current = true
+    const ctrl = new AbortController()
+    void apiList<{ id: number; name: string }>('/api/admin/stats/usage/packages', { signal: ctrl.signal })
+      .then((pkgList) => { if (!ctrl.signal.aborted) setPackageOpts(usageOptions(pkgList)) })
+      .catch(() => { packagesOptsLoaded.current = false })
+    return () => ctrl.abort()
+  }, [tab])
+
+  useEffect(() => {
+    if (tab !== 'analysis' || analysisOptsLoaded.current) return
+    analysisOptsLoaded.current = true
+    const ctrl = new AbortController()
+    const options = { signal: ctrl.signal }
+    void Promise.allSettled([
+      apiList<{ id: number; username: string }>('/api/admin/stats/usage/users?limit=500', options),
+      apiList<any>('/api/admin/servers', options),
+    ]).then(([us, srvs]) => {
+      if (ctrl.signal.aborted) return
+      if (us.status === 'fulfilled') setUserOpts(usageOptions(us.value))
       if (srvs.status === 'fulfilled') {
         const machines = srvs.value.map((s: any) => ({ value: String(s.id), label: s.name }))
-        const local = monSrvs.status === 'fulfilled' ? monSrvs.value.find((s: any) => s.id === 0 && s.local) : undefined
-        if (local && !machines.some((m: MultiOption) => m.value === '0')) machines.unshift({ value: '0', label: local.name || '面板本机' })
+        const local = localMonitorNode.current
+        if (local && !machines.some((m: MultiOption) => m.value === '0')) {
+          machines.unshift({ value: '0', label: local.name || '面板本机' })
+        }
         setMachineOpts(machines)
       }
-      if (pkgList.status === 'fulfilled') {
-        setPackageOpts(usageOptions(pkgList.value))
-      }
-    } catch (e: any) {
-      if (seq === loadSequence.current) setError(e?.message || '加载运营工作台失败')
-    } finally {
-      if (seq === loadSequence.current) setLoading(false)
-    }
-  }
+    })
+    return () => ctrl.abort()
+  }, [tab])
 
   const usageLimitation = period === 'custom' && (!startDate || !endDate || startDate > endDate)
     ? '请选择有效的起止日期，结束日期不能早于开始日期。'

@@ -603,6 +603,161 @@ func (s *Store) UsersWithClient() ([]*User, error) {
 	return out, rows.Err()
 }
 
+// AdminUserFilter describes server-side search, filter, sort, and pagination
+// over all users without truncating at 200 rows.
+type AdminUserFilter struct {
+	Query           string
+	Stat            string // "", "all", "active", "online", "no_sub", "no_plan", "expiring_7d", "banned"
+	GroupID         int64  // >0: member of group; -1: ungrouped; 0: any
+	Sort            string // "created", "points", "traffic", "expiry", "last_online", "id"
+	Desc            bool
+	Limit           int
+	Offset          int
+	OnlineWindowSec int64
+	Now             int64
+}
+
+// ListUsersPage filters across the entire users table in SQL, returning the
+// current page, filtered total, and per-status counts across all users.
+func (s *Store) ListUsersPage(f AdminUserFilter) ([]*User, int, map[string]int, error) {
+	now := f.Now
+	if now <= 0 {
+		now = time.Now().Unix()
+	}
+	win := f.OnlineWindowSec
+	if win <= 0 {
+		win = s.UserOnlineWindowSec()
+	}
+	if f.Limit <= 0 || f.Limit > 200 {
+		f.Limit = 20
+	}
+	if f.Offset < 0 {
+		f.Offset = 0
+	}
+
+	activePlanSQL := `(
+		EXISTS (SELECT 1 FROM user_plans p WHERE p.user_id=u.id AND p.kind='plan' AND p.status='queued')
+		OR EXISTS (SELECT 1 FROM user_plans p WHERE p.user_id=u.id AND p.kind='plan' AND p.status='active'
+			AND (p.expiry_at=0 OR p.expiry_at>?) AND (p.traffic_limit<=0 OR p.used_up+p.used_down<p.traffic_limit))
+		OR EXISTS (SELECT 1 FROM user_plans p WHERE p.user_id=u.id AND p.kind='pool'
+			AND p.traffic_limit>p.used_up+p.used_down)
+	)`
+	finalExpirySQL := `COALESCE(
+		(SELECT MAX(p.expiry_at) FROM user_plans p WHERE p.user_id=u.id AND p.kind='plan' AND p.status='active' AND p.expiry_at>0),
+		u.expiry_at, 0)`
+
+	// Global status chip counts across all users (unaffected by current filter).
+	counts := map[string]int{}
+	var cAll, cActive, cOnline, cNoSub, cNoPlan, cExpiring, cBanned int
+	err := s.db.QueryRow(`SELECT
+		COUNT(*),
+		COALESCE(SUM(CASE WHEN u.status='active' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN u.last_online_at>0 AND u.last_online_at>=? THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN COALESCE(u.sub_last_fetched_at,0)=0 THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN NOT `+activePlanSQL+` THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN `+activePlanSQL+` AND `+finalExpirySQL+`>? AND `+finalExpirySQL+`<=? THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN u.status='banned' THEN 1 ELSE 0 END), 0)
+		FROM users u`,
+		now-win, now, now, now, now+7*86400,
+	).Scan(&cAll, &cActive, &cOnline, &cNoSub, &cNoPlan, &cExpiring, &cBanned)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	counts["all"] = cAll
+	counts["active"] = cActive
+	counts["online"] = cOnline
+	counts["no_sub"] = cNoSub
+	counts["no_plan"] = cNoPlan
+	counts["expiring_7d"] = cExpiring
+	counts["banned"] = cBanned
+
+	where := []string{"1=1"}
+	args := []any{}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		like := "%" + q + "%"
+		where = append(where, `(u.username LIKE ? OR COALESCE(u.email,'') LIKE ? OR COALESCE(u.remark,'') LIKE ? OR COALESCE(u.nickname,'') LIKE ?)`)
+		args = append(args, like, like, like, like)
+	}
+	if f.GroupID > 0 {
+		where = append(where, `EXISTS (SELECT 1 FROM user_group_members m WHERE m.user_id=u.id AND m.group_id=?)`)
+		args = append(args, f.GroupID)
+	} else if f.GroupID < 0 {
+		where = append(where, `NOT EXISTS (SELECT 1 FROM user_group_members m WHERE m.user_id=u.id)`)
+	}
+	switch strings.TrimSpace(f.Stat) {
+	case "active":
+		where = append(where, `u.status='active'`)
+	case "banned":
+		where = append(where, `u.status='banned'`)
+	case "online":
+		where = append(where, `u.last_online_at>0 AND u.last_online_at>=?`)
+		args = append(args, now-win)
+	case "no_sub":
+		where = append(where, `COALESCE(u.sub_last_fetched_at,0)=0`)
+	case "no_plan":
+		where = append(where, `NOT `+activePlanSQL)
+		args = append(args, now)
+	case "expiring_7d":
+		where = append(where, activePlanSQL+` AND `+finalExpirySQL+`>? AND `+finalExpirySQL+`<=?`)
+		args = append(args, now, now, now+7*86400)
+	}
+
+	cond := ` WHERE ` + strings.Join(where, ` AND `)
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM users u`+cond, args...).Scan(&total); err != nil {
+		return nil, 0, nil, err
+	}
+
+	dir := "DESC"
+	if !f.Desc {
+		dir = "ASC"
+	}
+	orderExpr := "u.created_at"
+	switch strings.TrimSpace(f.Sort) {
+	case "points":
+		orderExpr = "u.points"
+	case "traffic":
+		orderExpr = "(u.used_up + u.used_down)"
+	case "expiry":
+		orderExpr = finalExpirySQL
+	case "pull":
+		orderExpr = "u.sub_last_fetched_at"
+	case "online", "last_online":
+		orderExpr = "u.last_online_at"
+	case "username":
+		orderExpr = "lower(u.username)"
+	case "id":
+		orderExpr = "u.id"
+	default:
+		orderExpr = "u.created_at"
+	}
+
+	selectCols := prefixUserCols("u.")
+	q := `SELECT ` + selectCols + ` FROM users u` + cond + ` ORDER BY ` + orderExpr + ` ` + dir + `, u.id DESC LIMIT ? OFFSET ?`
+	rows, err := s.db.Query(q, append(args, f.Limit, f.Offset)...)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	defer rows.Close()
+	out := []*User{}
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, 0, nil, err
+		}
+		out = append(out, u)
+	}
+	return out, total, counts, rows.Err()
+}
+
+func prefixUserCols(prefix string) string {
+	parts := strings.Split(userCols, ",")
+	for i, p := range parts {
+		parts[i] = prefix + strings.TrimSpace(p)
+	}
+	return strings.Join(parts, ", ")
+}
+
 func nullStr(s string) any {
 	if s == "" {
 		return nil

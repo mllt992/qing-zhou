@@ -153,9 +153,13 @@ export function AdminSettings() {
   const [auditRefresh, setAuditRefresh] = useState(0)
   const [auditLoading, setAuditLoading] = useState(false)
   const [auditError, setAuditError] = useState(false)
+  const [auditClearing, setAuditClearing] = useState(false)
+  const [clearAuditOpen, setClearAuditOpen] = useState(false)
+  const auditRequest = useRef<AbortController | null>(null)
   useEffect(() => {
-    if (section !== 'tokens') return
+    if (section !== 'tokens' || auditClearing) return
     const ctrl = new AbortController()
+    auditRequest.current = ctrl
     setAuditLoading(true)
     setAuditError(false)
     setAuditItems([])
@@ -170,8 +174,11 @@ export function AdminSettings() {
       })
       .catch(() => { if (!ctrl.signal.aborted) setAuditError(true) })
       .finally(() => { if (!ctrl.signal.aborted) setAuditLoading(false) })
-    return () => ctrl.abort()
-  }, [section, auditPage, auditRefresh])
+    return () => {
+      ctrl.abort()
+      if (auditRequest.current === ctrl) auditRequest.current = null
+    }
+  }, [section, auditPage, auditRefresh, auditClearing])
   const [smtpRecipient, setSmtpRecipient] = useState('')
   const [deleteBackup, setDeleteBackup] = useState<{ id: string; file_name?: string } | null>(null)
   const [testingIntegration, setTestingIntegration] = useState('')
@@ -263,6 +270,9 @@ export function AdminSettings() {
       for (const [k, v] of changed) {
         if (k.startsWith('_') || v === undefined || v === null) continue
         payload[k] = k === TELEGRAM_COMMANDS ? normalizeTelegramCommands(String(v)) : typeof v === 'boolean' ? (v ? 'true' : 'false') : String(v)
+      }
+      if (original._settings_version != null && String(original._settings_version) !== '') {
+        payload._settings_version = String(original._settings_version)
       }
       const result = await apiPut<Record<string, any>>('/api/admin/settings', payload)
       if (result && typeof result === 'object' && !Array.isArray(result)) { setSettings(result); setOriginal(result) }
@@ -498,6 +508,11 @@ export function AdminSettings() {
               <div className="sys87-fields">
                 <div className="sys87-field"><Label htmlFor="st-url">面板外部访问地址</Label><Input id="st-url" type="url" value={settings.public_base || ''} disabled={lockedKeys.has('public_base')} onChange={(e) => setField('public_base', e.target.value)} placeholder="https://example.com" /></div>
                 <div className="sys87-field"><Label htmlFor="st-node-host">节点对外地址</Label><Input id="st-node-host" disabled={lockedKeys.has('node_host_override')} value={settings.node_host_override || ''} onChange={(e) => setField('node_host_override', e.target.value)} /><small>只填写域名或 IP，不填写协议与端口。</small></div>
+                <div className="sys87-field sys87-full">
+                  <Label htmlFor="st-trusted-proxies">可信代理（Trusted Proxies）</Label>
+                  <Input id="st-trusted-proxies" disabled={lockedKeys.has('trusted_proxies')} value={settings.trusted_proxies || ''} onChange={(e) => setField('trusted_proxies', e.target.value)} placeholder="如 10.0.0.2, 172.18.0.0/16（留空则仅信任本机回环）" />
+                  <small>默认始终信任回环地址（127.0.0.1 / ::1）；反向代理在其他主机或容器网段时填写其 IP 或 CIDR，逗号分隔。非可信来源携带的 X-Forwarded-* 请求头将被忽略。</small>
+                </div>
                 <div className="sys87-field sys87-full">
                   <Button variant="outline" size="sm" className="justify-self-start" disabled={detectingHosts || lockedKeys.has('node_host_override')} onClick={async () => {
                     setDetectingHosts(true)
@@ -1195,7 +1210,54 @@ export function AdminSettings() {
                 <section className="space-y-2" aria-label="MCP 调用审计">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="font-semibold">近期 MCP 操作</h3>
-                    <Button type="button" variant="outline" size="sm" disabled={auditLoading} onClick={() => setAuditRefresh(n => n + 1)}><RefreshCw className="size-4" />刷新日志</Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 text-xs">
+                        <Switch
+                          checked={settings.mcp_audit_enabled == null || settings.mcp_audit_enabled === '' || isOn(settings.mcp_audit_enabled)}
+                          onCheckedChange={async (v) => {
+                            try {
+                              const payload: Record<string, string> = { mcp_audit_enabled: v ? 'true' : 'false' }
+                              if (original._settings_version != null && String(original._settings_version) !== '') {
+                                payload._settings_version = String(original._settings_version)
+                              }
+                              const saved = await apiPut<Record<string, any>>('/api/admin/settings', payload)
+                              if (saved && typeof saved === 'object') { setSettings(saved); setOriginal(saved) }
+                              toast.success(v ? '已开启 MCP 审计日志' : '已关闭 MCP 审计日志')
+                            } catch (e: any) { toast.error(e?.message || '更新日志开关失败') }
+                          }}
+                          aria-label="记录 MCP 审计日志"
+                        />
+                        <span>记录日志</span>
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 text-xs">
+                        <span>保留天数</span>
+                        <Input
+                          type="number"
+                          min={0}
+                          max={3650}
+                          className="h-7 w-20 text-xs"
+                          value={settings.mcp_audit_retention_days ?? '30'}
+                          onChange={(e) => setField('mcp_audit_retention_days', e.target.value)}
+                          onBlur={async (e) => {
+                            const raw = e.target.value.trim()
+                            if (raw === String(original.mcp_audit_retention_days ?? '30')) return
+                            try {
+                              const payload: Record<string, string> = { mcp_audit_retention_days: raw || '0' }
+                              if (original._settings_version != null && String(original._settings_version) !== '') {
+                                payload._settings_version = String(original._settings_version)
+                              }
+                              const saved = await apiPut<Record<string, any>>('/api/admin/settings', payload)
+                              if (saved && typeof saved === 'object') { setSettings(saved); setOriginal(saved) }
+                              toast.success('审计日志保留时长已保存')
+                            } catch (err: any) { toast.error(err?.message || '保存保留天数失败') }
+                          }}
+                        />
+                      </label>
+                      <Button variant="outline" size="sm" disabled={auditClearing || auditLoading || auditError || auditTotal === 0} onClick={() => setClearAuditOpen(true)}>
+                        <Trash2 className="h-3.5 w-3.5" /> 清空日志
+                      </Button>
+                      <Button type="button" variant="outline" size="sm" disabled={auditLoading || auditClearing} onClick={() => setAuditRefresh(n => n + 1)}><RefreshCw className="size-4" />刷新日志</Button>
+                    </div>
                   </div>
                   {auditLoading ? <p role="status">正在读取 MCP 审计记录…</p> : auditError ? <p role="alert">无法读取 MCP 审计记录。</p> : auditItems.length ? (
                     <ul className="space-y-2 text-xs">{auditItems.map(item => <li key={item.id} className="space-y-1 rounded-md border p-2 [overflow-wrap:anywhere]">
@@ -1212,8 +1274,8 @@ export function AdminSettings() {
                   ) : <EmptyState title="暂无近期 MCP 操作" />}
                   {!auditError && auditTotal > 0 && <div className="flex flex-wrap items-center justify-end gap-2">
                     <span>第 {auditPage + 1} / {Math.ceil(auditTotal / auditPageSize)} 页，共 {auditTotal} 条</span>
-                    <Button type="button" variant="outline" size="sm" disabled={auditLoading || auditPage === 0} onClick={() => setAuditPage(n => n - 1)}>上一页</Button>
-                    <Button type="button" variant="outline" size="sm" disabled={auditLoading || (auditPage + 1) * auditPageSize >= auditTotal} onClick={() => setAuditPage(n => n + 1)}>下一页</Button>
+                    <Button type="button" variant="outline" size="sm" disabled={auditClearing || auditLoading || auditPage === 0} onClick={() => setAuditPage(n => n - 1)}>上一页</Button>
+                    <Button type="button" variant="outline" size="sm" disabled={auditClearing || auditLoading || (auditPage + 1) * auditPageSize >= auditTotal} onClick={() => setAuditPage(n => n + 1)}>下一页</Button>
                   </div>}
                 </section>
               </section>
@@ -1234,6 +1296,23 @@ export function AdminSettings() {
         </div>
       </div>
 
+
+      <ConfirmDialog open={clearAuditOpen} onOpenChange={(open) => { if (!open && !auditClearing) setClearAuditOpen(false) }} title="清空全部 MCP 审计日志？" description="清空后历史 MCP 调用记录将无法恢复。" confirmText="确认清空" destructive loading={auditClearing} onConfirm={async () => {
+        if (auditClearing) return
+        auditRequest.current?.abort()
+        setAuditLoading(false)
+        setAuditClearing(true)
+        try {
+          await apiDelete('/api/admin/mcp/audit-logs')
+          setAuditItems([])
+          setAuditTotal(0)
+          setAuditPage(0)
+          setAuditRefresh(n => n + 1)
+          setClearAuditOpen(false)
+          toast.success('MCP 审计日志已清空')
+        } catch (e: any) { toast.error(e?.message || '清空失败') }
+        finally { setAuditClearing(false) }
+      }} />
 
       <ConfirmDialog open={Boolean(revokeToken)} onOpenChange={open => { if (!open && !tokenBusy) setRevokeToken(null) }} title={`吊销 ${revokeToken?.name || ''}？`} description="该令牌将立即失效，依赖它的客户端需要新令牌。" confirmText="确认吊销" destructive loading={tokenBusy} onConfirm={async () => {
         if (!revokeToken || tokenBusy) return

@@ -53,7 +53,8 @@ export function UserShop() {
   const toast = useToast()
   const navigate = useNavigate()
 
-  const [ownedLines,setOwnedLines] = useState<Set<string> | null>(null)
+  const [ownedLines, setOwnedLines] = useState<Set<string> | null>(null)
+  const [plansLoadError, setPlansLoadError] = useState(false)
   const [packages, setPackages] = useState<ShopPackage[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -117,11 +118,14 @@ export function UserShop() {
   useEffect(() => {
     void load()
     const req = new AbortController()
+    setPlansLoadError(false)
     apiGet<OwnedPlan[]>('/api/user/plans',{signal:req.signal}).then(result=>{
       if(req.signal.aborted || !Array.isArray(result)) return
       const rows=result.filter(p=>p.kind==='plan'&&p.status==='active'&&!!p.package_id)
       setOwnedLines(new Set(rows.map(p=>p.queue_key || `pkg:${p.package_id}`)))
-    }).catch(()=>{})
+    }).catch(()=>{
+      if (!req.signal.aborted) setPlansLoadError(true)
+    })
     return ()=>req.abort()
   }, [])
   const queues = (pkg:ShopPackage) => pkg.type==='plan' && ownedLines?.has(pkg.queue_key || `pkg:${pkg.id}`) === true
@@ -140,7 +144,11 @@ export function UserShop() {
     requestPending.current = true
     setBuying(true)
     try {
-      const order = await apiPost<{order_id?:number;points?:number}>('/api/user/purchase', {
+      const order = await apiPost<{
+        order_id?: number
+        points?: number
+        entitlement_status?: 'active' | 'queued' | 'pool' | string
+      }>('/api/user/purchase', {
         package_id: selected.pkg.id,
         duration_days: selected.tier.days||0,
         idempotency_key: selected.key,
@@ -149,7 +157,15 @@ export function UserShop() {
         toast.error('暂未确认订单结果，请对同一笔订单重试。')
         return
       }
-      toast.success(`购买成功 · 订单 #${order.order_id}${typeof order.points==='number'?` · 剩余 ${order.points} 积分`:''}`)
+      const statusText =
+        order.entitlement_status === 'active'
+          ? '已立即生效'
+          : order.entitlement_status === 'queued'
+            ? '已进入排队（当前同续期组套餐结束后自动生效）'
+            : order.entitlement_status === 'pool'
+              ? '流量已到账生效'
+              : '生效状态请以订阅页为准'
+      toast.success(`购买成功 · 订单 #${order.order_id} · ${statusText}${typeof order.points==='number'?` · 剩余 ${order.points} 积分`:''}`)
       setSelected(null)
       await fetchMe()
       navigate('/sub')
@@ -196,7 +212,13 @@ export function UserShop() {
                 const sold = pkg.stock === 0
                 const insufficient = typeof user?.points === 'number' && user.points < tier.price_points
                 const scope = pkg.type === 'traffic' ? '账户流量补充' : '以套餐绑定的节点为准'
-                const timing = pkg.type === 'traffic' ? '补充额度到账后生效' : queues(pkg) ? '同续期组正在使用，本次购买排队' : '同续期组已有有效套餐时排队'
+                const timing = pkg.type === 'traffic'
+                  ? '补充额度到账后生效'
+                  : plansLoadError
+                    ? '预计生效/排队状态待确认，以订单结果为准'
+                    : queues(pkg)
+                      ? '预计排队（同续期组正在使用）'
+                      : '同续期组已有有效套餐时排队'
                 return <Card key={pkg.id} className="panel product7 qz-shop-product">
                   <header className="flex min-h-7 items-start justify-between gap-2">
                     <h2 className="min-w-0 text-sm font-semibold [overflow-wrap:anywhere]">{pkg.name}</h2>
@@ -255,7 +277,7 @@ export function UserShop() {
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle>确认购买</DialogTitle>
-            <DialogDescription>将扣除对应积分。{selected && queues(selected.pkg) ? '同续期组正在使用，本次购买会排队。' : '实际生效状态以订单结果为准。'}</DialogDescription>
+            <DialogDescription>将扣除对应积分。{selected && selected.pkg.type !== 'traffic' && plansLoadError ? '当前未能核对已有套餐，是否立即生效或排队以服务端订单结果为准。' : selected && queues(selected.pkg) ? '预计进入排队（同续期组正在使用），实际以服务端订单结果为准。' : '实际生效或排队状态以服务端订单结果为准。'}</DialogDescription>
           </DialogHeader>
           {selected && (
             <dl className="space-y-2 rounded-md bg-muted/60 p-3 text-xs">

@@ -69,6 +69,7 @@ var forbiddenSubHeaders = map[string]bool{
 	"content-type":          true,
 	"cache-control":         true,
 	"content-disposition":   true,
+	"etag":                  true,
 }
 
 // parseSubCustomHeaders parses and strictly validates the multi-line

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { ThemeProvider } from '@/contexts/ThemeContext'
 import { ConfigProvider } from '@/contexts/ConfigContext'
@@ -198,4 +198,43 @@ it('MCP 操作日志保持后端分页、刷新与脱敏返回字段', async () 
   expect(ops.getByRole('button',{name:'下一页'})).toBeDisabled()
   fireEvent.click(ops.getByRole('button',{name:'刷新日志'}))
   await waitFor(() => expect(calls).toEqual(['0','20','20']))
+})
+
+it('合并后审计清空保留设置控制并同步分页，忽略清空前旧请求', async () => {
+  let total = 21
+  let requests = 0
+  let deletes = 0
+  let stale: (r: Response) => void = () => {}
+  const offsets: number[] = []
+  vi.stubGlobal('fetch', vi.fn(async (key: string, init?: RequestInit) => {
+    const url = new URL(String(key), 'https://fixture.invalid')
+    if (url.pathname !== '/api/admin/mcp/audit-logs') return response(route(url.pathname))
+    if (init?.method === 'DELETE') { deletes++; total = 0; return response(null) }
+    const offset = Number(url.searchParams.get('offset') || 0)
+    offsets.push(offset)
+    requests++
+    if (requests === 3) return new Promise<Response>(resolve => { stale = resolve })
+    return response({ total, rows: total ? [{ id: offset + 1, tool_name: '旧日志 '+offset, status:'ok', created_at:1765222222 }] : [] })
+  }))
+  wrap(<AdminSettings />, '/admin/api-tokens')
+  const ops = within(await screen.findByRole('region', {name:'MCP 调用审计'}))
+  expect(await ops.findByText('旧日志 0')).toBeVisible()
+  expect(ops.getByRole('switch', {name:'记录 MCP 审计日志'})).toBeChecked()
+  expect(ops.getByRole('spinbutton')).toHaveValue(30)
+  fireEvent.click(ops.getByRole('button',{name:'下一页'}))
+  expect(await ops.findByText('旧日志 20')).toBeVisible()
+  const refreshBeforeDialog = ops.getByRole('button',{name:'刷新日志'})
+  fireEvent.click(ops.getByRole('button',{name:'清空日志'}))
+  expect(deletes).toBe(0)
+  // Simulate an in-flight refresh at the boundary of opening the dialog.
+  fireEvent.click(refreshBeforeDialog)
+  await waitFor(() => expect(requests).toBe(3))
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:'确认清空'}))
+  await waitFor(() => expect(deletes).toBe(1))
+  expect(await ops.findByText('暂无近期 MCP 操作')).toBeVisible()
+  await act(async () => stale(response({total:21, rows:[{id:99, tool_name:'迟到旧日志',created_at:1765222222}]})))
+  await waitFor(() => expect(offsets).toEqual([0,20,20,0]))
+  expect(ops.queryByText('迟到旧日志')).not.toBeInTheDocument()
+  expect(ops.queryByText(/共 21 条/)).not.toBeInTheDocument()
+  expect(ops.getByRole('button',{name:'清空日志'})).toBeDisabled()
 })

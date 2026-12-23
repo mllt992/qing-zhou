@@ -127,8 +127,8 @@ func TestPrivateBlockFallsBackWithoutADNSTag(t *testing.T) {
 		t.Fatalf("generate: %v", err)
 	}
 	rules := routeRules(t, raw)
-	if len(rules) != 1 || !isPrivateReject(rules[0]) {
-		t.Fatalf("want the reject alone, got %v", rules)
+	if len(rules) != 2 || !isPrivateReject(rules[0]) || !isPrivateExtraReject(rules[1]) {
+		t.Fatalf("want the reject rules alone, got %v", rules)
 	}
 	var cfg map[string]interface{}
 	_ = json.Unmarshal(raw, &cfg)
@@ -236,7 +236,39 @@ func TestPrivateBlockCreatesRouteBlock(t *testing.T) {
 		t.Fatalf("generate: %v", err)
 	}
 	rules := routeRules(t, raw)
-	if len(rules) != 1 || !isPrivateReject(rules[0]) {
+	if len(rules) != 2 || !isPrivateReject(rules[0]) || !isPrivateExtraReject(rules[1]) {
 		t.Fatalf("route rules = %v", rules)
+	}
+}
+
+func isPrivateExtraReject(m map[string]interface{}) bool {
+	if m["action"] != "reject" {
+		return false
+	}
+	raw, ok := m["ip_cidr"].([]interface{})
+	if !ok || len(raw) == 0 {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, v := range raw {
+		if s, ok := v.(string); ok {
+			seen[s] = true
+		}
+	}
+	return seen["100.64.0.0/10"] && seen["::ffff:127.0.0.0/104"] && seen["::ffff:169.254.0.0/112"]
+}
+
+func TestPrivateBlockCoversCGNATAndIPv4MappedIPv6(t *testing.T) {
+	raw, err := GenerateConfigWithOptions(json.RawMessage(DefaultBaseConfig),
+		[]Inbound{vlessInbound("in")}, Options{BlockPrivate: true})
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	rules := routeRules(t, raw)
+	if len(rules) < 3 {
+		t.Fatalf("expected resolve + ip_is_private reject + extra CIDR reject, got %v", rules)
+	}
+	if !isResolve(rules[0]) || !isPrivateReject(rules[1]) || !isPrivateExtraReject(rules[2]) {
+		t.Fatalf("unexpected private block rules order: %v", rules)
 	}
 }

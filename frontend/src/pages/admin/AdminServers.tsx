@@ -297,8 +297,19 @@ export function AdminServers() {
   useEffect(()=>{
     const ctl=new AbortController()
     void refreshDiagnostics(ctl.signal)
-    const timer=window.setInterval(()=>void refreshDiagnostics(ctl.signal),5000)
-    return ()=>{ctl.abort();window.clearInterval(timer)}
+    const timer=window.setInterval(()=>{
+      if (document.visibilityState==='hidden') return
+      void refreshDiagnostics(ctl.signal)
+    },5000)
+    const onVisibility=()=>{
+      if (document.visibilityState==='visible') void refreshDiagnostics(ctl.signal)
+    }
+    document.addEventListener('visibilitychange',onVisibility)
+    return ()=>{
+      document.removeEventListener('visibilitychange',onVisibility)
+      ctl.abort()
+      window.clearInterval(timer)
+    }
   },[refresh])
 
   const load = async () => {

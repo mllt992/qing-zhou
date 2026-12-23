@@ -477,23 +477,51 @@ func (s *Store) UserStats(f UserStatFilter) ([]UserStat, int64, error) {
 		limit = 50
 	}
 
-	// since/spend subqueries run per row; the traffic_samples index on
-	// (user_id, ts) keeps the range sum cheap.
-	q := `SELECT u.id, u.username, u.status,
-			COALESCE((SELECT GROUP_CONCAT(b.name, '、') FROM user_plans b
-				WHERE b.user_id=u.id AND b.kind='plan' AND b.name<>''), ''),
-			(SELECT json_group_array(json_object('name', grouped.name, 'count', grouped.quantity))
-				FROM (SELECT b.name, COUNT(*) AS quantity FROM user_plans b
-					WHERE b.user_id=u.id AND b.kind='plan' AND b.name<>''
-					GROUP BY b.name ORDER BY MIN(b.id)) grouped),
+	// Pre-aggregate plans, range traffic, and purchase spend via CTEs so the
+	// planner scans each supporting table once instead of running 4 correlated
+	// subqueries per candidate user row (#223).
+	q := `WITH plan_raw_agg AS (
+			SELECT user_id, GROUP_CONCAT(name, '、') AS pkg_names
+			FROM (SELECT user_id, name FROM user_plans WHERE kind='plan' AND name<>'' ORDER BY user_id, id)
+			GROUP BY user_id
+		),
+		plan_grouped AS (
+			SELECT user_id, name, COUNT(*) AS quantity, MIN(id) AS first_id
+			FROM user_plans
+			WHERE kind='plan' AND name<>''
+			GROUP BY user_id, name
+		),
+		plan_agg AS (
+			SELECT user_id,
+				json_group_array(json_object('name', name, 'count', quantity)) AS pkg_json
+			FROM (SELECT user_id, name, quantity, first_id FROM plan_grouped ORDER BY user_id, first_id)
+			GROUP BY user_id
+		),
+		traffic_agg AS (
+			SELECT user_id, SUM(up+down) AS range_traffic
+			FROM traffic_samples
+			WHERE ts>=?
+			GROUP BY user_id
+		),
+		spend_agg AS (
+			SELECT user_id, -SUM(amount) AS spend
+			FROM point_transactions
+			WHERE type='purchase'
+			GROUP BY user_id
+		)
+		SELECT u.id, u.username, u.status,
+			COALESCE(pr.pkg_names, ''),
+			COALESCE(pa.pkg_json, '[]'),
 			u.used_up+u.used_down,
-			COALESCE((SELECT SUM(t.up+t.down) FROM traffic_samples t
-				WHERE t.user_id=u.id AND t.ts>=?),0) AS range_traffic,
+			COALESCE(ta.range_traffic, 0) AS range_traffic,
 			u.traffic_limit, u.expiry_at, u.last_online_at,
-			COALESCE((SELECT -SUM(pt.amount) FROM point_transactions pt
-				WHERE pt.user_id=u.id AND pt.type='purchase'),0) AS spend,
+			COALESCE(sa.spend, 0) AS spend,
 			u.points, u.created_at
-		FROM users u ` + cond + `
+		FROM users u
+		LEFT JOIN plan_raw_agg pr ON pr.user_id=u.id
+		LEFT JOIN plan_agg pa ON pa.user_id=u.id
+		LEFT JOIN traffic_agg ta ON ta.user_id=u.id
+		LEFT JOIN spend_agg sa ON sa.user_id=u.id ` + cond + `
 		ORDER BY ` + order + ` ` + dir + `, u.id ASC LIMIT ? OFFSET ?`
 	rows, err := s.db.Query(q, append([]any{since}, append(args, limit, f.Offset)...)...)
 	if err != nil {
