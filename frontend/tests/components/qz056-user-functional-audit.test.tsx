@@ -51,7 +51,7 @@ describe('用户实际页面：v0.5.6 功能回归',()=>{
   })
   it('订单按真实 success 状态显示和筛选，测算失败阻止退款申请',async()=>{
     const fetch=vi.fn(async (path:string,_r?:RequestInit)=>{
-      if(path==='/api/user/orders')return json([{id:1,name:'测试订单',status:'success',type:'plan',price_points:100},{id:2,name:'旧订单',status:'refunded',type:'traffic',refunded_points:50}])
+      if(path==='/api/user/orders'||path.startsWith('/api/user/orders?'))return json([{id:1,name:'测试订单',status:'success',type:'plan',price_points:100},{id:2,name:'旧订单',status:'refunded',type:'traffic',refunded_points:50}])
       if(path.endsWith('/refund-preview')) return json(null,500,'测算暂不可用')
       return json([])
     })

@@ -1,6 +1,8 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1161,12 +1163,17 @@ func (a *API) handleSub(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	body, ctype, err := subconv.RenderWithOptions(format, links, aiNodes, clashTpl, singboxTpl, subURL, subconv.RenderOptions{
-		Profile:                profile,
-		ClashDisableUDP:        !clashUDP,
-		SingboxLegacyTUNStack:  subconv.WantSingboxLegacyTUNStack(r.URL.Query().Get("tun_stack")),
-		SingboxRuleSetDownload: subconv.ResolveRuleSetDownload(r.URL.Query().Get("rule_set_download"), r.Header.Get("User-Agent")),
-		Overlay:                overlay,
+	legacyTUN := subconv.WantSingboxLegacyTUNStack(r.URL.Query().Get("tun_stack"))
+	ruleSetDownload := subconv.ResolveRuleSetDownload(r.URL.Query().Get("rule_set_download"), r.Header.Get("User-Agent"))
+	renderKey := subRenderCacheKey(format, profile, subURL, clashUDP, legacyTUN, ruleSetDownload, links, aiNodes, clashTpl, singboxTpl, overlay)
+	body, ctype, etag, err := a.renderSubCached(renderKey, func() (string, string, error) {
+		return subconv.RenderWithOptions(format, links, aiNodes, clashTpl, singboxTpl, subURL, subconv.RenderOptions{
+			Profile:                profile,
+			ClashDisableUDP:        !clashUDP,
+			SingboxLegacyTUNStack:  legacyTUN,
+			SingboxRuleSetDownload: ruleSetDownload,
+			Overlay:                overlay,
+		})
 	})
 	if err != nil {
 		http.Error(w, "render error", http.StatusBadGateway)
@@ -1183,7 +1190,8 @@ func (a *API) handleSub(w http.ResponseWriter, r *http.Request) {
 	// A revoked link must not outlive its revocation in someone else's cache.
 	// Panels commonly sit behind a CDN (or a "cache everything" rule), and a
 	// cached 200 for a token the panel already deleted looks exactly like
-	// "重置后旧链接还能用". The body is per-user and cheap to regenerate anyway.
+	// "重置后旧链接还能用". ETag/304 still avoids resending unchanged bytes on
+	// authenticated client refreshes while keeping Cache-Control: no-store.
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Subscription-Userinfo",
 		"upload="+itoa(traffic.Upload)+"; download="+itoa(traffic.Download)+"; total="+itoa(traffic.Total)+"; expire="+itoa(traffic.ExpiryAt))
@@ -1192,7 +1200,14 @@ func (a *API) handleSub(w http.ResponseWriter, r *http.Request) {
 	// pinning a secret into the client's visible profile list.
 	w.Header().Set("Content-Disposition", contentDisposition(siteName, format))
 	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("ETag", etag)
 	w.Header().Add("Vary", "Accept-Encoding")
+
+	if ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
+		a.recordSubscriptionFetch(u, format, subscriptionClientForUA(r.Header.Get("User-Agent")))
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 
 	payload := []byte(body)
 	if acceptsGzip(strings.Join(r.Header.Values("Accept-Encoding"), ",")) {
@@ -1204,6 +1219,123 @@ func (a *API) handleSub(w http.ResponseWriter, r *http.Request) {
 	if n, err := w.Write(payload); err == nil && n == len(payload) {
 		a.recordSubscriptionFetch(u, format, subscriptionClientForUA(r.Header.Get("User-Agent")))
 	}
+}
+
+const (
+	subRenderCacheTTL    = 30
+	subRenderCacheMaxLen = 256
+)
+
+type subRenderCacheEntry struct {
+	body  string
+	ctype string
+	etag  string
+	exp   int64
+}
+
+// subRenderCacheKey hashes every input that influences the rendered subscription
+// document so any change to nodes, AI tags, templates, client profile flags, or
+// routing rules immediately yields a new key instead of serving stale bytes.
+func subRenderCacheKey(
+	format string,
+	profile subconv.RoutingProfile,
+	subURL string,
+	clashUDP, legacyTUN bool,
+	ruleSetDownload subconv.RuleSetDownload,
+	links []string,
+	aiNodes map[string]bool,
+	clashTpl, singboxTpl string,
+	overlay *routing.Bundle,
+) string {
+	aiKeys := make([]string, 0, len(aiNodes))
+	for k, ok := range aiNodes {
+		if ok {
+			aiKeys = append(aiKeys, k)
+		}
+	}
+	sort.Strings(aiKeys)
+	var overlayJSON []byte
+	if overlay != nil {
+		overlayJSON, _ = json.Marshal(overlay)
+	}
+	h := sha256.New()
+	writePart := func(s string) {
+		_, _ = fmt.Fprintf(h, "%d:%s\n", len(s), s)
+	}
+	writePart(format)
+	writePart(string(profile))
+	writePart(subURL)
+	writePart(strconv.FormatBool(clashUDP))
+	writePart(strconv.FormatBool(legacyTUN))
+	writePart(strconv.Itoa(int(ruleSetDownload)))
+	writePart(clashTpl)
+	writePart(singboxTpl)
+	writePart(strconv.Itoa(len(links)))
+	for _, l := range links {
+		writePart(l)
+	}
+	writePart(strconv.Itoa(len(aiKeys)))
+	for _, k := range aiKeys {
+		writePart(k)
+	}
+	_, _ = fmt.Fprintf(h, "%d:", len(overlayJSON))
+	_, _ = h.Write(overlayJSON)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (a *API) renderSubCached(key string, render func() (string, string, error)) (body, ctype, etag string, err error) {
+	now := time.Now().Unix()
+	a.subRenderMu.Lock()
+	if e, ok := a.subRenderCache[key]; ok && now < e.exp {
+		a.subRenderMu.Unlock()
+		return e.body, e.ctype, e.etag, nil
+	}
+	a.subRenderMu.Unlock()
+
+	body, ctype, err = render()
+	if err != nil {
+		return "", "", "", err
+	}
+	sum := sha256.Sum256([]byte(ctype + "\x00" + body))
+	etag = `"` + hex.EncodeToString(sum[:16]) + `"`
+
+	a.subRenderMu.Lock()
+	if a.subRenderCache == nil {
+		a.subRenderCache = make(map[string]subRenderCacheEntry)
+	}
+	for k, e := range a.subRenderCache {
+		if now >= e.exp {
+			delete(a.subRenderCache, k)
+		}
+	}
+	if len(a.subRenderCache) >= subRenderCacheMaxLen {
+		a.subRenderCache = make(map[string]subRenderCacheEntry)
+	}
+	a.subRenderCache[key] = subRenderCacheEntry{
+		body:  body,
+		ctype: ctype,
+		etag:  etag,
+		exp:   now + subRenderCacheTTL,
+	}
+	a.subRenderMu.Unlock()
+	return body, ctype, etag, nil
+}
+
+func ifNoneMatchMatches(headerVal, etag string) bool {
+	if headerVal == "" || etag == "" {
+		return false
+	}
+	target := strings.TrimPrefix(strings.TrimSpace(etag), "W/")
+	for _, raw := range strings.Split(headerVal, ",") {
+		cand := strings.TrimSpace(raw)
+		if cand == "*" {
+			return true
+		}
+		if strings.TrimPrefix(cand, "W/") == target {
+			return true
+		}
+	}
+	return false
 }
 
 // recordSubscriptionFetch is best-effort and never changes the subscription

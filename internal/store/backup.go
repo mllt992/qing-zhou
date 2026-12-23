@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -77,19 +78,23 @@ func (s *Store) BackupTo(dst string) error {
 	if err := os.Link(tmp, abs); err != nil {
 		return err
 	}
-	d, err := os.Open(parent)
-	if err != nil {
-		os.Remove(abs)
-		return err
-	}
-	err = d.Sync()
-	closeErr := d.Close()
-	if err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		os.Remove(abs)
-		return err
+	// On Windows, FlushFileBuffers on a directory handle always fails with
+	// ERROR_ACCESS_DENIED; the snapshot file itself was already fsynced above.
+	if runtime.GOOS != "windows" {
+		d, err := os.Open(parent)
+		if err != nil {
+			os.Remove(abs)
+			return err
+		}
+		err = d.Sync()
+		closeErr := d.Close()
+		if err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			os.Remove(abs)
+			return err
+		}
 	}
 	return nil
 }

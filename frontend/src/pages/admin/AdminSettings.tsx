@@ -136,6 +136,8 @@ export function AdminSettings() {
   const [revokeToken, setRevokeToken] = useState<{ id: number; name: string } | null>(null)
   const [auditItems, setAuditItems] = useState<Array<{ id: number; tool_name: string; status?: string; created_at: number }>>([])
   const [auditError, setAuditError] = useState(false)
+  const [auditClearing, setAuditClearing] = useState(false)
+  const [clearAuditOpen, setClearAuditOpen] = useState(false)
   useEffect(() => {
     if (section !== 'tokens') return
     const ctrl = new AbortController()
@@ -236,6 +238,9 @@ export function AdminSettings() {
       for (const [k, v] of changed) {
         if (k.startsWith('_') || v === undefined || v === null) continue
         payload[k] = k === TELEGRAM_COMMANDS ? normalizeTelegramCommands(String(v)) : typeof v === 'boolean' ? (v ? 'true' : 'false') : String(v)
+      }
+      if (original._settings_version != null && String(original._settings_version) !== '') {
+        payload._settings_version = String(original._settings_version)
       }
       const result = await apiPut<Record<string, any>>('/api/admin/settings', payload)
       if (result && typeof result === 'object' && !Array.isArray(result)) { setSettings(result); setOriginal(result) }
@@ -471,6 +476,11 @@ export function AdminSettings() {
               <div className="sys87-fields">
                 <div className="sys87-field"><Label htmlFor="st-url">面板外部访问地址</Label><Input id="st-url" type="url" value={settings.public_base || ''} disabled={lockedKeys.has('public_base')} onChange={(e) => setField('public_base', e.target.value)} placeholder="https://example.com" /></div>
                 <div className="sys87-field"><Label htmlFor="st-node-host">节点对外地址</Label><Input id="st-node-host" disabled={lockedKeys.has('node_host_override')} value={settings.node_host_override || ''} onChange={(e) => setField('node_host_override', e.target.value)} /><small>只填写域名或 IP，不填写协议与端口。</small></div>
+                <div className="sys87-field sys87-full">
+                  <Label htmlFor="st-trusted-proxies">可信代理（Trusted Proxies）</Label>
+                  <Input id="st-trusted-proxies" disabled={lockedKeys.has('trusted_proxies')} value={settings.trusted_proxies || ''} onChange={(e) => setField('trusted_proxies', e.target.value)} placeholder="如 10.0.0.2, 172.18.0.0/16（留空则仅信任本机回环）" />
+                  <small>默认始终信任回环地址（127.0.0.1 / ::1）；反向代理在其他主机或容器网段时填写其 IP 或 CIDR，逗号分隔。非可信来源携带的 X-Forwarded-* 请求头将被忽略。</small>
+                </div>
                 <div className="sys87-field sys87-full">
                   <Button variant="outline" size="sm" className="justify-self-start" disabled={detectingHosts || lockedKeys.has('node_host_override')} onClick={async () => {
                     setDetectingHosts(true)
@@ -1162,7 +1172,57 @@ export function AdminSettings() {
                     })}
                   </div>
                 )}
-                <div className="space-y-2"><h3 className="font-semibold">近期 MCP 操作</h3>
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="font-semibold">近期 MCP 操作</h3>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 text-xs">
+                        <Switch
+                          checked={settings.mcp_audit_enabled == null || settings.mcp_audit_enabled === '' || isOn(settings.mcp_audit_enabled)}
+                          onCheckedChange={async (v) => {
+                            try {
+                              const payload: Record<string, string> = { mcp_audit_enabled: v ? 'true' : 'false' }
+                              if (original._settings_version != null && String(original._settings_version) !== '') {
+                                payload._settings_version = String(original._settings_version)
+                              }
+                              const saved = await apiPut<Record<string, any>>('/api/admin/settings', payload)
+                              if (saved && typeof saved === 'object') { setSettings(saved); setOriginal(saved) }
+                              toast.success(v ? '已开启 MCP 审计日志' : '已关闭 MCP 审计日志')
+                            } catch (e: any) { toast.error(e?.message || '更新日志开关失败') }
+                          }}
+                          aria-label="记录 MCP 审计日志"
+                        />
+                        <span>记录日志</span>
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 text-xs">
+                        <span>保留天数</span>
+                        <Input
+                          type="number"
+                          min={0}
+                          max={3650}
+                          className="h-7 w-20 text-xs"
+                          value={settings.mcp_audit_retention_days ?? '30'}
+                          onChange={(e) => setField('mcp_audit_retention_days', e.target.value)}
+                          onBlur={async (e) => {
+                            const raw = e.target.value.trim()
+                            if (raw === String(original.mcp_audit_retention_days ?? '30')) return
+                            try {
+                              const payload: Record<string, string> = { mcp_audit_retention_days: raw || '0' }
+                              if (original._settings_version != null && String(original._settings_version) !== '') {
+                                payload._settings_version = String(original._settings_version)
+                              }
+                              const saved = await apiPut<Record<string, any>>('/api/admin/settings', payload)
+                              if (saved && typeof saved === 'object') { setSettings(saved); setOriginal(saved) }
+                              toast.success('审计日志保留时长已保存')
+                            } catch (err: any) { toast.error(err?.message || '保存保留天数失败') }
+                          }}
+                        />
+                      </label>
+                      <Button variant="outline" size="sm" disabled={auditClearing || auditItems.length === 0} onClick={() => setClearAuditOpen(true)}>
+                        <Trash2 className="h-3.5 w-3.5" /> 清空日志
+                      </Button>
+                    </div>
+                  </div>
                   {auditError ? <p role="alert">无法读取 MCP 审计记录。</p> : auditItems.length ? <ul className="space-y-1 text-xs">{auditItems.map(item => <li key={item.id} className="flex flex-wrap items-center justify-between gap-2"><code>{item.tool_name}</code><span>{fmtDateTime(item.created_at)}{item.status ? ' · ' + item.status : ''}</span></li>)}</ul> : <EmptyState title="暂无近期 MCP 操作" />}
                 </div>
               </section>
@@ -1183,6 +1243,18 @@ export function AdminSettings() {
         </div>
       </div>
 
+
+      <ConfirmDialog open={clearAuditOpen} onOpenChange={(open) => { if (!open && !auditClearing) setClearAuditOpen(false) }} title="清空全部 MCP 审计日志？" description="清空后历史 MCP 调用记录将无法恢复。" confirmText="确认清空" destructive loading={auditClearing} onConfirm={async () => {
+        if (auditClearing) return
+        setAuditClearing(true)
+        try {
+          await apiDelete('/api/admin/mcp/audit-logs')
+          setAuditItems([])
+          setClearAuditOpen(false)
+          toast.success('MCP 审计日志已清空')
+        } catch (e: any) { toast.error(e?.message || '清空失败') }
+        finally { setAuditClearing(false) }
+      }} />
 
       <ConfirmDialog open={Boolean(revokeToken)} onOpenChange={open => { if (!open && !tokenBusy) setRevokeToken(null) }} title={`吊销 ${revokeToken?.name || ''}？`} description="该令牌将立即失效，依赖它的客户端需要新令牌。" confirmText="确认吊销" destructive loading={tokenBusy} onConfirm={async () => {
         if (!revokeToken || tokenBusy) return

@@ -223,6 +223,24 @@ const STAT_FILTERS = [
 
 type StatFilter = (typeof STAT_FILTERS)[number]
 
+const STAT_FILTER_PARAM: Record<StatFilter, string> = {
+  '全部': 'all',
+  '正常': 'active',
+  '在线': 'online',
+  '从未拉取订阅': 'no_sub',
+  '无有效套餐': 'no_plan',
+  '7 天内到期': 'expiring_7d',
+  '已封禁': 'banned',
+}
+
+interface AdminUsersPageResponse {
+  items?: AdminUser[]
+  total?: number
+  page?: number
+  page_size?: number
+  counts?: Record<string, number>
+}
+
 const VIEW_PREF_KEY = 'qz_admin_users_view'
 
 function getInitialViewMode(): 'table' | 'card' {
@@ -290,10 +308,13 @@ export function AdminUsers() {
   useEffect(() => { setTab(legacyGroups ? 'groups' : 'users') }, [legacyGroups])
 
   const [users, setUsers] = useState<AdminUser[]>([])
+  const [serverTotal, setServerTotal] = useState<number | null>(null)
+  const [serverCounts, setServerCounts] = useState<Record<string, number> | null>(null)
   const [groups, setGroups] = useState<UserGroup[]>([])
   const [packages, setPackages] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const usersLoadSeq = useRef(0)
 
   const [viewMode, setViewMode] = useState<'table' | 'card'>(getInitialViewMode)
   const [manualView, setManualView] = useState<boolean>(() => {
@@ -744,30 +765,61 @@ export function AdminUsers() {
     } catch {}
   }
 
-  const load = async () => {
+  const buildUsersURL = (targetPage: number, targetPageSize: number) => {
+    const params = new URLSearchParams({
+      page: String(targetPage),
+      page_size: String(targetPageSize),
+      stat: STAT_FILTER_PARAM[statFilter],
+      group_id: groupFilter,
+      sort: sortBy,
+      dir: sortBy === 'expiry' ? 'asc' : 'desc',
+    })
+    if (query.trim()) params.set('q', query.trim())
+    return `/api/admin/users?${params.toString()}`
+  }
+
+  const applyUsersResponse = (val: AdminUser[] | AdminUsersPageResponse) => {
+    if (Array.isArray(val)) {
+      setUsers(val)
+      setServerTotal(null)
+      setServerCounts(null)
+    } else if (val && Array.isArray(val.items)) {
+      setUsers(val.items)
+      setServerTotal(typeof val.total === 'number' ? val.total : val.items.length)
+      setServerCounts(val.counts || null)
+    } else {
+      setUsers([])
+      setServerTotal(null)
+      setServerCounts(null)
+    }
+  }
+
+  const load = async (targetPage = page, targetPageSize = pageSize) => {
+    const seq = ++usersLoadSeq.current
     setLoading(true)
     setError('')
     try {
       const [uRes, gRes, pRes] = await Promise.allSettled([
-        apiList<AdminUser>('/api/admin/users'),
+        apiGet<AdminUser[] | AdminUsersPageResponse>(buildUsersURL(targetPage, targetPageSize)),
         apiList<UserGroup>('/api/admin/user-groups'),
         apiList<any>('/api/admin/packages'),
       ])
+      if (seq !== usersLoadSeq.current) return
       if (gRes.status === 'fulfilled') { setGroups(gRes.value); setGroupReadError('') }
       else setGroupReadError(gRes.reason?.message || '读取分组失败')
-      if (uRes.status === 'fulfilled') setUsers(uRes.value)
+      if (uRes.status === 'fulfilled') applyUsersResponse(uRes.value)
       else throw uRes.reason
       if (pRes.status === 'fulfilled') setPackages(pRes.value)
     } catch (e: any) {
-      setError(e?.message || '加载用户列表失败')
+      if (seq === usersLoadSeq.current) setError(e?.message || '加载用户列表失败')
     } finally {
-      setLoading(false)
+      if (seq === usersLoadSeq.current) setLoading(false)
     }
   }
 
   useEffect(() => {
-    load()
-  }, [])
+    void load(page, pageSize)
+  }, [page, pageSize, statFilter, groupFilter, sortBy, query]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const groupMap = useMemo(() => new Map(groups.map((g) => [g.id, g.name])), [groups])
 
@@ -816,10 +868,12 @@ export function AdminUsers() {
     setPage(1)
   }, [statFilter, groupFilter, query, sortBy])
 
-  const lastPage = Math.max(1, Math.ceil(filtered.length / pageSize))
+  const isServerPaged = serverTotal !== null
+  const totalFiltered = isServerPaged ? serverTotal : filtered.length
+  const lastPage = Math.max(1, Math.ceil(totalFiltered / pageSize))
   const currentPage = Math.min(page, lastPage)
   useEffect(() => { if (page > lastPage) setPage(lastPage) }, [page, lastPage])
-  const paged = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize)
+  const paged = isServerPaged ? users : filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize)
   const groupSections = useMemo(() => {
     if (!grouped) return [{ key: 'flat', label: '', users: paged }]
     const sections = new Map<number, AdminUser[]>()
@@ -1127,7 +1181,9 @@ export function AdminUsers() {
           {/* 原型 .stats83 7 项可点击统计筛选条 */}
           <div className="stats83" aria-label="用户统计">
             {STAT_FILTERS.map((label) => {
-              const count = groupScopedUsers.filter((u) => matchesStatFilter(u, label)).length
+              const count = serverCounts
+                ? (serverCounts[STAT_FILTER_PARAM[label]] ?? 0)
+                : groupScopedUsers.filter((u) => matchesStatFilter(u, label)).length
               const active = statFilter === label
               return (
                 <Button
@@ -1213,7 +1269,7 @@ export function AdminUsers() {
             <Button className="h-9" variant={grouped ? 'secondary' : 'outline'} aria-label="按分组显示" aria-pressed={grouped} onClick={() => selectGrouping(!grouped)}>
               按分组显示
             </Button>
-            <Button className="h-9" variant="outline" onClick={load}>
+            <Button className="h-9" variant="outline" onClick={() => void load()}>
               <RefreshCw className="h-3.5 w-3.5" /> 刷新
             </Button>
           </div>
@@ -1445,9 +1501,9 @@ export function AdminUsers() {
           <Pagination
             page={currentPage}
             pageSize={pageSize}
-            total={filtered.length}
+            total={totalFiltered}
             onPageChange={setPage}
-            onPageSizeChange={setPageSize}
+            onPageSizeChange={(size) => { setPageSize(size); setPage(1) }}
           />
         </TabsContent>
 

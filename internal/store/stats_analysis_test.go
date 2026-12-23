@@ -353,3 +353,79 @@ func TestPeriodStats_WindowsDoNotOverlap(t *testing.T) {
 		t.Errorf("上期流量=%d, want 40（两个窗口不能重叠）", prev.Traffic)
 	}
 }
+
+func TestUserStats_CTEResultsIndexesAndMCPAuditPrune(t *testing.T) {
+	st := newStatsStore(t)
+
+	// Verify PRAGMAs and new indexes exist (#223).
+	var tempStore int
+	if err := st.DB().QueryRow(`PRAGMA temp_store`).Scan(&tempStore); err != nil {
+		t.Fatal(err)
+	}
+	if tempStore != 2 { // MEMORY = 2
+		t.Fatalf("PRAGMA temp_store = %d, want 2 (MEMORY)", tempStore)
+	}
+	for _, idx := range []string{"idx_ptx_user_type", "idx_user_plans_order"} {
+		var name string
+		err := st.DB().QueryRow(`SELECT name FROM sqlite_master WHERE type='index' AND name=?`, idx).Scan(&name)
+		if err != nil || name != idx {
+			t.Fatalf("missing index %s (err=%v)", idx, err)
+		}
+	}
+
+	// User without plans must return empty PackageNames (not null/error) and correct spend sorting.
+	u1, _ := st.CreateUser(NewUser{Username: "alpha", PasswordHash: "x"})
+	u2, _ := st.CreateUser(NewUser{Username: "beta", PasswordHash: "x"})
+	now := time.Now().Unix()
+	for i, name := range []string{"月付A", "月付B", "月付A"} {
+		if _, err := insertBucket(st.DB(), &Bucket{
+			UserID: u1, Kind: "plan", Name: name, ClientName: fmt.Sprintf("qz_alpha_%d", i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.DB().Exec(`INSERT INTO traffic_samples (user_id,ts,up,down) VALUES (?,?,100,50),(?,?,200,100)`,
+		u1, now-3600, u2, now-3600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(`INSERT INTO point_transactions (user_id,type,amount,balance_after,note,created_at) VALUES (?,?,?,?,?,?),(?,?,?,?,?,?)`,
+		u1, "purchase", -120, 0, "p1", now,
+		u2, "purchase", -500, 0, "p2", now); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, total, err := st.UserStats(UserStatFilter{Sort: "spend", Desc: true, Days: 7})
+	if err != nil || total != 2 || len(rows) != 2 {
+		t.Fatalf("unexpected UserStats result: rows=%d total=%d err=%v", len(rows), total, err)
+	}
+	if rows[0].Username != "beta" || rows[0].Spend != 500 || rows[0].RangeTraffic != 300 || len(rows[0].PackageNames) != 0 {
+		t.Fatalf("unexpected top spender row: %+v", rows[0])
+	}
+	if rows[1].Username != "alpha" || rows[1].Spend != 120 || rows[1].Packages != "月付A、月付B、月付A" {
+		t.Fatalf("unexpected second row: %+v", rows[1])
+	}
+	wantNames := []UserStatPackageName{{Name: "月付A", Count: 2}, {Name: "月付B", Count: 1}}
+	if !reflect.DeepEqual(rows[1].PackageNames, wantNames) {
+		t.Fatalf("alpha PackageNames = %#v, want %#v", rows[1].PackageNames, wantNames)
+	}
+
+	// Verify batched MCP audit insert + explicit PruneMCPAuditLogs (#224).
+	for i := 0; i < 65; i++ {
+		if err := st.InsertMCPAuditLog(MCPAuditLog{ToolName: "ping", CreatedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.InsertMCPAuditLog(MCPAuditLog{ToolName: "old", CreatedAt: now - 40*86400}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PruneMCPAuditLogs(time.Unix(now, 0)); err != nil {
+		t.Fatal(err)
+	}
+	_, auditTotal, err := st.ListMCPAuditLogs(200, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if auditTotal != 65 {
+		t.Fatalf("expected 65 audit rows after prune, got %d", auditTotal)
+	}
+}

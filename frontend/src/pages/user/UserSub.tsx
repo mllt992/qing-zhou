@@ -211,6 +211,11 @@ export function UserSub() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [loadWarnings, setLoadWarnings] = useState<string[]>([])
+  const [sectionErrors, setSectionErrors] = useState<{ sub: string; plans: string; nodes: string }>({
+    sub: '',
+    plans: '',
+    nodes: '',
+  })
   const [renewing, setRenewing] = useState<number[]>([])
   const [nodePath, setNodePath] = useState<UserNode|null>(null)
   const nodePathTrigger = useRef<HTMLButtonElement | null>(null)
@@ -257,6 +262,11 @@ export function UserSub() {
       const requests = [pRes,sRes,nRes,aRes,pxRes] as const
       const names = ['套餐','订阅地址','节点','通用代理凭据','混合代理']
       const rejected = requests.flatMap((r,i)=>r.status==='rejected'?[`${names[i]}：${r.reason?.message||'加载失败'}`]:[])
+      setSectionErrors({
+        plans: pRes.status === 'rejected' ? (pRes.reason?.message || '套餐列表加载失败，请重试') : '',
+        sub: sRes.status === 'rejected' ? (sRes.reason?.message || '订阅地址加载失败，请重试') : '',
+        nodes: nRes.status === 'rejected' ? (nRes.reason?.message || '节点列表加载失败，请重试') : '',
+      })
       setLoadWarnings(rejected)
       if (requests.every(r=>r.status==='rejected')) setError(rejected.join('；'))
     } catch (e: any) {
@@ -645,7 +655,12 @@ export function UserSub() {
                 <RotateCcw className="h-3.5 w-3.5" /> 重置订阅地址
               </Button>
             </div>
-          </> : (
+          </> : sectionErrors.sub ? (
+            <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/30 p-3 text-xs">
+              <span>{sectionErrors.sub}</span>
+              <Button variant="outline" size="sm" onClick={load}>重试</Button>
+            </div>
+          ) : (
             <p className="text-xs text-muted-foreground">暂无可用订阅地址，请先开通套餐。</p>
           )}
         </CardContent>
@@ -685,7 +700,12 @@ export function UserSub() {
             </SheetContent>
           </Sheet>}
         </div>
-        {activePlans.length === 0 ? (
+        {sectionErrors.plans ? (
+          <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/30 p-3 text-xs">
+            <span>{sectionErrors.plans}</span>
+            <Button variant="outline" size="sm" onClick={load}>重试</Button>
+          </div>
+        ) : activePlans.length === 0 ? (
           <EmptyState
             title="暂无有效套餐"
             description="前往积分商城开通套餐后，即可获取订阅地址与节点。"
@@ -941,7 +961,12 @@ export function UserSub() {
           </div>
         </CardHeader>
         <CardContent>
-          {filteredNodes.length === 0 ? (
+          {sectionErrors.nodes ? (
+            <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/30 p-3 text-xs">
+              <span>{sectionErrors.nodes}</span>
+              <Button variant="outline" size="sm" onClick={load}>重试</Button>
+            </div>
+          ) : filteredNodes.length === 0 ? (
             <EmptyState title="暂无匹配节点" description="当前套餐暂无分配节点或筛选条件无匹配。" />
           ) : (
             <div className="space-y-3">

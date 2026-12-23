@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -55,7 +56,7 @@ func (a *API) mcpHTTPHandler() http.Handler {
 	})
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip := clientIP(r)
+		ip := a.clientIP(r)
 		if a.mcpRL != nil && !a.mcpRL.allow(ip) {
 			fail(w, http.StatusTooManyRequests, "MCP 请求过于频繁，请稍后再试")
 			return
@@ -228,5 +229,25 @@ func (a *API) handleAdminMCPAuditLogs(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "读取 MCP 审计日志失败")
 		return
 	}
-	ok(w, J{"rows": rows, "total": total})
+	ok(w, J{
+		"rows":           rows,
+		"total":          total,
+		"enabled":        a.st.MCPAuditEnabled(),
+		"retention_days": a.st.MCPAuditRetentionDays(),
+	})
+}
+
+// DELETE /api/admin/mcp/audit-logs — clear stored audit logs (admin JWT only).
+func (a *API) handleAdminClearMCPAuditLogs(w http.ResponseWriter, r *http.Request) {
+	if !a.requireJWTAdmin(w, r) {
+		return
+	}
+	deleted, err := a.st.ClearMCPAuditLogs()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "清空审计日志失败")
+		return
+	}
+	uid, _ := r.Context().Value(ctxUserID).(int64)
+	log.Printf("audit: mcp_audit_logs cleared count=%d by=%d", deleted, uid)
+	ok(w, J{"deleted": deleted})
 }
