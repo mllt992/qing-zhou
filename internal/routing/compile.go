@@ -109,12 +109,30 @@ func compilePolicy(id int64, action string, doc Document, clashPolicy string, to
 	var rules []map[string]any
 	var sets []map[string]any
 	var plain []Rule
+	inlineSeq := 0
+	nextInlineTag := func() string {
+		inlineSeq++
+		if inlineSeq == 1 {
+			return fmt.Sprintf("qz-rs-%d", id)
+		}
+		return fmt.Sprintf("qz-rs-%d-%d", id, inlineSeq)
+	}
+	flushPlain := func() {
+		if len(plain) == 0 {
+			return
+		}
+		sbRules, extra := singboxPlain(nextInlineTag, action, plain, to)
+		rules = append(rules, sbRules...)
+		sets = append(sets, extra...)
+		plain = nil
+	}
 	for _, rule := range doc.Rules {
 		if rule.Type == "logical" {
+			flushPlain()
 			if line, ok := clashLogical(rule, clashPolicy); ok {
 				lines = append(lines, line)
 			}
-			if sb, extra := singboxRoute(id, action, rule, to); sb != nil {
+			if sb, extra := singboxRoute(nextInlineTag, action, rule, to); sb != nil {
 				rules = append(rules, sb)
 				sets = append(sets, extra...)
 			}
@@ -123,13 +141,7 @@ func compilePolicy(id int64, action string, doc Document, clashPolicy string, to
 		plain = append(plain, rule)
 		lines = append(lines, clashSimple(rule, clashPolicy)...)
 	}
-	if len(plain) > 0 {
-		sb, extra := singboxPlain(id, action, plain, to)
-		if sb != nil {
-			rules = append(rules, sb)
-		}
-		sets = append(sets, extra...)
-	}
+	flushPlain()
 	return lines, rules, sets
 }
 
@@ -240,26 +252,168 @@ func clashExpr(rule Rule) (string, bool, bool) {
 	return body, noResolve, body != ""
 }
 
-func singboxPlain(id int64, action string, rules []Rule, to Target) (map[string]any, []map[string]any) {
-	merged := Rule{}
+// singboxPlain splits independent matcher categories so sing-box evaluates them
+// as OR rather than AND. Inside a single sing-box route/headless rule object,
+// distinct matcher families (domain*, ip_cidr, port, port_range, network) are
+// strictly ANDed together; merging e.g. domain_suffix and ip_cidr into one
+// object causes neither to ever match.
+func singboxPlain(nextInlineTag func() string, action string, rules []Rule, to Target) ([]map[string]any, []map[string]any) {
+	var dom Rule
+	var ipCIDR, geosite, geoip, portRange, network []string
+	var ports []int
+	var compound []Rule
 	for _, rule := range rules {
-		merged.Domain = append(merged.Domain, rule.Domain...)
-		merged.DomainSuffix = append(merged.DomainSuffix, rule.DomainSuffix...)
-		merged.DomainKeyword = append(merged.DomainKeyword, rule.DomainKeyword...)
-		merged.DomainRegex = append(merged.DomainRegex, rule.DomainRegex...)
-		merged.IPCIDR = append(merged.IPCIDR, rule.IPCIDR...)
-		merged.Geosite = append(merged.Geosite, rule.Geosite...)
-		merged.GeoIP = append(merged.GeoIP, rule.GeoIP...)
-		merged.Port = append(merged.Port, rule.Port...)
-		merged.PortRange = append(merged.PortRange, rule.PortRange...)
-		merged.Network = append(merged.Network, rule.Network...)
+		if isSingleFamilyPlain(rule) {
+			dom.Domain = append(dom.Domain, rule.Domain...)
+			dom.DomainSuffix = append(dom.DomainSuffix, rule.DomainSuffix...)
+			dom.DomainKeyword = append(dom.DomainKeyword, rule.DomainKeyword...)
+			dom.DomainRegex = append(dom.DomainRegex, rule.DomainRegex...)
+			ipCIDR = append(ipCIDR, rule.IPCIDR...)
+			geosite = append(geosite, rule.Geosite...)
+			geoip = append(geoip, rule.GeoIP...)
+			ports = append(ports, rule.Port...)
+			portRange = append(portRange, rule.PortRange...)
+			network = append(network, rule.Network...)
+			continue
+		}
+		compound = append(compound, rule)
 	}
-	return singboxRoute(id, action, merged, to)
+
+	var headlessList []any
+	if domObj := domainHeadlessObject(dom); domObj != nil {
+		headlessList = append(headlessList, domObj)
+	}
+	if len(ipCIDR) > 0 {
+		headlessList = append(headlessList, map[string]any{"ip_cidr": ipCIDR})
+	}
+	if len(ports) == 1 {
+		headlessList = append(headlessList, map[string]any{"port": ports[0]})
+	} else if len(ports) > 1 {
+		headlessList = append(headlessList, map[string]any{"port": ports})
+	}
+	if len(portRange) > 0 {
+		headlessList = append(headlessList, map[string]any{"port_range": portRange})
+	}
+	if len(network) > 0 {
+		headlessList = append(headlessList, map[string]any{"network": network})
+	}
+
+	var setTags []string
+	var extra []map[string]any
+	seenTag := map[string]bool{}
+	for _, code := range geosite {
+		tag, set := remoteSet("geosite", code)
+		if !seenTag[tag] {
+			seenTag[tag] = true
+			setTags = append(setTags, tag)
+			extra = append(extra, set)
+		}
+	}
+	for _, code := range geoip {
+		tag, set := remoteSet("geoip", code)
+		if !seenTag[tag] {
+			seenTag[tag] = true
+			setTags = append(setTags, tag)
+			extra = append(extra, set)
+		}
+	}
+
+	var outRules []map[string]any
+	switch {
+	case len(setTags) > 0:
+		tags := append([]string{}, setTags...)
+		if len(headlessList) > 0 {
+			inlineTag := nextInlineTag()
+			extra = append([]map[string]any{{
+				"type": "inline", "tag": inlineTag, "rules": headlessList,
+			}}, extra...)
+			tags = append([]string{inlineTag}, tags...)
+		}
+		route := map[string]any{}
+		applyAction(route, action, to)
+		if len(tags) == 1 {
+			route["rule_set"] = tags[0]
+		} else {
+			route["rule_set"] = tags
+		}
+		outRules = append(outRules, route)
+	case len(headlessList) > 0:
+		for _, item := range headlessList {
+			m, _ := item.(map[string]any)
+			route := map[string]any{}
+			applyAction(route, action, to)
+			for k, v := range m {
+				route[k] = v
+			}
+			outRules = append(outRules, route)
+		}
+	}
+
+	// Preserve intentional multi-field AND rules authored in sing-box source JSON.
+	for _, r := range compound {
+		if sb, more := singboxRoute(nextInlineTag, action, r, to); sb != nil {
+			outRules = append(outRules, sb)
+			extra = append(extra, more...)
+		}
+	}
+	return outRules, extra
 }
 
-func singboxRoute(id int64, action string, rule Rule, to Target) (map[string]any, []map[string]any) {
+// isSingleFamilyPlain reports whether rule carries matchers from at most one
+// sing-box matcher family (domain*, ip_cidr, geosite, geoip, port, port_range,
+// or network) and is not inverted.
+func isSingleFamilyPlain(r Rule) bool {
+	if r.Invert {
+		return false
+	}
+	families := 0
+	if len(r.Domain)+len(r.DomainSuffix)+len(r.DomainKeyword)+len(r.DomainRegex) > 0 {
+		families++
+	}
+	if len(r.IPCIDR) > 0 {
+		families++
+	}
+	if len(r.Geosite) > 0 {
+		families++
+	}
+	if len(r.GeoIP) > 0 {
+		families++
+	}
+	if len(r.Port) > 0 {
+		families++
+	}
+	if len(r.PortRange) > 0 {
+		families++
+	}
+	if len(r.Network) > 0 {
+		families++
+	}
+	return families <= 1
+}
+
+func domainHeadlessObject(r Rule) map[string]any {
+	obj := map[string]any{}
+	if len(r.Domain) > 0 {
+		obj["domain"] = r.Domain
+	}
+	if len(r.DomainSuffix) > 0 {
+		obj["domain_suffix"] = r.DomainSuffix
+	}
+	if len(r.DomainKeyword) > 0 {
+		obj["domain_keyword"] = r.DomainKeyword
+	}
+	if len(r.DomainRegex) > 0 {
+		obj["domain_regex"] = r.DomainRegex
+	}
+	if len(obj) == 0 {
+		return nil
+	}
+	return obj
+}
+
+func singboxRoute(nextInlineTag func() string, action string, rule Rule, to Target) (map[string]any, []map[string]any) {
 	var sets []map[string]any
-	headless, setTags, extra := headlessRule(id, rule, &sets)
+	headless, setTags, extra := headlessRule(rule, &sets)
 	if headless == nil && len(setTags) == 0 {
 		return nil, nil
 	}
@@ -273,7 +427,7 @@ func singboxRoute(id int64, action string, rule Rule, to Target) (map[string]any
 	}
 	tags := append([]string{}, setTags...)
 	if len(headless) > 0 {
-		inlineTag := fmt.Sprintf("qz-rs-%d", id)
+		inlineTag := nextInlineTag()
 		sets = append([]map[string]any{{
 			"type": "inline", "tag": inlineTag, "rules": []any{headless},
 		}}, sets...)
@@ -292,13 +446,13 @@ func singboxRoute(id int64, action string, rule Rule, to Target) (map[string]any
 
 // headlessRule returns a sing-box headless object plus remote rule-set tags
 // referenced by geosite/geoip. The remote set objects are appended to sets.
-func headlessRule(id int64, rule Rule, sets *[]map[string]any) (map[string]any, []string, []map[string]any) {
+func headlessRule(rule Rule, sets *[]map[string]any) (map[string]any, []string, []map[string]any) {
 	if rule.Type == "logical" {
 		children := make([]any, 0, len(rule.Rules))
 		var tags []string
 		var extra []map[string]any
 		for _, child := range rule.Rules {
-			h, childTags, childSets := headlessRule(id, child, sets)
+			h, childTags, childSets := headlessRule(child, sets)
 			extra = append(extra, childSets...)
 			if h != nil {
 				children = append(children, h)
@@ -334,6 +488,9 @@ func headlessRule(id int64, rule Rule, sets *[]map[string]any) (map[string]any, 
 		obj["port"] = rule.Port[0]
 	} else if len(rule.Port) > 1 {
 		obj["port"] = rule.Port
+	}
+	if rule.Invert && len(obj) > 0 {
+		obj["invert"] = true
 	}
 	var tags []string
 	var extra []map[string]any
@@ -480,11 +637,11 @@ func surgeSimple(doc Document, policy string) []string {
 			if strings.Contains(value, ":") {
 				kind = "IP-CIDR6"
 			}
-			lines = append(lines, kind+","+value+","+policy)
+			lines = append(lines, kind+","+value+","+policy+",no-resolve")
 		}
 		for _, code := range rule.GeoIP {
 			if surgeSafe(code) {
-				lines = append(lines, "GEOIP,"+code+","+policy)
+				lines = append(lines, "GEOIP,"+code+","+policy+",no-resolve")
 			}
 		}
 	}

@@ -74,6 +74,11 @@ type API struct {
 	linkMu    sync.Mutex
 	linkCache map[int64]linkCacheEntry
 
+	// Bounded cache for rendered subscription configs (#222), keyed by a hash
+	// of all rendering inputs (links, templates, profile, format, routing bundle).
+	subRenderMu    sync.Mutex
+	subRenderCache map[string]subRenderCacheEntry
+
 	// In-flight per-node sing-box reinstalls; see nodever_admin.go.
 	upgradeMu   sync.Mutex
 	upgradeJobs map[int64]*nodeUpgradeJob
@@ -108,6 +113,15 @@ type API struct {
 	// monitorIntervalCh resets the panel host's local sampler when an admin
 	// changes the same cadence remote probes receive. Coalesced and non-blocking.
 	monitorIntervalCh chan struct{}
+	// alertIntervalCh wakes the fast probe/resource alert evaluator independently
+	// of StartLocalMetrics so neither loop consumes the other's wakeup signal.
+	alertIntervalCh chan struct{}
+
+	// Runtime trusted-proxy networks (loopback + env + DB trusted_proxies).
+	trustedProxyMu   sync.RWMutex
+	trustedProxyNets []*net.IPNet
+	// Serializes settings optimistic-version checks and writes.
+	settingsMu sync.Mutex
 }
 
 // SetSSHKeyDir points the panel at the directory holding SSH private key files.
@@ -213,10 +227,13 @@ func New(st *store.Store, secret []byte, mail *mailer.Mailer) *API {
 		remoteBackup:      backup.New(st),
 		themeState:        themes.NewStateStore(st),
 		linkCache:         make(map[int64]linkCacheEntry),
+		subRenderCache:    make(map[string]subRenderCacheEntry),
 		restartCh:         make(chan restartEvent, restartEventQueue),
 		opsCh:             make(chan string, opsMessageQueue),
 		monitorIntervalCh: make(chan struct{}, 1),
+		alertIntervalCh:   make(chan struct{}, 1),
 	}
+	a.refreshTrustedProxies()
 	// Self-updater: repo + optional GitHub token come from env or DB settings,
 	// falling back to the project's canonical repo.
 	a.updater = updater.New(
@@ -249,6 +266,10 @@ func (a *API) notifyRuntimeIntervalsChanged() {
 	}
 	select {
 	case a.monitorIntervalCh <- struct{}{}:
+	default:
+	}
+	select {
+	case a.alertIntervalCh <- struct{}{}:
 	default:
 	}
 }
@@ -405,6 +426,7 @@ func (a *API) Router() http.Handler {
 		ar.Put("/api/admin/tokens/{id}/mcp-scopes", a.handleAdminUpdateMCPTokenScopes)
 		ar.Delete("/api/admin/tokens/{id}", a.handleAdminRevokeAPIToken)
 		ar.Get("/api/admin/mcp/audit-logs", a.handleAdminMCPAuditLogs)
+		ar.Delete("/api/admin/mcp/audit-logs", a.handleAdminClearMCPAuditLogs)
 		ar.Get("/api/admin/onboarding", a.handleAdminOnboarding)
 		a.registerSetupRoutes(ar)
 		ar.Get("/api/admin/settings", a.handleGetSettings)

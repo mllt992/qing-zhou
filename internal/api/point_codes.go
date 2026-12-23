@@ -9,7 +9,7 @@ import (
 
 func (a *API) handleRedeemPoints(w http.ResponseWriter, r *http.Request) {
 	uid, _ := r.Context().Value(ctxUserID).(int64)
-	if !a.redeemRL.allow("user:"+itoa(uid)) || !a.redeemIPRL.allow(clientIP(r)) {
+	if !a.redeemRL.allow("user:"+itoa(uid)) || !a.redeemIPRL.allow(a.clientIP(r)) {
 		fail(w, 429, "兑换请求过于频繁，请稍后再试")
 		return
 	}

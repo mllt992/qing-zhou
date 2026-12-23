@@ -472,6 +472,29 @@ func privateBlockRule() map[string]interface{} {
 	}
 }
 
+// privateExtraCIDRs covers non-public destinations that sing-box ip_is_private
+// does not reject on its own: RFC 6598 CGNAT (100.64.0.0/10, including Alibaba
+// Cloud metadata 100.100.100.200 and mesh VPN space) plus IPv4-mapped IPv6
+// literals targeting loopback, RFC 1918, link-local, or CGNAT.
+var privateExtraCIDRs = []string{
+	"100.64.0.0/10",
+	"::ffff:0.0.0.0/104",
+	"::ffff:10.0.0.0/104",
+	"::ffff:100.64.0.0/106",
+	"::ffff:127.0.0.0/104",
+	"::ffff:169.254.0.0/112",
+	"::ffff:172.16.0.0/108",
+	"::ffff:192.168.0.0/112",
+}
+
+func privateExtraBlockRule() map[string]interface{} {
+	cidrs := append([]string(nil), privateExtraCIDRs...)
+	return map[string]interface{}{
+		"ip_cidr": cidrs,
+		"action":  "reject",
+	}
+}
+
 // directResolveScopes returns the inbounds whose traffic can leave from THIS
 // machine. A shared inbound needs a scoped resolve rule: resolve ordinary users
 // here, but exclude auth users whose logical route exits through a landing.
@@ -561,7 +584,7 @@ func injectPrivateBlock(cfg map[string]interface{}, directTags []string, exclude
 		}
 	}
 
-	head := []interface{}{privateBlockRule()}
+	head := []interface{}{privateBlockRule(), privateExtraBlockRule()}
 	// The resolve needs a DNS server to resolve *with*. When the base config has
 	// no referenceable one, emit the reject alone rather than a config sing-box
 	// would refuse: partial protection beats a node that cannot start.
@@ -591,7 +614,7 @@ func injectPrivateBlock(cfg map[string]interface{}, directTags []string, exclude
 				})
 			}
 		}
-		head = append(head, privateBlockRule())
+		head = append(head, privateBlockRule(), privateExtraBlockRule())
 	}
 	route["rules"] = append(head, rules...)
 }

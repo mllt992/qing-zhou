@@ -25,7 +25,7 @@ it('labels package state and recorded source separately in each same-product ord
       { id: 21, package_id: 9, kind: 'plan', name: '套餐卡片样例', order_id: 2, order_source: 'admin_grant', source_operator_id: 97, status: 'active', used: 5, traffic_limit: 100, expiry_at: 1789100000 },
     ],
   } as Record<string, unknown>
-  vi.stubGlobal('fetch', vi.fn(async (path: string) => new Response(JSON.stringify({ code: 0, data: data[path] ?? [] }), { status: 200 })))
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => new Response(JSON.stringify({ code: 0, data: data[path] ?? data[path.split('?')[0]] ?? [] }), { status: 200 })))
   render(<MemoryRouter><ToastProvider><AdminUsers /></ToastProvider></MemoryRouter>)
   fireEvent.click(await screen.findByRole('button', {name: '查看用户订单 套餐购买者'}))
   const sheet = await screen.findByRole('dialog')

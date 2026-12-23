@@ -1,7 +1,15 @@
 package store
 
 import (
+	"strconv"
+	"strings"
 	"time"
+)
+
+const (
+	SettingMCPAuditEnabled       = "mcp_audit_enabled"
+	SettingMCPAuditRetentionDays = "mcp_audit_retention_days"
+	defaultMCPAuditRetentionDays = 30
 )
 
 const mcpAuditSchema = `
@@ -35,9 +43,39 @@ type MCPAuditLog struct {
 	CreatedAt   int64  `json:"created_at"`
 }
 
+// MCPAuditEnabled reports whether MCP/operation audit logging is enabled (default true).
+func (s *Store) MCPAuditEnabled() bool {
+	v, err := s.GetSetting(SettingMCPAuditEnabled)
+	if err != nil || strings.TrimSpace(v) == "" {
+		return true
+	}
+	v = strings.TrimSpace(v)
+	return v != "0" && !strings.EqualFold(v, "false")
+}
+
+// MCPAuditRetentionDays returns the configured retention window in days.
+// 0 disables time-based pruning (the 5000-row cap still applies).
+func (s *Store) MCPAuditRetentionDays() int {
+	raw, err := s.GetSetting(SettingMCPAuditRetentionDays)
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return defaultMCPAuditRetentionDays
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n < 0 {
+		return defaultMCPAuditRetentionDays
+	}
+	if n > 3650 {
+		return 3650
+	}
+	return n
+}
+
 // InsertMCPAuditLog persists one MCP tool invocation and keeps table growth
 // bounded (retains the most recent 5000 rows via periodic lightweight pruning).
 func (s *Store) InsertMCPAuditLog(entry MCPAuditLog) error {
+	if !s.MCPAuditEnabled() {
+		return nil
+	}
 	if entry.CreatedAt == 0 {
 		entry.CreatedAt = time.Now().Unix()
 	}
@@ -52,9 +90,36 @@ func (s *Store) InsertMCPAuditLog(entry MCPAuditLog) error {
 	if err != nil {
 		return err
 	}
-	// Best-effort cap to keep SQLite small on busy AI-ops panels.
-	_, _ = s.db.Exec(`DELETE FROM mcp_audit_logs WHERE id < (SELECT COALESCE(MAX(id), 0) - 5000 FROM mcp_audit_logs)`)
+	// Batched cap pruning every 64 inserts avoids issuing a DELETE on every
+	// hot-path write while still bounding table growth on busy panels (#224).
+	if s.mcpAuditWrites.Add(1)%64 == 0 {
+		_, _ = s.db.Exec(`DELETE FROM mcp_audit_logs WHERE id < (SELECT COALESCE(MAX(id), 0) - 5000 FROM mcp_audit_logs)`)
+	}
 	return nil
+}
+
+// PruneMCPAuditLogs removes audit rows older than the configured retention days
+// and enforces the 5000-row safety cap.
+func (s *Store) PruneMCPAuditLogs(now time.Time) error {
+	days := s.MCPAuditRetentionDays()
+	if days > 0 {
+		cutoff := now.AddDate(0, 0, -days).Unix()
+		if _, err := s.db.Exec(`DELETE FROM mcp_audit_logs WHERE created_at < ?`, cutoff); err != nil {
+			return err
+		}
+	}
+	_, err := s.db.Exec(`DELETE FROM mcp_audit_logs WHERE id < (SELECT COALESCE(MAX(id), 0) - 5000 FROM mcp_audit_logs)`)
+	return err
+}
+
+// ClearMCPAuditLogs deletes all stored audit log rows and returns the count removed.
+func (s *Store) ClearMCPAuditLogs() (int64, error) {
+	res, err := s.db.Exec(`DELETE FROM mcp_audit_logs`)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 // ListMCPAuditLogs returns recent MCP tool invocations newest first.

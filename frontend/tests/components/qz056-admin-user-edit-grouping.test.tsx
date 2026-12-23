@@ -15,7 +15,7 @@ function mount(view: 'card' | 'table', plansFail = false, groupConflict = false,
     const url = String(input), method = init?.method || 'GET'
     const reply = (data: any, status = 200) => new Response(JSON.stringify({ code: status === 200 ? 0 : status, data, msg: '模拟读取失败' }), { status })
     if (url === '/api/admin/user-groups') return reply(groups)
-    if (url === '/api/admin/users') return reply(users)
+    if (url === '/api/admin/users' || (url.startsWith('/api/admin/users?') && !url.startsWith('/api/admin/users?q='))) return reply(users)
     if (url.startsWith('/api/admin/users?q=')) return reply(groupConflict ? [{ ...user, group_ids: [2] }] : users)
     if (url === '/api/admin/users/42/profile') return reply({ nickname: '', contact_qq: '12345', contact_wechat: '', contact_telegram: '', telegram_bot_bound: true })
     if (url === '/api/admin/users/42/plans') return plansFail ? reply(null, 503) : reply([{ id: 115, kind: 'plan', package_id: 0, traffic_limit: 2147483648, expiry_at: 1924991993 }])

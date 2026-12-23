@@ -117,8 +117,8 @@ func TestSourceFamilyEgressAddsPrefOutboundsAndSplitResolve(t *testing.T) {
 	}
 
 	rules := routeRules(t, raw)
-	if len(rules) < 5 {
-		t.Fatalf("expected split resolve + reject + two family routes, got %v", rules)
+	if len(rules) < 6 {
+		t.Fatalf("expected split resolve + private rejects + two family routes, got %v", rules)
 	}
 	if !isResolve(rules[0]) || rules[0]["strategy"] != "prefer_ipv4" {
 		t.Fatalf("rule[0] want prefer_ipv4 resolve: %v", rules[0])
@@ -135,14 +135,17 @@ func TestSourceFamilyEgressAddsPrefOutboundsAndSplitResolve(t *testing.T) {
 	if !isPrivateReject(rules[2]) {
 		t.Fatalf("rule[2] want private reject: %v", rules[2])
 	}
-	if !sameStrings(resolvedInbounds(rules[3]), []string{"in"}) ||
-		!sameStrings(stringSlice(rules[3]["source_ip_cidr"]), sourceIPv4CIDRs) ||
-		rules[3]["outbound"] != directIPv4PrefTag {
-		t.Fatalf("rule[3] want v4pref route: %v", rules[3])
+	if !isPrivateExtraReject(rules[3]) {
+		t.Fatalf("rule[3] want extra private CIDR reject: %v", rules[3])
 	}
 	if !sameStrings(resolvedInbounds(rules[4]), []string{"in"}) ||
-		rules[4]["outbound"] != directIPv6PrefTag || rules[4]["source_ip_cidr"] != nil {
-		t.Fatalf("rule[4] want v6pref route for remaining sources: %v", rules[4])
+		!sameStrings(stringSlice(rules[4]["source_ip_cidr"]), sourceIPv4CIDRs) ||
+		rules[4]["outbound"] != directIPv4PrefTag {
+		t.Fatalf("rule[4] want v4pref route: %v", rules[4])
+	}
+	if !sameStrings(resolvedInbounds(rules[5]), []string{"in"}) ||
+		rules[5]["outbound"] != directIPv6PrefTag || rules[5]["source_ip_cidr"] != nil {
+		t.Fatalf("rule[5] want v6pref route for remaining sources: %v", rules[5])
 	}
 }
 

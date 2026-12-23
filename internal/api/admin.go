@@ -42,6 +42,9 @@ var secretSettings = map[string]bool{
 	// it must not come back out of the settings API the way a hostname does.
 	"update_github_token": true,
 	"telegram_bot_token":  true,
+	// Remote backup S3/R2 config carries SecretAccessKey; managed exclusively
+	// through /api/admin/backups/config.
+	"backup_s3_config": true,
 }
 
 // clearableSecrets are secretSettings that an empty submission *clears* rather
@@ -79,6 +82,8 @@ var immutableSettings = map[string]bool{
 	"update_repo":                 true,
 	"upstream_oci_config":         true,
 	"upstream_cloudflare_config":  true,
+	"backup_s3_config":            true, // managed and validated exclusively via /api/admin/backups/config
+	"settings_version":            true, // internal optimistic-concurrency counter managed by handlePutSettings
 	"theme_active_state":          true, // managed atomically via /api/admin/themes/* and /_qz/recovery
 }
 
@@ -99,6 +104,7 @@ var settingEnv = map[string]string{
 	"update_github_token":   "QZ_UPDATE_GITHUB_TOKEN",
 	"telegram_bot_token":    "QZ_TELEGRAM_BOT_TOKEN",
 	"telegram_bot_username": "QZ_TELEGRAM_BOT_USERNAME",
+	"trusted_proxies":       "QZ_TRUSTED_PROXIES",
 }
 
 func (a *API) handleGetSettings(w http.ResponseWriter, r *http.Request) {
@@ -155,7 +161,22 @@ func (a *API) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	all["_env_keys"] = strings.Join(envKeys, ",") // which fields are env-controlled
+	all["_settings_version"] = a.currentSettingsVersion()
+	if all[store.SettingMCPAuditEnabled] == "" {
+		all[store.SettingMCPAuditEnabled] = "true"
+	}
+	if all[store.SettingMCPAuditRetentionDays] == "" {
+		all[store.SettingMCPAuditRetentionDays] = strconv.Itoa(a.st.MCPAuditRetentionDays())
+	}
 	ok(w, all)
+}
+
+func (a *API) currentSettingsVersion() string {
+	v, _ := a.st.GetSetting("settings_version")
+	if strings.TrimSpace(v) == "" {
+		return "0"
+	}
+	return strings.TrimSpace(v)
 }
 
 func (a *API) handlePutSettings(w http.ResponseWriter, r *http.Request) {
@@ -166,6 +187,22 @@ func (a *API) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if v, ok := in["node_host_override"]; ok {
 		in["node_host_override"] = singbox.SNILiteral(strings.TrimSpace(v))
+	}
+	if raw, submitted := in[SettingTrustedProxies]; submitted {
+		_, canonical, err := ParseTrustedProxies(raw)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		in[SettingTrustedProxies] = canonical
+	}
+	if raw, submitted := in[store.SettingMCPAuditRetentionDays]; submitted {
+		n, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil || n < 0 || n > 3650 {
+			fail(w, http.StatusBadRequest, "日志保留天数须为 0 至 3650 的整数（0 表示不按天数清理）")
+			return
+		}
+		in[store.SettingMCPAuditRetentionDays] = strconv.Itoa(n)
 	}
 	if raw, submitted := in[telegramCustomCommandsSetting]; submitted {
 		normalized, err := normalizeTelegramCustomCommands(raw)
@@ -200,6 +237,14 @@ func (a *API) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	a.settingsMu.Lock()
+	expectedVer, hasExpectedVer := in["_settings_version"]
+	curVer := a.currentSettingsVersion()
+	if hasExpectedVer && strings.TrimSpace(expectedVer) != curVer {
+		a.settingsMu.Unlock()
+		fail(w, http.StatusConflict, "配置已被其他页面或管理员更新，请刷新页面后重试")
+		return
+	}
 	// Bot username is derived from getMe. If a real token submission changes,
 	// ignore the form's stale username regardless of map iteration order and
 	// clear the cache after all writes.
@@ -208,12 +253,14 @@ func (a *API) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		current, _ := a.st.GetSetting("telegram_bot_token")
 		tokenChanged = strings.TrimSpace(submitted) != strings.TrimSpace(current)
 	}
+	wroteAny := false
+	trustedProxiesChanged := false
 	for k, v := range in {
 		if tokenChanged && k == "telegram_bot_username" {
 			continue
 		}
 		if strings.HasPrefix(k, "_") {
-			continue // UI-only fields like _env_keys
+			continue // UI-only fields like _env_keys, _settings_version
 		}
 		if immutableSettings[k] {
 			continue // host-only settings; see immutableSettings
@@ -235,8 +282,13 @@ func (a *API) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		v = normalizeTGTplSetting(k, v)
 		if err := a.st.SetSetting(k, v); err != nil {
+			a.settingsMu.Unlock()
 			fail(w, http.StatusInternalServerError, "保存配置失败")
 			return
+		}
+		wroteAny = true
+		if k == SettingTrustedProxies {
+			trustedProxiesChanged = true
 		}
 		// This one is baked into every node's generated route table, so saving it
 		// has to reach the nodes — otherwise the switch reads as broken until the
@@ -252,9 +304,19 @@ func (a *API) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if tokenChanged {
 		if err := a.st.SetSetting("telegram_bot_username", ""); err != nil {
+			a.settingsMu.Unlock()
 			fail(w, http.StatusInternalServerError, "保存配置失败")
 			return
 		}
+		wroteAny = true
+	}
+	if wroteAny {
+		nextVer, _ := strconv.ParseInt(curVer, 10, 64)
+		_ = a.st.SetSetting("settings_version", strconv.FormatInt(nextVer+1, 10))
+	}
+	a.settingsMu.Unlock()
+	if trustedProxiesChanged {
+		a.refreshTrustedProxies()
 	}
 	if runtimeChanged {
 		a.notifyRuntimeIntervalsChanged()

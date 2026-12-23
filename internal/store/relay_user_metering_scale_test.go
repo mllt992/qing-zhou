@@ -163,8 +163,10 @@ func TestMeteringRelayUserScale(t *testing.T) {
 				if err = json.Unmarshal(up, &cfg); err != nil {
 					t.Fatal(err)
 				}
-				if len(cfg.Outbounds) != size+2 || len(cfg.Route.Rules) != size+2 {
-					t.Fatalf("per-user config missing branches: outbounds=%d rules=%d, want %d each", len(cfg.Outbounds), len(cfg.Route.Rules), size+2)
+				// Outbounds: direct + block + `size` per-user relay branches.
+				// Route rules: sniff + ip_is_private reject + privateExtraBlockRule reject (#213) + `size` per-user branches.
+				if len(cfg.Outbounds) != size+2 || len(cfg.Route.Rules) != size+3 {
+					t.Fatalf("per-user config missing branches: outbounds=%d (want %d) rules=%d (want %d)", len(cfg.Outbounds), size+2, len(cfg.Route.Rules), size+3)
 				}
 				// An unchanged prepare/build must converge to byte-identical configuration.
 				count.Store(0)

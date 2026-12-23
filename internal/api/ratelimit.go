@@ -54,7 +54,7 @@ func (rl *rateLimiter) sweep() {
 func (a *API) limit(rl *rateLimiter) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !rl.allow(clientIP(r)) {
+			if !rl.allow(a.clientIP(r)) {
 				fail(w, http.StatusTooManyRequests, "请求过于频繁，请稍后再试")
 				return
 			}

@@ -37,8 +37,11 @@ type Order struct {
 }
 
 type PurchaseResult struct {
-	Order *Order
-	User  *User
+	Order             *Order
+	User              *User
+	EntitlementStatus string // "active", "queued", or "pool"
+	PlanID            int64
+	PlanExpiryAt      int64
 }
 
 // Purchase runs the full buy transaction atomically: validate funds/stock,
@@ -97,7 +100,14 @@ func (s *Store) PurchaseDuration(userID int64, pkg *Package, days int64, idemKey
 		if qerr == nil {
 			_ = tx.Rollback() // no writes yet — release the lock
 			o, _ := s.GetOrder(oid)
-			return &PurchaseResult{Order: o, User: u}, nil
+			entStatus, planID, planExp := s.lookupOrderPurchaseEntitlement(userID, o)
+			return &PurchaseResult{
+				Order:             o,
+				User:              u,
+				EntitlementStatus: entStatus,
+				PlanID:            planID,
+				PlanExpiryAt:      planExp,
+			}, nil
 		}
 		if !errors.Is(qerr, sql.ErrNoRows) {
 			return nil, qerr
@@ -175,6 +185,8 @@ func (s *Store) PurchaseDuration(userID int64, pkg *Package, days int64, idemKey
 	// independently-metered bucket with its own identity; a traffic purchase tops
 	// up the shared pool. The legacy users.* fields above are kept as a rough
 	// aggregate for back-compat; buckets are authoritative for enforcement.
+	var entStatus string
+	var planID, planExp int64
 	if pkg.Type == "plan" {
 		if err = enqueuePlanBucket(tx, userID, u.Username, pkg, orderID, now); err != nil {
 			return nil, err
@@ -184,10 +196,13 @@ func (s *Store) PurchaseDuration(userID int64, pkg *Package, days int64, idemKey
 		if _, err = advanceUserQueues(tx, userID, now); err != nil {
 			return nil, err
 		}
+		_ = tx.QueryRow(`SELECT id, status, expiry_at FROM user_plans WHERE user_id=? AND order_id=? ORDER BY id LIMIT 1`,
+			userID, orderID).Scan(&planID, &entStatus, &planExp)
 	} else if pkg.Type == "traffic" {
 		if err = addToPool(tx, userID, u.Username, pkg.TrafficBytes, now); err != nil {
 			return nil, err
 		}
+		entStatus = "pool"
 	}
 
 	// Ledger.
@@ -248,8 +263,11 @@ func (s *Store) PurchaseDuration(userID int64, pkg *Package, days int64, idemKey
 	committed = true
 
 	return &PurchaseResult{
-		Order: &Order{ID: orderID, UserID: userID, PackageID: pkg.ID, PricePoints: pkg.PricePoints, Status: "success", CreatedAt: now},
-		User:  &updated,
+		Order:             &Order{ID: orderID, UserID: userID, PackageID: pkg.ID, PricePoints: pkg.PricePoints, Status: "success", CreatedAt: now},
+		User:              &updated,
+		EntitlementStatus: entStatus,
+		PlanID:            planID,
+		PlanExpiryAt:      planExp,
 	}, nil
 }
 
@@ -316,6 +334,8 @@ func (s *Store) AssignPackageDuration(userID int64, pkg *Package, days, operator
 	orderID, _ := res.LastInsertId()
 
 	// Bucket model (same as Purchase): plan → renew/create metered bucket, traffic → pool.
+	var entStatus string
+	var planID, planExp int64
 	if pkg.Type == "plan" {
 		if err = enqueuePlanBucket(tx, userID, u.Username, pkg, orderID, now); err != nil {
 			return nil, err
@@ -325,10 +345,13 @@ func (s *Store) AssignPackageDuration(userID int64, pkg *Package, days, operator
 		if _, err = advanceUserQueues(tx, userID, now); err != nil {
 			return nil, err
 		}
+		_ = tx.QueryRow(`SELECT id, status, expiry_at FROM user_plans WHERE user_id=? AND order_id=? ORDER BY id LIMIT 1`,
+			userID, orderID).Scan(&planID, &entStatus, &planExp)
 	} else if pkg.Type == "traffic" {
 		if err = addToPool(tx, userID, u.Username, pkg.TrafficBytes, now); err != nil {
 			return nil, err
 		}
+		entStatus = "pool"
 	}
 
 	// Ledger note (0 points) for audit trail of the manual activation.
@@ -748,4 +771,117 @@ func (s *Store) ListOrders(userID int64, limit int) ([]*Order, error) {
 		out = append(out, &o)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) lookupOrderPurchaseEntitlement(userID int64, o *Order) (string, int64, int64) {
+	if o == nil {
+		return "", 0, 0
+	}
+	if o.Type == "traffic" {
+		return "pool", 0, 0
+	}
+	var planID, planExp int64
+	var status string
+	if err := s.db.QueryRow(`SELECT id, status, expiry_at FROM user_plans WHERE user_id=? AND order_id=? ORDER BY id LIMIT 1`,
+		userID, o.ID).Scan(&planID, &status, &planExp); err == nil {
+		return status, planID, planExp
+	}
+	return "", 0, 0
+}
+
+// UserOrderSummary holds authoritative full-history aggregates for a single user.
+type UserOrderSummary struct {
+	TotalOrders    int   `json:"total_orders"`
+	PaidOrders     int   `json:"paid_orders"`
+	TotalSpend     int64 `json:"total_spend"`
+	RefundedOrders int   `json:"refunded_orders"`
+	TotalRefunded  int64 `json:"total_refunded"`
+	Last30dOrders  int   `json:"last_30d_orders"`
+	Last30dSpend   int64 `json:"last_30d_spend"`
+}
+
+// GetUserOrderSummary computes full-history order aggregates in SQL so users
+// with >100 orders still see accurate lifetime totals.
+func (s *Store) GetUserOrderSummary(userID int64) (*UserOrderSummary, error) {
+	since30d := time.Now().AddDate(0, 0, -30).Unix()
+	var sum UserOrderSummary
+	err := s.db.QueryRow(`SELECT
+		COUNT(*),
+		COALESCE(SUM(CASE WHEN status IN ('success','paid','completed') THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN status IN ('success','paid','completed') THEN price_points ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN status='refunded' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN status='refunded' THEN refunded_points ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN status IN ('success','paid','completed') AND created_at>=? THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN status IN ('success','paid','completed') AND created_at>=? THEN price_points ELSE 0 END), 0)
+		FROM orders WHERE user_id=?`, since30d, since30d, userID).Scan(
+		&sum.TotalOrders, &sum.PaidOrders, &sum.TotalSpend,
+		&sum.RefundedOrders, &sum.TotalRefunded,
+		&sum.Last30dOrders, &sum.Last30dSpend,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &sum, nil
+}
+
+// ListUserOrdersPage returns one filtered, paginated slice of a user's orders
+// along with the matching total count across their entire history.
+func (s *Store) ListUserOrdersPage(userID int64, status, pkgType, q string, limit, offset int) ([]*Order, int, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 20
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	where := ` WHERE user_id=?`
+	args := []any{userID}
+	switch strings.TrimSpace(status) {
+	case "success", "paid", "completed":
+		where += ` AND status IN ('success','paid','completed')`
+	case "refunded", "pending", "cancelled":
+		where += ` AND status=?`
+		args = append(args, strings.TrimSpace(status))
+	}
+	pkgType = strings.TrimSpace(pkgType)
+	if pkgType == "plan" || pkgType == "traffic" {
+		where += ` AND COALESCE(json_extract(package_snapshot, '$.type'), '')=?`
+		args = append(args, pkgType)
+	}
+	if q = strings.TrimSpace(q); q != "" {
+		idSearch := strings.TrimPrefix(q, "#")
+		if q == "#" {
+			idSearch = "#"
+		}
+		where += ` AND (instr(lower(COALESCE(json_extract(package_snapshot, '$.name'), '')), lower(?))>0 OR instr(CAST(id AS TEXT), ?)>0)`
+		args = append(args, q, idSearch)
+	}
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM orders`+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	const cols = `id, user_id, package_id, package_snapshot, price_points, status, created_at,
+		refunded_points, refunded_at, refund_ratio, refunded_traffic`
+	rows, err := s.db.Query(`SELECT `+cols+` FROM orders`+where+` ORDER BY id DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []*Order{}
+	for rows.Next() {
+		var o Order
+		var snap string
+		if err := rows.Scan(&o.ID, &o.UserID, &o.PackageID, &snap, &o.PricePoints, &o.Status, &o.CreatedAt,
+			&o.RefundedPoints, &o.RefundedAt, &o.RefundRatio, &o.RefundedTraffic); err != nil {
+			return nil, 0, err
+		}
+		var sp struct {
+			Name string `json:"name"`
+			Type string `json:"type"`
+		}
+		if json.Unmarshal([]byte(snap), &sp) == nil {
+			o.Name, o.Type = sp.Name, sp.Type
+		}
+		out = append(out, &o)
+	}
+	return out, total, rows.Err()
 }

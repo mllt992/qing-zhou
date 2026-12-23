@@ -768,6 +768,8 @@ CREATE INDEX IF NOT EXISTS idx_manual_notifications_created ON manual_notificati
 CREATE INDEX IF NOT EXISTS idx_manual_notify_recipients_status ON manual_notification_recipients(notification_id, status);
 CREATE INDEX IF NOT EXISTS idx_api_tokens_hash ON api_tokens(token_hash);
 CREATE INDEX IF NOT EXISTS idx_api_tokens_active ON api_tokens(revoked_at, expires_at);
+CREATE INDEX IF NOT EXISTS idx_ptx_user_type ON point_transactions(user_id, type);
+CREATE INDEX IF NOT EXISTS idx_user_plans_order ON user_plans(order_id);
 `
 
 // Migrate brings the schema up to date in three ordered phases: tables, then
