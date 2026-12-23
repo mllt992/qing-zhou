@@ -459,6 +459,7 @@ func (a *API) Router() http.Handler {
 		ar.Post("/api/admin/packages", a.handleAdminCreatePackage)
 		ar.Post("/api/admin/packages/reorder", a.handleAdminReorderPackages)
 		ar.Put("/api/admin/packages/{id}", a.handleAdminUpdatePackage)
+		ar.Get("/api/admin/packages/{id}/retire-preview", a.handleAdminPackageRetirePreview)
 		ar.Post("/api/admin/packages/{id}/retire", a.handleAdminRetirePackage)
 		ar.Post("/api/admin/packages/{id}/enable", a.handleAdminEnablePackage)
 		ar.Delete("/api/admin/packages/{id}", a.handleAdminDeletePackage)

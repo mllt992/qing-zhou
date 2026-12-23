@@ -74,6 +74,29 @@ describe('v0.5.6 用户入口真实 API 合同', () => {
     expect(screen.getByText('下载 8 B')).toBeVisible()
   })
 
+  it('总览最多展示三条公告，并打开所选公告而不是列表首条', async () => {
+    const announcements = [1, 2, 3, 4].map(id => ({ id, title: `公告 ${id}`, content: `正文 ${id}`, created_at: 1760000000 }))
+    m.apiList.mockImplementation(async (path: string) => path === '/api/user/announcements' ? announcements : [])
+    m.apiGet.mockImplementation(async (path: string) => path === '/api/user/announcements' ? announcements : {})
+    render(<MemoryRouter initialEntries={['/dashboard']}><Routes>
+      <Route path="/dashboard" element={<UserDashboard/>}/>
+      <Route path="/notices" element={<UserNotices/>}/>
+    </Routes></MemoryRouter>)
+    await screen.findByRole('button', {name: '查看公告：公告 1'})
+    expect(screen.getByRole('region', {name: '最新公告'})).toBeVisible()
+    expect(screen.queryByRole('button', {name: '查看公告：公告 4'})).toBeNull()
+    fireEvent.click(screen.getByRole('button', {name: '查看公告：公告 2'}))
+    expect(within(await screen.findByRole('dialog', {name: '公告 2'})).getByText('正文 2')).toBeVisible()
+  })
+
+  it('账户保留 Telegram 绑定时间', async () => {
+    m.apiGet.mockImplementation(async (path: string) => path === '/api/user/telegram'
+      ? { enabled: true, bound: true, username: 'fixture', bound_at: 1760000000 } : [])
+    render(<UserAccount/>)
+    expect(await screen.findByText(/绑定时间：/)).toBeVisible()
+    expect(screen.getByText('已绑定 @fixture')).toBeVisible()
+  })
+
   it('邀请码注册按 Go 的 code 模式请求，邮箱不强制', async () => {
     m.conf.register_mode = 'code'
     m.register.mockResolvedValue({ need_verify: true })
@@ -207,7 +230,7 @@ describe('v0.5.6 用户入口真实 API 合同', () => {
     m.apiGet.mockRejectedValueOnce(new Error('读取工单失败')).mockResolvedValueOnce({ items: [row] }).mockResolvedValueOnce({
       ticket: row, messages: [{ id: 4, body: '已经收到你的工单', created_at: 1760000000, author_role: 'admin', author_name: '测试客服' }],
     })
-    render(<UserNotices ticketsOnly/>)
+    render(<MemoryRouter><UserNotices ticketsOnly/></MemoryRouter>)
     await screen.findByText('读取工单失败')
     expect(screen.queryByText('暂无工单')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: /重试/ }))
@@ -222,7 +245,7 @@ describe('v0.5.6 用户入口真实 API 合同', () => {
     const sent = { id: 4, body: '补充参考资料', created_at: 1760000000, author_role: 'user', author_name: '测试账号' }
     m.apiGet.mockImplementation(async (url: string) => url.endsWith('/23') ? { ticket: row, messages: [sent] } : { items: [] })
     m.apiPost.mockImplementation(async (url: string) => url.endsWith('/tickets') ? { ticket: row, messages: [] } : sent)
-    render(<UserNotices ticketsOnly/>)
+    render(<MemoryRouter><UserNotices ticketsOnly/></MemoryRouter>)
     fireEvent.click((await screen.findAllByRole('button', { name: '提交工单' }))[0])
     const form = within(await screen.findByRole('dialog'))
     fireEvent.change(form.getByLabelText('标题'), { target: { value: '账单确认' } })
@@ -231,7 +254,7 @@ describe('v0.5.6 用户入口真实 API 合同', () => {
     fireEvent.change(form.getByLabelText('问题描述'), { target: { value: '检查账单' } })
     fireEvent.click(form.getByRole('button', { name: '提交工单' }))
     await waitFor(() => expect(m.apiPost).toHaveBeenCalledWith('/api/user/tickets', { subject: '账单确认', category: 'billing', priority: 'high', body: '检查账单' }))
-    const reply = await screen.findByPlaceholderText('输入补充说明或回复…')
+    const reply = await screen.findByLabelText('回复内容')
     fireEvent.change(reply, { target: { value: '补充参考资料' } })
     fireEvent.click(screen.getByRole('button', { name: '发送回复' }))
     await screen.findByText('补充参考资料')

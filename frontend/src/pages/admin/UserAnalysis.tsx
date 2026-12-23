@@ -23,6 +23,7 @@ type Row = {
   expiry_at: number; last_online_at: number; online: boolean; spend: number; points: number; created_at: number
 }
 type UserReport = { rows: Row[]; total: number; range_days: number }
+export type UserDrilldown = { status?: string; expiry?: string; online?: boolean; package_id?: string }
 const initial = { q:'', status:'', package_id:'', expiry:'', online:false, sort:'range_traffic', desc:true }
 const sorts = [
   ['range_traffic','期间流量'], ['traffic','累计流量'], ['expiry','账号到期'], ['last_online','最近在线'],
@@ -86,9 +87,9 @@ export function UserTrafficTrend({ id, range }: { id: number; range: OverviewRan
   </div>
 }
 
-export function UserAnalysis({ range, packages, refresh }: {range: OverviewRange; packages: MultiOption[]; refresh: number}) {
+export function UserAnalysis({ range, packages, refresh, preselect }: {range: OverviewRange; packages: MultiOption[]; refresh: number; preselect?: UserDrilldown}) {
   const [draft, setDraft] = useState('')
-  const [filters, setFilters] = useState(initial)
+  const [filters, setFilters] = useState(() => ({ ...initial, ...preselect }))
   const [pageState, setPageState] = useState({ page: 1, range })
   const page = pageState.range === range ? pageState.page : 1
   const [result, setResult] = useState<UserReport>()
@@ -135,7 +136,7 @@ export function UserAnalysis({ range, packages, refresh }: {range: OverviewRange
       <label className="min-w-0 flex-[1_0_10rem] space-y-1 text-xs sm:flex-[0_1_10rem]"><span>套餐</span>
         <Select aria-label="套餐" value={filters.package_id} onChange={e=>change('package_id',e.target.value)}><option value="">全部套餐</option>{packages.map(p=><option key={p.value} value={p.value}>{p.label}</option>)}</Select>
       </label>
-      <FilterChoices showLabel label="账号到期" value={filters.expiry} options={[[ '', '全部' ], [ 'active', '未到期' ], [ 'expiring_7d', '7 天内到期' ], [ 'expired', '已到期' ]]} onChange={v=>change('expiry',v)} />
+      <FilterChoices showLabel label="账号到期" value={filters.expiry} options={[[ '', '全部' ], [ 'active', '未到期' ], [ 'expiring_7d', '7 天内到期' ], [ 'expiring_8_30d', '8 至 30 天内到期' ], [ 'expired', '已到期' ]]} onChange={v=>change('expiry',v)} />
       <label className="min-w-0 flex-[1_0_9rem] space-y-1 text-xs sm:flex-[0_1_9rem]"><span>排序字段</span>
         <Select aria-label="用户分析排序" value={filters.sort} onChange={e=>change('sort',e.target.value)}>{sorts.map(([key,label])=><option key={key} value={key}>{label}</option>)}</Select>
       </label>

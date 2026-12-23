@@ -174,3 +174,28 @@ describe('v0.5.6 管理端系统与内容契约', () => {
     expect(await screen.findByText('第二单私有消息')).toBeVisible()
   })
 })
+
+it('MCP 操作日志保持后端分页、刷新与脱敏返回字段', async () => {
+  const calls: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (key: string) => {
+    const url = new URL(key, 'https://fixture.invalid')
+    if (url.pathname !== '/api/admin/mcp/audit-logs') return response(route(url.pathname))
+    const offset = url.searchParams.get('offset') || '0'
+    calls.push(offset)
+    return response({ total:21, rows:[{
+      id:Number(offset)+1, tool_name:'工具 '+offset, token_name:'只读令牌', duration_ms:0, args_summary:'{masked}', error_msg:'已脱敏诊断', created_at:1765222222,
+    }] })
+  }))
+  wrap(<AdminSettings />, '/admin/api-tokens')
+  const ops = within(await screen.findByRole('region',{name:'MCP 调用审计'}))
+  expect(await ops.findByText('工具 0')).toBeVisible()
+  expect(ops.getByText('令牌：只读令牌')).toBeVisible()
+  expect(ops.getByText('耗时：0 ms')).toBeVisible()
+  expect(ops.getByText('参数摘要：{masked}')).toBeVisible()
+  expect(ops.getByText('错误：已脱敏诊断')).toBeVisible()
+  fireEvent.click(ops.getByRole('button',{name:'下一页'}))
+  expect(await ops.findByText('工具 20')).toBeVisible()
+  expect(ops.getByRole('button',{name:'下一页'})).toBeDisabled()
+  fireEvent.click(ops.getByRole('button',{name:'刷新日志'}))
+  await waitFor(() => expect(calls).toEqual(['0','20','20']))
+})

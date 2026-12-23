@@ -1,7 +1,8 @@
 import { useScopedRowDrag } from '@/components/shared/useScopedRowDrag'
 import { useEffect, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, Eye, Lock, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, Copy, Eye, Lock, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { apiDelete, apiGet, apiPost, apiPut } from '@/api'
+import { copyText } from '@/utils/clipboard'
 import { useToast } from '@/contexts/ToastContext'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -107,6 +108,8 @@ export function UserRouting() {
   const [textEditable, setTextEditable] = useState(true)
   const [previewProfile, setPreviewProfile] = useState('cn-direct')
 
+  const [savedRules, setSavedRules] = useState(false)
+  const [copyingSubscription, setCopyingSubscription] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [editing, setEditing] = useState<UserOwnRule | null>(null)
   const [name, setName] = useState('')
@@ -246,6 +249,7 @@ export function UserRouting() {
         await apiPost('/api/user/routing/rules', body)
         toast.success('规则已创建')
       }
+      setSavedRules(true)
       setDrawerOpen(false)
       load()
     } catch (e: any) {
@@ -258,6 +262,24 @@ export function UserRouting() {
       }
     } finally {
       setSaving(false)
+    }
+  }
+
+  const copySmartSubscription = async () => {
+    if (copyingSubscription) return
+    setCopyingSubscription(true)
+    try {
+      const sub = await apiGet<{ url?: string; profiles?: { cn_direct?: { url?: string } } }>('/api/user/subscription')
+      const address = sub?.profiles?.cn_direct?.url || sub?.url
+      if (!address) { toast.warning('暂无订阅链接'); return }
+      const url = new URL(address, window.location.origin)
+      if (!sub.profiles?.cn_direct?.url) url.searchParams.set('profile', 'cn-direct')
+      if (await copyText(url.toString())) toast.success('已复制智能分流订阅')
+      else toast.error('复制失败，请到订阅管理复制')
+    } catch (e: any) {
+      toast.error(e?.message || '复制失败，请重试')
+    } finally {
+      setCopyingSubscription(false)
     }
   }
 
@@ -382,6 +404,12 @@ export function UserRouting() {
         </div>
       </div>
 
+      {savedRules && <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-3 text-xs">
+        <span role="status">规则已保存，更新客户端订阅后生效。</span>
+        <Button type="button" variant="outline" size="sm" disabled={copyingSubscription} onClick={() => void copySmartSubscription()}>
+          <Copy aria-hidden="true" className="size-4" /> {copyingSubscription ? '复制中…' : '复制智能分流订阅'}
+        </Button>
+      </div>}
       {policy?.enabled === false && <p role="status" className="net87-pane text-sm">站点未启用分流叠加，规则不会加入订阅。</p>}
       {!editable && <p role="status" className="text-sm text-muted-foreground">管理员暂未开启自定义规则编辑。</p>}
       <section className="net87-pane">

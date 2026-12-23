@@ -127,3 +127,43 @@ it('手动通知隔离失败后返回编辑保留正文与接收人，明确确�
   await screen.findByText('通知任务已提交')
   expect(attempts).toEqual(Array(2).fill({title:'夹具通知',content:'夹具正文',channel:'in_app',target_type:'selected',user_ids:[7]}))
 })
+
+it('帮助编辑工具保留选区、分栏实时预览与字数', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => ok([])))
+  mount('/admin/help')
+  fireEvent.click(await screen.findByRole('button', {name:'新建文档',exact:true}))
+  const body = screen.getByLabelText('正文（支持 Markdown）') as HTMLTextAreaElement
+  fireEvent.change(body, {target:{value:'前关键字后'}})
+  body.setSelectionRange(1, 4)
+  fireEvent.click(screen.getByRole('button', {name:'粗体'}))
+  expect(body).toHaveValue('前**关键字**后')
+  expect(screen.getByLabelText('正文字数')).toHaveTextContent('9 字')
+  fireEvent.click(screen.getByRole('button', {name:'分栏'}))
+  const preview = screen.getByRole('region', {name:'Markdown 预览'})
+  expect(within(preview).getByText('关键字').tagName).toBe('STRONG')
+  fireEvent.change(body, {target:{value:'**实时**'}})
+  expect(within(preview).getByText('实时')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', {name:'预览',exact:true}))
+  expect(body).not.toBeInTheDocument()
+})
+
+it('通知变量按最后聚焦字段替换选区并立即显示计数', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => ok(path === '/api/admin/manual-notifications/vars' ? [{key:'username',desc:'用户名'}] : [])))
+  mount('/admin/manual-notifications')
+  fireEvent.click(await screen.findByRole('button', {name:'新建通知'}))
+  const subject = screen.getByLabelText('标题') as HTMLInputElement
+  const body = screen.getByLabelText('正文（支持 Markdown）') as HTMLTextAreaElement
+  const variable = await screen.findByRole('button', {name:'username'})
+  fireEvent.focus(subject)
+  fireEvent.change(subject, {target:{value:'你好某人！'}})
+  subject.setSelectionRange(2, 4)
+  fireEvent.click(variable)
+  expect(subject).toHaveValue('你好{{username}}！')
+  expect(subject).toHaveAccessibleDescription('15/100')
+  fireEvent.focus(body)
+  fireEvent.change(body, {target:{value:'[原]'}})
+  body.setSelectionRange(1, 2)
+  fireEvent.click(variable)
+  expect(body).toHaveValue('[{{username}}]')
+  expect(body).toHaveAccessibleDescription('14/3000')
+})

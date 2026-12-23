@@ -1,7 +1,7 @@
 import { refreshSidebarIndicators } from '@/utils/sidebarIndicators'
 import { useEffect, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
-import { ArrowRight, Edit3, Mail, MessageSquare, Pin, Plus, RefreshCw, Save, Send, Trash2 } from 'lucide-react'
+import { ArrowRight, Bold, Code, CodeXml, Edit3, Heading, Italic, Link2, List, ListOrdered, Minus, Quote, Table2, Mail, MessageSquare, Pin, Plus, RefreshCw, Save, Send, Trash2 } from 'lucide-react'
 import { apiDelete, apiGet, apiList, apiPost, apiPut } from '@/api'
 import { fmtDateTime } from '@/utils/format'
 import { mdToHtml } from '@/utils/markdown'
@@ -25,6 +25,36 @@ import {
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { EmptyState, LoadingState } from '@/components/shared/EmptyState'
 import { cn } from '@/lib/utils'
+
+const markdownActions = [
+  { label: '插入标题', Icon: Heading, before: '## ' },
+  { label: '粗体', Icon: Bold, before: '**', after: '**' },
+  { label: '斜体', Icon: Italic, before: '*', after: '*' },
+  { label: '链接', Icon: Link2, before: '[', after: '](url)' },
+  { label: '行内代码', Icon: Code, before: '`', after: '`' },
+  { label: '代码块', Icon: CodeXml, before: '```\n', after: '\n```' },
+  { label: '无序列表', Icon: List, before: '- ' },
+  { label: '有序列表', Icon: ListOrdered, before: '1. ' },
+  { label: '引用', Icon: Quote, before: '> ' },
+  { label: '表格', Icon: Table2, before: '| 列1 | 列2 |\n|------|------|\n| 内容 | 内容 |' },
+  { label: '分割线', Icon: Minus, before: '\n---\n' },
+]
+
+function replaceSelection(field: HTMLInputElement | HTMLTextAreaElement, apply: (value: string) => void, prefix: string, suffix = '', preserve = false) {
+  const value = field.value
+  const start = field.selectionStart ?? value.length
+  const end = field.selectionEnd ?? start
+  const body = preserve ? value.slice(start, end) : ''
+  const next = value.slice(0, start) + prefix + body + suffix + value.slice(end)
+  if (field.maxLength >= 0 && next.length > field.maxLength) return false
+  apply(next)
+  requestAnimationFrame(() => {
+    if (!field.isConnected) return
+    field.focus()
+    field.setSelectionRange(start + prefix.length, start + prefix.length + body.length)
+  })
+  return true
+}
 
 interface AnnouncementItem {
   id: number
@@ -180,6 +210,18 @@ export function AdminContent() {
   const [notifyChannel, setNotifyChannel] = useState<'in_app' | 'telegram' | 'email' | 'both'>('in_app')
   const [published, setPublished] = useState(true)
   const [previewInDrawer, setPreviewInDrawer] = useState(false)
+  const [helpMode, setHelpMode] = useState<'write' | 'split' | 'preview'>('write')
+  const helpBody = useRef<HTMLTextAreaElement>(null)
+  const noticeTitle = useRef<HTMLInputElement>(null)
+  const noticeBody = useRef<HTMLTextAreaElement>(null)
+  const noticeField = useRef<'title' | 'body'>('body')
+  const insertNoticeVariable = (key: string) => {
+    const isTitle = noticeField.current === 'title'
+    const field = isTitle ? noticeTitle.current : noticeBody.current
+    if (field && !replaceSelection(field, isTitle ? setTitle : setContent, '{{' + key + '}}')) {
+      toast.error(isTitle ? '插入后标题不能超过 100 字' : '插入后正文不能超过 3000 字')
+    }
+  }
   const [saving, setSaving] = useState(false)
   const [pinned, setPinned] = useState(false)
   const [startAt, setStartAt] = useState('')
@@ -275,6 +317,7 @@ export function AdminContent() {
   }
 
   const openNotify = () => {
+    noticeField.current = 'body'
     setEditId(null)
     setTitle('')
     setContent('')
@@ -293,6 +336,7 @@ export function AdminContent() {
   }
 
   const openHelp = (doc?: any, category = '') => {
+    setHelpMode('write')
     setEditId(doc?.id ?? null)
     setTitle(doc?.title || '')
     setContent(doc?.content || '')
@@ -714,16 +758,27 @@ export function AdminContent() {
                 {editingHelp ? (
                   <form className="space-y-3" onSubmit={e => { e.preventDefault(); void handleSave() }}>
                     <h2 className="text-lg font-semibold">{editId ? '编辑帮助文档' : '新建帮助文档'}</h2>
-                    <div><Label htmlFor="doc-title">标题</Label><Input id="doc-title" value={title} onChange={e => setTitle(e.target.value)} /></div>
+                    <div className="grid gap-1.5"><Label htmlFor="doc-title">标题</Label><Input id="doc-title" value={title} onChange={e => setTitle(e.target.value)} /></div>
                     <div className="grid grid-cols-2 gap-2">
-                      <div><Label htmlFor="doc-chapter">章节</Label><Input id="doc-chapter" list="help-chapter-names" placeholder="使用指南" maxLength={80} value={docCategory} onChange={e => setDocCategory(e.target.value)} /><datalist id="help-chapter-names">{[...new Set(helpDocs.map(d => d.category || '使用指南'))].map(c => <option key={c} value={c} />)}</datalist></div>
-                      <div><Label htmlFor="doc-order">排序</Label><Input id="doc-order" type="number" min="0" step="1" value={docOrder} onChange={e => setDocOrder(e.target.value)} /></div>
+                      <div className="grid gap-1.5"><Label htmlFor="doc-chapter">章节</Label><Input id="doc-chapter" list="help-chapter-names" placeholder="使用指南" maxLength={80} value={docCategory} onChange={e => setDocCategory(e.target.value)} /><datalist id="help-chapter-names">{[...new Set(helpDocs.map(d => d.category || '使用指南'))].map(c => <option key={c} value={c} />)}</datalist></div>
+                      <div className="grid gap-1.5"><Label htmlFor="doc-order">排序</Label><Input id="doc-order" type="number" min="0" step="1" value={docOrder} onChange={e => setDocOrder(e.target.value)} /></div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Label htmlFor="doc-body">正文（支持 Markdown）</Label>
-                      <Button type="button" variant="outline" size="sm" onClick={() => setPreviewInDrawer(v => !v)}>{previewInDrawer ? '返回编辑' : '预览'}</Button>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      {helpMode === 'preview' ? <span className="font-medium">正文（支持 Markdown）</span> : <Label htmlFor="doc-body">正文（支持 Markdown）</Label>}
+                      <span className="text-xs text-muted-foreground" aria-label="正文字数">{content.trim().length} 字</span>
                     </div>
-                    {previewInDrawer ? <div className="md-body rounded-md border p-3" dangerouslySetInnerHTML={{ __html: mdToHtml(content) }} /> : <Textarea id="doc-body" rows={10} value={content} onChange={e => setContent(e.target.value)} />}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div role="group" aria-label="Markdown 格式工具" className="flex flex-wrap gap-1">
+                        {markdownActions.map(({ label, Icon, before, after }) => <Button key={label} type="button" variant="outline" size="icon" aria-label={label} title={label} disabled={helpMode === 'preview'} onClick={() => helpBody.current && replaceSelection(helpBody.current, setContent, before, after, true)}><Icon className="size-4" /></Button>)}
+                      </div>
+                      <div role="group" aria-label="编辑器视图" className="flex flex-wrap gap-1">
+                        {([['write', '编辑'], ['split', '分栏'], ['preview', '预览']] as const).map(([mode, label]) => <Button key={mode} type="button" variant={helpMode === mode ? 'default' : 'outline'} size="sm" aria-pressed={helpMode === mode} onClick={() => setHelpMode(mode)}>{label}</Button>)}
+                      </div>
+                    </div>
+                    <div className={cn('grid min-w-0 gap-3', helpMode === 'split' && 'lg:grid-cols-2')}>
+                      {helpMode !== 'preview' && <Textarea ref={helpBody} id="doc-body" rows={10} value={content} onChange={e => setContent(e.target.value)} />}
+                      {helpMode !== 'write' && <div role="region" aria-label="Markdown 预览" className="md-body min-w-0 rounded-md border p-3 [overflow-wrap:anywhere] [&_img]:h-auto [&_img]:max-w-full" dangerouslySetInnerHTML={{ __html: mdToHtml(content) }} />}
+                    </div>
                     <div className="flex items-center gap-2"><Switch id="doc-published" checked={published} onCheckedChange={setPublished} /><Label htmlFor="doc-published">发布给用户</Label></div>
                     <div className="flex justify-end gap-2"><Button type="button" variant="outline" disabled={saving} onClick={() => setDrawerMode(null)}>取消</Button><Button type="submit" disabled={saving}>{saving ? '保存中…' : published ? '保存并发布' : '保存草稿'}</Button></div>
                   </form>
@@ -854,8 +909,8 @@ export function AdminContent() {
               <div className="md-body rounded-md border border-border p-3" dangerouslySetInnerHTML={{ __html: mdToHtml(content) }} />
             </section> : <>
             <div className="space-y-1">
-              <Label htmlFor="cnt-title">标题</Label>
-              <Input id="cnt-title" maxLength={drawerMode === 'notify' ? 100 : undefined} value={title} onChange={(e) => setTitle(e.target.value)} />
+              <div className="flex items-center justify-between gap-2"><Label htmlFor="cnt-title">标题</Label>{drawerMode === 'notify' && <span id="cnt-title-count" className="text-muted-foreground">{title.length}/100</span>}</div>
+              <Input id="cnt-title" ref={noticeTitle} onFocus={() => { noticeField.current = 'title' }} aria-describedby={drawerMode === 'notify' ? 'cnt-title-count' : undefined} maxLength={drawerMode === 'notify' ? 100 : undefined} value={title} onChange={(e) => setTitle(e.target.value)} />
             </div>
             {drawerMode === 'notify' && (
               <div className="space-y-1">
@@ -874,24 +929,25 @@ export function AdminContent() {
               </div>
             )}
             {drawerMode === 'announcement' && <div className="grid gap-2 sm:grid-cols-2">
-              <div><Label htmlFor="cnt-start">开始时间（可选）</Label><Input id="cnt-start" type="datetime-local" step="1" value={startAt} onChange={(e) => setStartAt(e.target.value)} /></div>
-              <div><Label htmlFor="cnt-end">结束时间（可选）</Label><Input id="cnt-end" type="datetime-local" step="1" value={endAt} onChange={(e) => setEndAt(e.target.value)} /></div>
+              <div className="grid gap-1.5"><Label htmlFor="cnt-start">开始时间（可选）</Label><Input id="cnt-start" type="datetime-local" step="1" value={startAt} onChange={(e) => setStartAt(e.target.value)} /></div>
+              <div className="grid gap-1.5"><Label htmlFor="cnt-end">结束时间（可选）</Label><Input id="cnt-end" type="datetime-local" step="1" value={endAt} onChange={(e) => setEndAt(e.target.value)} /></div>
               <div className="flex items-center gap-2"><Switch id="cnt-pin" checked={pinned} onCheckedChange={setPinned} /><Label htmlFor="cnt-pin">置顶公告</Label></div>
             </div>}
             {drawerMode === 'notify' && !confirmSend && <div className="grid gap-2">
               <Label htmlFor="cnt-send-mode">发送时间</Label>
               <select id="cnt-send-mode" className="h-9 rounded-md border border-input bg-background px-2" value={sendMode} onChange={e => setSendMode(e.target.value as 'now' | 'scheduled')}><option value="now">立即发送</option><option value="scheduled">定时发送</option></select>
-              {sendMode === 'scheduled' && <div><Label htmlFor="cnt-send-at">计划发送时间（本地时间）</Label><Input id="cnt-send-at" type="datetime-local" max={announcementTimeValue(Math.floor(Date.now() / 1000) + 365 * 86400).slice(0, 16)} value={sendAt} onChange={e => setSendAt(e.target.value)} /></div>}
+              {sendMode === 'scheduled' && <div className="grid gap-1.5"><Label htmlFor="cnt-send-at">计划发送时间（本地时间）</Label><Input id="cnt-send-at" type="datetime-local" max={announcementTimeValue(Math.floor(Date.now() / 1000) + 365 * 86400).slice(0, 16)} value={sendAt} onChange={e => setSendAt(e.target.value)} /></div>}
               <Label htmlFor="cnt-target">接收范围</Label><select id="cnt-target" className="h-9 rounded-md border border-input bg-background px-2" value={notifyTarget} onChange={(e) => setNotifyTarget(e.target.value as 'selected' | 'all')}><option value="selected">指定用户</option><option value="all">全部正常用户</option></select>
               {notifyTarget === 'selected' && <><Input aria-label="搜索通知接收人" placeholder="按用户名搜索" value={recipientSearch} onChange={(e) => setRecipientSearch(e.target.value)} /><p>已选 {selectedRecipients.length} 人{selectedRecipients.length > 0 && '：' + selectedRecipients.map((u) => u.username).join('、')}</p><div aria-label="通知接收人" className="grid max-h-40 gap-1 overflow-y-auto">
                 {recipientOptions.map((u) => <label key={u.id} className="flex items-center gap-2"><input type="checkbox" checked={selectedRecipients.some((x) => x.id === u.id)} onChange={(e) => setSelectedRecipients((old) => e.target.checked ? [...old, u] : old.filter((x) => x.id !== u.id))} />{u.username}</label>)}
                 {recipientError && <p role="alert">{recipientError}</p>}
               </div></>}
-              {noticeVars.length > 0 && <div className="flex flex-wrap items-center gap-1"><span>插入正文变量</span>{noticeVars.map(({ key, desc }) => <Button key={key} type="button" variant="outline" size="sm" title={desc} onClick={() => setContent((v) => v + '{{' + key + '}}')}>{key}</Button>)}</div>}
+              {noticeVars.length > 0 && <div className="flex flex-wrap items-center gap-1"><span>插入变量（先在标题或正文定位）</span>{noticeVars.map(({ key, desc }) => <Button key={key} type="button" variant="outline" size="sm" title={desc} disabled={previewInDrawer} onClick={() => insertNoticeVariable(key)}>{key}</Button>)}</div>}
             </div>}
             <div className="space-y-1">
               <div className="flex items-center justify-between">
-                <Label htmlFor="cnt-body">正文（支持 Markdown）</Label>
+                {previewInDrawer ? <span className="font-medium">正文（支持 Markdown）</span> : <Label htmlFor="cnt-body">正文（支持 Markdown）</Label>}
+                {drawerMode === 'notify' && <span id="cnt-body-count" className="ml-auto text-muted-foreground">{content.length}/3000</span>}
                 <Button variant="ghost" size="sm" onClick={() => setPreviewInDrawer((v) => !v)}>
                   {previewInDrawer ? '返回编辑' : '预览'}
                 </Button>
@@ -904,6 +960,9 @@ export function AdminContent() {
               ) : (
                 <Textarea
                   id="cnt-body"
+                  ref={noticeBody}
+                  onFocus={() => { noticeField.current = 'body' }}
+                  aria-describedby={drawerMode === 'notify' ? 'cnt-body-count' : undefined}
                   rows={10}
                   maxLength={drawerMode === 'notify' ? 3000 : undefined}
                   value={content}

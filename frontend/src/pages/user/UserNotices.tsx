@@ -1,4 +1,5 @@
 import { refreshSidebarIndicators } from '@/utils/sidebarIndicators'
+import { useSearchParams } from 'react-router-dom'
 import React, { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Bell, CheckCheck, MessageSquare, Pin, Plus, RefreshCw, Send } from 'lucide-react'
 import { apiGet, apiPost } from '@/api'
@@ -111,6 +112,9 @@ const CATEGORY_LABEL: Record<string, string> = {
 
 export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) {
   const toast = useToast()
+  const [params] = useSearchParams()
+  const requestedAnnouncement = ticketsOnly ? null : params.get('announcement')
+  const openedAnnouncement = useRef<string | null>(null)
   const [tab, setTab] = useState<'announcements' | 'inbox' | 'tickets'>(ticketsOnly ? 'tickets' : 'announcements')
   const [items, setItems] = useState<Announcement[]>([])
   const [inbox, setInbox] = useState<InAppNotice[]>([])
@@ -170,6 +174,20 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
   useEffect(() => {
     load()
   }, [])
+
+  useEffect(() => {
+    if (!requestedAnnouncement) {
+      openedAnnouncement.current = null
+      return
+    }
+    if (openedAnnouncement.current === requestedAnnouncement) return
+    const announced = items.find(item => String(item.id) === requestedAnnouncement)
+    if (!announced) return
+    openedAnnouncement.current = requestedAnnouncement
+    noticeOpener.current = null
+    setTab('announcements')
+    setReading(announced)
+  }, [items, requestedAnnouncement])
 
   const markAllRead = async () => {
     try {
@@ -540,7 +558,9 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
               ))}
             </div>
             <div className="space-y-2 border-t border-border pt-3">
+              <Label htmlFor="ticket-reply">回复内容</Label>
               <Textarea
+                id="ticket-reply"
                 rows={3}
                 value={replyBody}
                 onChange={(e) => setReplyBody(e.target.value)}

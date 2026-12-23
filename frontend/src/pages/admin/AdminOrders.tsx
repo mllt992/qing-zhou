@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { RefreshCw, RotateCcw, Search, Trash2 } from 'lucide-react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { ChevronDown, ChevronRight, RefreshCw, RotateCcw, Search, Trash2 } from 'lucide-react'
 import { apiDelete, apiGet, apiPost } from '@/api'
 import { formatDateTime } from '@/utils/format'
 import { useToast } from '@/contexts/ToastContext'
@@ -37,13 +37,156 @@ interface AdminOrder {
   created_at: number
 }
 
+type OrderGroup = { key: string; count: number; points: number }
+type OrderSlice = { orders: AdminOrder[]; total: number; groups?: OrderGroup[] }
+type OrderFilters = { q: string; status: string; sort: string; groupBy: 'list' | 'package' | 'status' }
+
+function orderParams(filters: OrderFilters, group?: string) {
+  const [sort, direction] = filters.sort.split(':')
+  const params = new URLSearchParams({ q: filters.q.trim(), sort, direction })
+  if (filters.status) params.set('status', filters.status)
+  if (filters.groupBy !== 'list') params.set('group_by', filters.groupBy)
+  if (group !== undefined) params.set('group', group)
+  return params
+}
+
+function orderType(order: AdminOrder) {
+  return order.type === 'plan' ? '订阅计划' : order.type === 'traffic' ? '流量包' : order.type || '—'
+}
+
+function orderRefund(order: AdminOrder) {
+  if (order.status !== 'refunded' && !(order.refunded_points && order.refunded_points > 0)) return '—'
+  const ratio = typeof order.refund_ratio === 'number' ? `（${Math.round(order.refund_ratio * 100)}%）` : ''
+  return `${order.refunded_points ?? '—'} 积分${ratio}`
+}
+
+function OrderStatus({ order }: {order: AdminOrder}) {
+  const paid = ['success', 'paid', 'completed'].includes(order.status)
+  return <Badge variant={paid ? 'ok' : order.status === 'refunded' ? 'warn' : 'default'}>
+    {paid ? '成功' : order.status === 'refunded' ? '已退款' : order.status}
+  </Badge>
+}
+
+// Render one set of controls, not both desktop and mobile controls in parallel.
+const compactOrdersQuery = '(max-width: 47.999rem)'
+const desktopOrders = () => !window.matchMedia?.(compactOrdersQuery).matches
+const subscribeOrdersViewport = (notify: () => void) => {
+  const viewport = window.matchMedia?.(compactOrdersQuery)
+  if (!viewport) return () => {}
+  if (viewport.addEventListener) {
+    viewport.addEventListener('change', notify)
+    return () => viewport.removeEventListener('change', notify)
+  }
+  viewport.addListener?.(notify)
+  return () => viewport.removeListener?.(notify)
+}
+const serverOrdersViewport = () => true
+
+type OrderRowsProps = {
+  orders: AdminOrder[]
+  selectedIds: Set<number>
+  selecting: boolean
+  desktop: boolean
+  setRowsSelected: (ids: number[], checked: boolean) => void
+  openDetail: (order: AdminOrder) => void
+  openDelete: (order: AdminOrder) => void
+}
+
+function OrderRows({orders, selectedIds, selecting, desktop, setRowsSelected, openDetail, openDelete}: OrderRowsProps) {
+  const ids = orders.map(o => o.id)
+  const checked = ids.every(id => selectedIds.has(id))
+  const someChecked = ids.some(id => selectedIds.has(id))
+  const selectPage = () => <Checkbox aria-label="全选当前页订单" checked={checked ? true : someChecked ? 'indeterminate' : false}
+    disabled={selecting} onCheckedChange={value => setRowsSelected(ids, value === true)} />
+  const selectRow = (order: AdminOrder) => <Checkbox aria-label={`选择订单 #${order.id}`} checked={selectedIds.has(order.id)}
+    disabled={selecting} onCheckedChange={value => setRowsSelected([order.id], value === true)} />
+  const actions = (order: AdminOrder) => <div className="inline-flex items-center gap-1.5">
+    <Button variant="outline" size="sm" onClick={() => openDetail(order)}>详情 / 退款</Button>
+    <Button variant="ghost" size="icon" aria-label="删除订单" onClick={() => openDelete(order)}>
+      <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
+    </Button>
+  </div>
+  if (!desktop) return <div className="space-y-2">
+      <label className="flex items-center gap-2 text-xs">{selectPage()} 全选当前页订单</label>
+      {orders.map(order => <Card key={order.id} className="space-y-3 p-3 text-xs">
+        <div className="flex items-center justify-between gap-2"><div className="flex items-center gap-2">{selectRow(order)}<strong>订单 #{order.id}</strong></div><OrderStatus order={order} /></div>
+        <dl className="grid grid-cols-2 gap-2">
+          <div><dt className="text-muted-foreground">用户</dt><dd>{order.username || `#${order.user_id}`}</dd></div>
+          <div><dt className="text-muted-foreground">商品</dt><dd>{order.name || '—'}</dd></div>
+          <div><dt className="text-muted-foreground">订单类型</dt><dd>{orderType(order)}</dd></div>
+          <div><dt className="text-muted-foreground">实付积分</dt><dd>{order.price_points ?? 0}</dd></div>
+          <div><dt className="text-muted-foreground">已退积分（比例）</dt><dd>{orderRefund(order)}</dd></div>
+          <div><dt className="text-muted-foreground">创建时间</dt><dd>{formatDateTime(order.created_at)}</dd></div>
+        </dl>
+        <div className="flex justify-end">{actions(order)}</div>
+      </Card>)}
+    </div>
+    return <Card className="overflow-x-auto">
+      <table className="w-full min-w-[880px] border-collapse text-left text-xs">
+        <thead><tr className="border-b border-border bg-muted/60 text-muted-foreground">
+          <th className="w-10 px-3 py-2.5 text-center">{selectPage()}</th>
+          {['订单号', '用户', '商品', '订单类型', '实付积分', '已退积分（比例）', '状态', '创建时间', '操作'].map((label,i) =>
+            <th key={label} className={`px-3 py-2.5 font-medium ${i >= 4 && i !== 6 ? 'text-right' : ''}`}>{label}</th>)}
+        </tr></thead>
+        <tbody className="divide-y divide-border">{orders.map(order => <tr key={order.id} className="hover:bg-muted/30">
+          <td className="px-3 py-2.5 text-center">{selectRow(order)}</td>
+          <td className="px-3 py-2.5 font-mono">#{order.id}</td>
+          <td className="px-3 py-2.5 font-medium">{order.username || `#${order.user_id}`}</td>
+          <td className="px-3 py-2.5">{order.name || '—'}</td>
+          <td className="px-3 py-2.5">{orderType(order)}</td>
+          <td className="px-3 py-2.5 text-right tabular-nums">{order.price_points ?? 0}</td>
+          <td className="px-3 py-2.5 text-right tabular-nums">{orderRefund(order)}</td>
+          <td className="px-3 py-2.5"><OrderStatus order={order} /></td>
+          <td className="px-3 py-2.5 text-right text-muted-foreground tabular-nums">{formatDateTime(order.created_at)}</td>
+          <td className="px-3 py-2.5 text-right">{actions(order)}</td>
+        </tr>)}</tbody>
+      </table>
+    </Card>
+}
+
+function ExpandedOrderGroup({group, filters, revision, ...rowProps}: Omit<OrderRowsProps,'orders'> & {
+  group: string; filters: OrderFilters; revision: number
+}) {
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(10)
+  const [result, setResult] = useState<OrderSlice | null>(null)
+  const [error, setError] = useState('')
+  const [attempt, retry] = useState(0)
+  const baseURL = orderParams(filters, group).toString()
+  useEffect(() => {
+    const controller = new AbortController()
+    setResult(null)
+    setError('')
+    const params = new URLSearchParams(baseURL)
+    params.set('page', String(page))
+    params.set('page_size', String(pageSize))
+    void apiGet<OrderSlice>('/api/admin/orders?' + params, { signal:controller.signal }).then(data => {
+      if (controller.signal.aborted) return
+      if (!Array.isArray(data?.orders) || !Number.isSafeInteger(data.total) || data.total < 0) throw new Error('订单接口未返回分页数据')
+      const last = Math.max(1, Math.ceil(data.total / pageSize))
+      if (page > last) setPage(last)
+      else setResult(data)
+    }).catch(e => { if (!controller.signal.aborted) setError(e?.message || '加载分组订单失败') })
+    return () => controller.abort()
+  }, [baseURL, page, pageSize, revision, attempt])
+  if (error) return <ErrorState message={error} onRetry={() => retry(a => a+1)} />
+  if (!result) return <LoadingState text="正在加载分组订单…" />
+  if (result.orders.length === 0) return <EmptyState title="暂无匹配订单" />
+  return <div className="space-y-2 border-t border-border p-2">
+    <OrderRows orders={result.orders} {...rowProps} />
+    <Pagination page={page} pageSize={pageSize} total={result.total} onPageChange={setPage}
+      onPageSizeChange={n => { setPageSize(n); setPage(1) }} />
+  </div>
+}
+
 export function AdminOrders() {
   const toast = useToast()
   const [orders, setOrders] = useState<AdminOrder[]>([])
-  const [groups, setGroups] = useState<Array<{ key: string; count: number; points: number }>>([])
+  const [groups, setGroups] = useState<OrderGroup[]>([])
   const [total, setTotal] = useState(0)
-  const [selectedGroup, setSelectedGroup] = useState<string | null>(null)
-  const [groupPage, setGroupPage] = useState(1)
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set())
+  const [selecting, setSelecting] = useState(false)
+  const selectionRequest = useRef<AbortController | null>(null)
   const [revision, refresh] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -67,23 +210,29 @@ export function AdminOrders() {
   const [batchDeleteTargets, setBatchDeleteTargets] = useState<number[]>([])
   const batchDeleteLock = useRef(false)
 
+  const filters: OrderFilters = { q:query, status:orderStatus, sort:orderSort, groupBy:groupTab }
+  const filterParams = orderParams(filters).toString()
   const load = () => refresh(n => n + 1)
+  const clearSelection = () => {
+    selectionRequest.current?.abort()
+    selectionRequest.current = null
+    setSelecting(false)
+    setSelectedIds([])
+  }
+  const resetScope = () => { clearSelection(); setPage(1); setExpandedGroups(new Set()) }
+  useEffect(() => () => selectionRequest.current?.abort(), [])
   useEffect(() => {
     const ctrl = new AbortController()
     setLoading(true)
     setError('')
     const timer = window.setTimeout(() => {
-      const params = new URLSearchParams({ page: String(page), page_size: String(pageSize), q: query.trim() })
-      const [sort, direction] = orderSort.split(':')
-      params.set('sort', sort)
-      params.set('direction', direction)
-      if (orderStatus) params.set('status', orderStatus)
-      if (groupTab !== 'list') params.set('group_by', groupTab)
-      if (selectedGroup !== null) params.set('group', selectedGroup)
-      apiGet<{ orders: AdminOrder[]; total: number; groups: Array<{ key: string; count: number; points: number }> }>('/api/admin/orders?' + params, { signal: ctrl.signal })
+      const params = new URLSearchParams(filterParams)
+      params.set('page', String(page))
+      params.set('page_size', String(pageSize))
+      apiGet<OrderSlice>('/api/admin/orders?' + params, { signal: ctrl.signal })
         .then(data => {
           if (ctrl.signal.aborted) return
-          if (!Array.isArray(data?.orders)) throw new Error('订单接口未返回分页数据')
+          if (!Array.isArray(data?.orders) || !Number.isSafeInteger(data.total) || data.total < 0) throw new Error('订单接口未返回分页数据')
           const lastPage = Math.max(1, Math.ceil(data.total / pageSize))
           if (page > lastPage) { setPage(lastPage); return }
           setOrders(data.orders)
@@ -94,7 +243,31 @@ export function AdminOrders() {
         .finally(() => { if (!ctrl.signal.aborted) setLoading(false) })
     }, query ? 180 : 0)
     return () => { window.clearTimeout(timer); ctrl.abort() }
-  }, [query, page, pageSize, groupTab, selectedGroup, revision, orderStatus, orderSort])
+  }, [filterParams, page, pageSize, revision, query])
+
+  const selectAllFiltered = async () => {
+    if (selectionRequest.current || deleting) return
+    const controller = new AbortController()
+    selectionRequest.current = controller
+    setSelecting(true)
+    try {
+      const params = new URLSearchParams(filterParams)
+      params.set('selection','ids')
+      const result = await apiGet<{ids:number[]}>('/api/admin/orders?' + params, { signal:controller.signal })
+      if (controller.signal.aborted || selectionRequest.current !== controller) return
+      if (!Array.isArray(result?.ids) || result.ids.some(id => !Number.isSafeInteger(id) || id <= 0) ||
+        new Set(result.ids).size !== result.ids.length) throw new Error('未收到完整的筛选订单结果')
+      setSelectedIds(result.ids)
+      toast.success(result.ids.length ? `已选中 ${result.ids.length} 单筛选结果` : '当前筛选没有订单')
+    } catch (err: unknown) {
+      if (!controller.signal.aborted) toast.error(err instanceof Error ? err.message : '无法全选筛选结果')
+    } finally {
+      if (selectionRequest.current === controller) {
+        selectionRequest.current = null
+        setSelecting(false)
+      }
+    }
+  }
 
   const openDetail = (o: AdminOrder) => {
     setDetailOrder(o)
@@ -160,18 +333,33 @@ export function AdminOrders() {
         failed.push(id)
       }
     }
+    const targetSet = new Set(targets)
+    const failedSet = new Set(failed)
     const deleted = targets.length - failed.length
     if (deleted > 0) toast.success(`已删除 ${deleted} 条订单`)
     if (failed.length) toast.error(`${failed.length} 条订单未删除，已保留勾选`)
-    setSelectedIds(prev => prev.filter(id => !targets.includes(id) || failed.includes(id)))
+    setSelectedIds(prev => prev.filter(id => !targetSet.has(id) || failedSet.has(id)))
     setBatchDeleteTargets([])
     batchDeleteLock.current = false
     setDeleting(false)
     load()
   }
 
-  const paged = orders
-  const groupList = groupTab !== 'list' && selectedGroup === null
+  const groupList = groupTab !== 'list'
+  const desktop = useSyncExternalStore(subscribeOrdersViewport, desktopOrders, serverOrdersViewport)
+  const rowProps: Omit<OrderRowsProps,'orders'> = {
+    selectedIds:new Set(selectedIds),
+    selecting,
+    desktop,
+    setRowsSelected:(ids, checked) => setSelectedIds(previous => {
+      const next = new Set(previous)
+      ids.forEach(id => checked ? next.add(id) : next.delete(id))
+      return [...next]
+    }),
+    openDetail,
+    openDelete:setDeleteTarget,
+  }
+  const allVisibleGroupsExpanded = groups.length > 0 && groups.every(group => expandedGroups.has(group.key))
 
   return (
     <div className="space-y-4">
@@ -190,25 +378,29 @@ export function AdminOrders() {
           <Search className="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             value={query}
-            onChange={(e) => { setQuery(e.target.value); setPage(1); setSelectedGroup(null); setSelectedIds([]) }}
+            onChange={(e) => { setQuery(e.target.value); resetScope() }}
             aria-label="搜索订单"
             placeholder="搜索订单号、用户名或套餐…"
             className="pl-8"
           />
         </div>
         <FilterChoices label="订单状态" value={orderStatus} options={[[ '', '全部状态' ], ['success', '成功'], ['refunded', '已退款']]}
-          onChange={value => { setOrderStatus(value); setPage(1); setSelectedGroup(null); setSelectedIds([]) }} />
+          onChange={value => { setOrderStatus(value); resetScope() }} />
         <FilterChoices label="订单排序" value={orderSort}
           options={[[ 'created_at:desc', '最新' ], ['created_at:asc', '最早'], ['price_points:desc', '积分最高'], ['price_points:asc', '积分最低']]}
-          onChange={value => { setOrderSort(value); setPage(1); setSelectedGroup(null); setSelectedIds([]) }} />
-        {!loading && !error && selectedIds.length > 0 && (
+          onChange={value => { setOrderSort(value); resetScope() }} />
+        {!loading && !error && total > 0 && <Button variant="outline" size="sm" disabled={selecting || deleting} onClick={selectAllFiltered}>
+          {selecting ? '正在获取全部筛选订单…' : groupList ? '全选筛选结果订单' : `全选筛选结果 ${total} 单`}
+        </Button>}
+        {(selectedIds.length > 0 || selecting) && <Button variant="outline" size="sm" disabled={deleting} onClick={clearSelection}>清空选择</Button>}
+        {!loading && !error && !selecting && selectedIds.length > 0 && (
           <Button variant="destructive" className="h-9 min-h-9" onClick={() => setBatchDeleteTargets([...new Set(selectedIds)])}>
             <Trash2 className="h-3.5 w-3.5" /> 批量删除 ({selectedIds.length})
           </Button>
         )}
       </div>
 
-      <Tabs value={groupTab} onValueChange={(v) => { setGroupTab(v as typeof groupTab); setSelectedGroup(null); setSelectedIds([]); setPage(1) }}>
+      <Tabs value={groupTab} onValueChange={(v) => { setGroupTab(v as typeof groupTab); resetScope() }}>
         <TabsList>
           <TabsTrigger value="list">订单列表</TabsTrigger>
           <TabsTrigger value="package">按套餐分组</TabsTrigger>
@@ -216,109 +408,37 @@ export function AdminOrders() {
         </TabsList>
 
         <TabsContent value={groupTab}>
-          {selectedGroup !== null && <Button variant="outline" size="sm" className="mb-3" onClick={() => { setSelectedGroup(null); setPage(groupPage); setSelectedIds([]) }}>返回分组 · {selectedGroup}</Button>}
           {loading ? <LoadingState text="正在加载订单…" /> : error ? <ErrorState message={error} onRetry={load} /> : groupList ? (
-            groups.length ? <div className="space-y-2">{groups.map(group =>
-              <Card key={group.key} className="flex flex-wrap items-center justify-between gap-2 p-3 text-xs">
-                <strong>{group.key}</strong><span className="text-muted-foreground">{group.count} 单 · 实付 {group.points} 积分</span>
-                <Button variant="outline" size="sm" onClick={() => { setGroupPage(page); setSelectedGroup(group.key); setPage(1) }}>查看订单</Button>
-              </Card>)}<Pagination page={page} pageSize={pageSize} total={total} onPageChange={setPage} onPageSizeChange={setPageSize} /></div> : <EmptyState title="暂无匹配分组" />
-          ) : orders.length === 0 ? (
-            <EmptyState title="暂无匹配订单" />
-          ) : (
+            groups.length ? <div className="space-y-2">
+              <Button variant="outline" size="sm" onClick={() => setExpandedGroups(previous => {
+                const next = new Set(previous)
+                for (const group of groups) allVisibleGroupsExpanded ? next.delete(group.key) : next.add(group.key)
+                return next
+              })}>{allVisibleGroupsExpanded ? '收起本页分组' : '展开本页分组'}</Button>
+              {groups.map(group => {
+                const expanded = expandedGroups.has(group.key)
+                const label = groupTab === 'status' ? group.key === 'success' ? '成功订单' : group.key === 'refunded' ? '已退款订单' : group.key : group.key
+                return <Card key={group.key} className="block text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-3">
+                    <strong>{label}</strong><span className="text-muted-foreground">{group.count} 单 · 实付 {group.points} 积分</span>
+                    <Button variant="outline" size="sm" aria-expanded={expanded} aria-label={`${expanded ? '收起' : '展开'} ${label}`} onClick={() => setExpandedGroups(previous => {
+                      const next = new Set(previous)
+                      if (next.has(group.key)) next.delete(group.key)
+                      else next.add(group.key)
+                      return next
+                    })}>{expanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}{expanded ? '收起订单' : '查看订单'}</Button>
+                  </div>
+                  {expanded && <ExpandedOrderGroup group={group.key} filters={filters} revision={revision} {...rowProps} />}
+                </Card>
+              })}
+              <Pagination page={page} pageSize={pageSize} total={total} onPageChange={setPage}
+                onPageSizeChange={n => {setPageSize(n); setPage(1)}} />
+            </div> : <EmptyState title="暂无匹配分组" />
+          ) : orders.length === 0 ? <EmptyState title="暂无匹配订单" /> : (
             <>
-              <Card className="overflow-x-auto">
-                <table className="w-full min-w-[760px] border-collapse text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-border bg-muted/60 text-muted-foreground">
-                      <th className="w-10 px-3 py-2.5 text-center">
-                        <Checkbox
-                          aria-label="全选当前页订单"
-                          checked={paged.length > 0 && paged.every((o) => selectedIds.includes(o.id))}
-                          onCheckedChange={(checked) => {
-                            if (checked) {
-                              setSelectedIds((prev) =>
-                                Array.from(new Set([...prev, ...paged.map((o) => o.id)])),
-                              )
-                            } else {
-                              const set = new Set(paged.map((o) => o.id))
-                              setSelectedIds((prev) => prev.filter((id) => !set.has(id)))
-                            }
-                          }}
-                        />
-                      </th>
-                      <th className="px-3 py-2.5 font-medium">订单号</th>
-                      <th className="px-3 py-2.5 font-medium">用户</th>
-                      <th className="px-3 py-2.5 font-medium">商品</th>
-                      <th className="px-3 py-2.5 font-medium text-right">积分</th>
-                      <th className="px-3 py-2.5 font-medium text-center">状态</th>
-                      <th className="px-3 py-2.5 font-medium text-right">创建时间</th>
-                      <th className="px-3 py-2.5 font-medium text-right">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border">
-                    {paged.map((o) => (
-                      <tr key={o.id} className="hover:bg-muted/30">
-                        <td className="px-3 py-2.5 text-center">
-                          <Checkbox
-                            aria-label={`选择订单 #${o.id}`}
-                            checked={selectedIds.includes(o.id)}
-                            onCheckedChange={() =>
-                              setSelectedIds((prev) =>
-                                prev.includes(o.id)
-                                  ? prev.filter((x) => x !== o.id)
-                                  : [...prev, o.id],
-                              )
-                            }
-                          />
-                        </td>
-                        <td className="px-3 py-2.5 font-mono">#{o.id}</td>
-                        <td className="px-3 py-2.5 font-medium">{o.username || `#${o.user_id}`}</td>
-                        <td className="px-3 py-2.5">{o.name || '—'}</td>
-                        <td className="px-3 py-2.5 text-right tabular-nums">{o.price_points ?? 0}</td>
-                        <td className="px-3 py-2.5 text-center">
-                          <Badge
-                            variant={
-                              o.status === 'success' || o.status === 'paid' || o.status === 'completed'
-                                ? 'ok'
-                                : o.status === 'refunded'
-                                  ? 'warn'
-                                  : 'default'
-                            }
-                          >
-                            {o.status === 'success' ? '成功' : o.status === 'refunded' ? '已退款' : o.status}
-                          </Badge>
-                        </td>
-                        <td className="px-3 py-2.5 text-right text-muted-foreground tabular-nums">
-                          {formatDateTime(o.created_at)}
-                        </td>
-                        <td className="px-3 py-2.5 text-right">
-                          <div className="inline-flex items-center gap-1.5">
-                            <Button variant="outline" size="sm" onClick={() => openDetail(o)}>
-                              详情 / 退款
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              aria-label="删除订单"
-                              onClick={() => setDeleteTarget(o)}
-                            >
-                              <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
-                            </Button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </Card>
-              <Pagination
-                page={page}
-                pageSize={pageSize}
-                total={total}
-                onPageChange={setPage}
-                onPageSizeChange={setPageSize}
-              />
+              <OrderRows orders={orders} {...rowProps} />
+              <Pagination page={page} pageSize={pageSize} total={total} onPageChange={setPage}
+                onPageSizeChange={n => {setPageSize(n); setPage(1)}} />
             </>
           )}
         </TabsContent>
@@ -349,8 +469,10 @@ export function AdminOrders() {
                 </div>
                 <div>
                   <dt className="text-muted-foreground">订单状态</dt>
-                  <dd className="font-medium">{detailOrder.status}</dd>
+                  <dd><OrderStatus order={detailOrder} /></dd>
                 </div>
+                <div><dt className="text-muted-foreground">订单类型</dt><dd>{orderType(detailOrder)}</dd></div>
+                <div><dt className="text-muted-foreground">已退积分（比例）</dt><dd>{orderRefund(detailOrder)}</dd></div>
               </dl>
 
               {detailOrder.status !== 'refunded' && <label className="grid gap-1">退款方式<Select value={refundMode} disabled={refunding} onChange={e => { setRefundMode(e.target.value as typeof refundMode); setRefundPreview(null); setQuoteError(''); setConfirmRefund(false) }}><option value="prorated">按比例退款</option><option value="full">全额退款</option></Select></label>}

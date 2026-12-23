@@ -1,3 +1,4 @@
+import { ExternalLink, Globe, ShieldCheck } from 'lucide-react'
 import { DisclosureSummary } from '@/components/shared/DisclosureSummary'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -169,7 +170,20 @@ export function AdminSetup() {
         {step===1&&<section className="space-y-3" aria-label={labels[1]}>
           <h2 className="font-semibold">域名与证书</h2><p className="text-sm">已绑定域名：{domain||'尚未绑定'}。</p>
           {editing?<p className="text-sm">保留已有证书、TLS 配置和传输参数；需要修改请到 <Link className="underline" to="/admin/singbox">入站配置</Link>。</p>:!needsTls?<p className="text-sm">此用途无需 TLS 证书。</p>:<>
-            <p className="text-sm">域名需要正确解析到这台服务器。先在 <Link className="underline" to="/admin/servers">服务器管理</Link> 绑定域名，在 <Link className="underline" to="/admin/certs">证书中心</Link> 申请或导入受信证书，再回来重新加载。只显示有效、非自签且覆盖该域名的证书。</p>
+            <p className="text-sm">只显示有效、非自签且覆盖该域名的证书。下方入口在新标签打开，处理完成后回到向导重新加载。</p>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <div className="grid gap-2 rounded-md border p-3">
+                <div className="flex items-center gap-2 text-sm font-medium"><Globe className="size-4" />域名与 DNS</div>
+                <p className="text-xs text-muted-foreground">为当前服务器绑定域名，并按需同步 A / AAAA 记录。</p>
+                <Button size="sm" variant="outline" asChild><Link to={server ? `/admin/servers?dns_server=${server.id}` : '/admin/servers'} target="_blank" rel="noopener noreferrer">配置域名与 DNS <ExternalLink className="size-3.5" /></Link></Button>
+              </div>
+              <div className="grid gap-2 rounded-md border p-3">
+                <div className="flex items-center gap-2 text-sm font-medium"><ShieldCheck className="size-4" />受信证书</div>
+                <p className="text-xs text-muted-foreground">在证书中心申请 ACME 证书或导入受信证书。</p>
+                <Button size="sm" variant="outline" asChild><Link to="/admin/certs" target="_blank" rel="noopener noreferrer">打开证书中心 <ExternalLink className="size-3.5" /></Link></Button>
+              </div>
+            </div>
+            <Button size="sm" variant="outline" disabled={busy || loading} onClick={load}>重新加载域名与证书</Button>
             {domain&&<><label className="grid max-w-lg gap-1">复用 TLS 配置<Select value={tlsId} onChange={e=>{setTlsId(Number(e.target.value));setCertId(0)}}><option value={0}>不复用</option>{trustedTls.map(t=><option value={t.id} key={t.id}>{t.name}</option>)}</Select></label>
             {!usableTls&&<label className="grid max-w-lg gap-1">选择受信证书<Select value={certId} onChange={e=>setCertId(Number(e.target.value))}><option value={0}>请选择证书</option>{availableCerts.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</Select></label>}</>}
             {chosenCert&&<p className="text-sm">保存时会新建 TLS 配置并安排配置重建，不关闭证书验证。</p>}

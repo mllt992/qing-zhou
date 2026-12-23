@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -261,6 +262,31 @@ func (a *API) handleAdminDeletePackage(w http.ResponseWriter, r *http.Request) {
 	ok(w, nil)
 }
 
+// GET /api/admin/packages/{id}/retire-preview — distinct holders from the
+// same entitlement buckets used by retirement, not the cached list counter.
+func (a *API) handleAdminPackageRetirePreview(w http.ResponseWriter, r *http.Request) {
+	id := atoi(chi.URLParam(r, "id"))
+	if id <= 0 {
+		fail(w, http.StatusBadRequest, "无效的商品 id")
+		return
+	}
+	pkg, err := a.st.GetPackage(id)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "读取商品失败")
+		return
+	}
+	if pkg == nil {
+		fail(w, http.StatusNotFound, "商品不存在")
+		return
+	}
+	holders, err := a.st.PackagePlanHolders(id)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "读取商品持有人失败")
+		return
+	}
+	ok(w, J{"holders": len(holders)})
+}
+
 // POST /api/admin/packages/{id}/retire — 下架: disable the package, and for every
 // user still on this plan refund their latest purchase (points + entitlement)
 // and clear their plan. Data (orders) is kept, marked refunded.
@@ -270,11 +296,32 @@ func (a *API) handleAdminRetirePackage(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "无效的商品 id")
 		return
 	}
+	var req struct {
+		ExpectedHolders *int `json:"expected_holders"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			fail(w, http.StatusBadRequest, "无效的下架确认")
+			return
+		}
+	}
+	if req.ExpectedHolders != nil && *req.ExpectedHolders < 0 {
+		fail(w, http.StatusBadRequest, "无效的商品持有人数")
+		return
+	}
 	operatorID, _ := r.Context().Value(ctxUserID).(int64)
 	// Act on every user who actually holds a bucket for this package (bucket model),
 	// not just whoever's current_plan_id points here — otherwise a user who bought
 	// this plan then bought another keeps this one for free with no refund.
-	subs, _ := a.st.PackagePlanHolders(id)
+	subs, err := a.st.PackagePlanHolders(id)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "读取商品持有人失败，未执行下架")
+		return
+	}
+	if req.ExpectedHolders != nil && len(subs) != *req.ExpectedHolders {
+		fail(w, http.StatusConflict, "商品持有人数已变化，请重新核对下架影响")
+		return
+	}
 	refunded, cleared := 0, 0
 	for _, uid := range subs {
 		// Refund EVERY still-refundable order for this (user, package), not only the
@@ -354,6 +401,26 @@ func (a *API) handleAdminRecharge(w http.ResponseWriter, r *http.Request) {
 // GET /api/admin/orders?q=  — all orders (joined with username), optional search.
 func (a *API) handleAdminListOrders(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
+	if query.Has("selection") {
+		status, groupBy := query.Get("status"), query.Get("group_by")
+		if query.Get("selection") != "ids" || (status != "" && status != "success" && status != "refunded") ||
+			(groupBy != "" && groupBy != "package" && groupBy != "status") ||
+			(query.Has("group") && groupBy == "") {
+			fail(w, http.StatusBadRequest, "无效的订单筛选")
+			return
+		}
+		ids, oversized, err := a.st.ListAdminOrderSelection(query.Get("q"), groupBy, query.Get("group"), query.Has("group"), status, 5000)
+		if err != nil {
+			fail(w, http.StatusInternalServerError, "读取筛选订单失败")
+			return
+		}
+		if oversized {
+			fail(w, http.StatusBadRequest, "筛选结果超过 5000 单，请缩小范围后再全选")
+			return
+		}
+		ok(w, J{"ids": ids})
+		return
+	}
 	if query.Has("page") {
 		page, limit := atoi(query.Get("page")), atoi(query.Get("page_size"))
 		if page < 1 || page > 100000 || limit < 1 || limit > 100 {

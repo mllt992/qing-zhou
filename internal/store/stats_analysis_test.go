@@ -353,3 +353,34 @@ func TestPeriodStats_WindowsDoNotOverlap(t *testing.T) {
 		t.Errorf("上期流量=%d, want 40（两个窗口不能重叠）", prev.Traffic)
 	}
 }
+
+func TestUserStats_Expiry8To30MatchesDistribution(t *testing.T) {
+	st := newStatsStore(t)
+	now := time.Now().Unix()
+	for _, item := range []struct {
+		name string
+		days int64
+	}{
+		{"six-days", 6},
+		{"eight-days", 8},
+		{"twenty-days", 20},
+		{"thirty-one-days", 31},
+	} {
+		id, err := st.CreateUser(NewUser{Username: item.name, PasswordHash: "x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.DB().Exec("UPDATE users SET expiry_at=? WHERE id=?", now+item.days*86400, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, total, err := st.UserStats(UserStatFilter{Expiry: "expiring_8_30d"})
+	if err != nil || total != 2 || len(rows) != 2 {
+		t.Fatalf("8–30 day users: rows=%v total=%d err=%v", rows, total, err)
+	}
+	for _, row := range rows {
+		if row.Username != "eight-days" && row.Username != "twenty-days" {
+			t.Errorf("unexpected user: %s", row.Username)
+		}
+	}
+}

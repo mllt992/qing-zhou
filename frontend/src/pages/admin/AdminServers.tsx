@@ -1,7 +1,9 @@
+import { CustomMachineTrafficHistory, MachineProbeHistory } from './MachineProbeHistory'
+import { AdminPortCheck } from '@/components/shared/AdminPortCheck'
 import { chartDateLabel, HeatTimeAxis, TimeChart } from '@/components/shared/ChartAxes'
 import { FilterChoices } from '@/components/shared/FilterChoices'
 import { DisclosureSummary } from '@/components/shared/DisclosureSummary'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   Activity,
@@ -92,6 +94,7 @@ interface ServerItem {
   local?: boolean
   singbox_version?: string
   probe_enabled?: boolean
+  probe_token?: string
   probe_version?: string
   probe_target_version?: string
   probe_outdated?: boolean
@@ -204,6 +207,27 @@ export function AdminServers() {
   const [dns, setDNS] = useState<DNSDraft | null>(null)
   const [dnsConfirm, setDNSConfirm] = useState(false)
   const [dnsSaving, setDNSSaving] = useState(false)
+  const [dnsZones,setDNSZones]=useState<{name:string}[]>()
+  const [dnsZone,setDNSZone]=useState('')
+  const [dnsPrefix,setDNSPrefix]=useState('')
+  const [dnsZonesError,setDNSZonesError]=useState(false)
+  const openDNS = useCallback((server: ServerItem) => {
+    setDNSZones(undefined)
+    setDNSZonesError(false)
+    setDNSZone('')
+    setDNSPrefix(server.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 55).replace(/-$/, '') || 'node-' + server.id)
+    setDNS({ s:server, domain:server.domain || '', domain_v6:server.domain_v6 || '', sync_v4:false, sync_v6:false })
+  }, [])
+  const dnsServerId=dns?.s.id
+  useEffect(()=>{
+    if(!dnsServerId)return
+    const ctrl=new AbortController()
+    apiGet<{zones:{name:string}[]}>('/api/admin/cf/zones',{signal:ctrl.signal}).then(data=>{
+      if(ctrl.signal.aborted)return
+      setDNSZones(Array.isArray(data?.zones)?data.zones:[])
+    }).catch(()=>{if(!ctrl.signal.aborted){setDNSZones([]);setDNSZonesError(true)}})
+    return ()=>ctrl.abort()
+  },[dnsServerId])
   const [enableConfirm, setEnableConfirm] = useState<{ s: ServerItem; enabled: boolean } | null>(null)
   const [connections, setConnections] = useState<Record<number, { status: string; ts: number }>>({})
   const [tcpResults, setTCPResults] = useState<Record<number, TCPResult & { configKey: string }>>({})
@@ -227,6 +251,15 @@ export function AdminServers() {
   const [alerts, setAlerts] = useState<AlertItem[]>([])
   const [alertHistoryOpen, setAlertHistoryOpen] = useState(false)
   const [loading, setLoading] = useState(true)
+  useEffect(() => {
+    const requestedServer = searchParams.get('dns_server')
+    if (loading || !requestedServer || tab !== 'servers') return
+    const next = new URLSearchParams(searchParams)
+    next.delete('dns_server')
+    const target = servers.find(server => server.id > 0 && String(server.id) === requestedServer)
+    if (target) openDNS(target)
+    setSearchParams(next, { replace: true })
+  }, [loading, openDNS, searchParams, servers, setSearchParams, tab])
   const [error, setError] = useState('')
 
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -584,7 +617,6 @@ export function AdminServers() {
     }
   }
   const tcpTargets = servers.filter((server) => server.id > 0 && server.enabled !== false)
-  const openDNS = (s: ServerItem) => setDNS({ s, domain: s.domain || '', domain_v6: s.domain_v6 || '', sync_v4: false, sync_v6: false })
   const saveDNS = async () => {
     if (!dns) return
     setDNSSaving(true)
@@ -761,6 +793,7 @@ export function AdminServers() {
                       >
                         SSH 检测
                       </Button>
+                      <AdminPortCheck serverId={s.id} port={s.port || 22} label="SSH 端口检查" target={s.name} />
                       <Button variant="outline" size="sm" onClick={() => setCycleTarget({ id: s.id, name: s.name })}>流量分析</Button>
                       <Button variant="outline" size="sm" onClick={() => navigate(`/admin/setup?from=servers&server=${s.id}`)}>配置向导</Button>
                       <Button variant="outline" size="sm" onClick={() => openDNS(s)}>子域名</Button>
@@ -905,7 +938,10 @@ export function AdminServers() {
             })}
             {timeline?.machines.length === 0 && <p className="qzmon-empty">暂无网络监控采样</p>}
           </section>
+          {selectedId != null && monList.length>0 && <MachineProbeHistory key={`probe-${selectedId}`} serverId={selectedId} />}
           {selectedId != null && history && <MachineTrafficHistory report={history} />}
+          {selectedId != null && monList.length>0 && <CustomMachineTrafficHistory key={`traffic-${selectedId}`} serverId={selectedId} />}
+
           <section className="qzmon-panel" aria-label="机器可用性">
             <div className="qzmon-head"><div><h3>机器可用性</h3><p>负载分级，独立于网络采样和流量。</p></div><div className="qzmon-range">
               {(['1h', '6h', '24h', '7d'] as const).map((r) => <Button key={r} size="sm" variant={r === availableRange ? 'default' : 'outline'} onClick={() => setAvailableRange(r)}>近 {r}</Button>)}
@@ -1011,6 +1047,14 @@ export function AdminServers() {
                   </div>}
                   <div className="qzmon-actions">
                     {selectedId == null && <Button size="sm" variant="outline" onClick={() => navigate(`/admin/monitor/${m.id}`)}>查看详情</Button>}
+                    {isRemoteProbe(m)&&!!m.probe_token&&m.probe_token!=='***'&&<Button size="sm" variant="outline" onClick={async()=>{
+                      if(!/^[A-Za-z0-9_-]+$/.test(m.probe_token||'')){toast.error('令牌格式异常，无法创建安装命令');return}
+                      try{
+                        const command="bash <(curl -fsSL "+new URL('/api/monitor/install.sh',window.location.origin).href+") '"+m.probe_token+"'"
+                        await navigator.clipboard.writeText(command)
+                        toast.success('已复制安装命令，内含探针令牌，请勿外传。')
+                      }catch{toast.error('无法访问剪贴板，未复制安装命令。')}
+                    }}>复制探针安装命令</Button>}
                     <Button size="sm" variant="outline" onClick={() => openAssets(m)}>编辑资产</Button>
                     {isRemoteProbe(m) && <Button size="sm" variant="outline" aria-label={`${probeTaskLabel(m)}：${m.name}`} disabled={updateBusy || probePending || probeSubmitting} onClick={() => setProbeTarget(m)}>{probePending ? '探针任务处理中' : probeTaskLabel(m)}</Button>}
                   </div>
@@ -1079,6 +1123,16 @@ export function AdminServers() {
         <SheetContent size="md"><SheetHeader><SheetTitle>配置子域名：{dns?.s.name}</SheetTitle><SheetDescription>域名用于客户端接入，不改变服务器 SSH 地址。</SheetDescription></SheetHeader>
           {dns && <SheetBody className="space-y-3">
             <div className="space-y-1.5"><Label htmlFor="sv-dns-v4">主子域名</Label><Input id="sv-dns-v4" value={dns.domain} onChange={(e) => setDNS({ ...dns, domain: e.target.value })} /></div>
+            {!!dnsZones?.length&&<fieldset className="grid gap-2 rounded border p-2">
+              <legend className="text-sm">从 Cloudflare 根域生成子域名</legend>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="grid gap-1.5 text-sm">根域<Select value={dnsZone} onChange={e=>setDNSZone(e.target.value)}><option value="">请选择根域</option>{dnsZones.map(z=><option key={z.name} value={z.name}>{z.name}</option>)}</Select></label>
+                <label className="grid gap-1.5 text-sm">子域名前缀<Input value={dnsPrefix} onChange={e=>setDNSPrefix(e.target.value.toLowerCase())} maxLength={60} /></label>
+              </div>
+              <Button type="button" size="sm" variant="outline" className="justify-self-start" disabled={!dnsZone||!/^[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?$/.test(dnsPrefix)} onClick={()=>setDNS({...dns,domain:dnsPrefix+'.'+dnsZone,...(dns.s.host_v6?{domain_v6:dnsPrefix+'-v6.'+dnsZone}:{})})}>填入域名</Button>
+              <p className="text-xs text-muted-foreground">仅填表，不会同步 DNS。有 IPv6 地址时同时生成 -v6 子域名。</p>
+            </fieldset>}
+            {dnsZonesError&&<p role="status" className="text-xs text-muted-foreground">无法读取 Cloudflare 根域，仍可手动填写。</p>}
             <div className="space-y-1.5"><Label htmlFor="sv-dns-v6">IPv6 子域名</Label><Input id="sv-dns-v6" value={dns.domain_v6} onChange={(e) => setDNS({ ...dns, domain_v6: e.target.value })} /></div>
             <div className="flex items-center justify-between gap-2"><Label htmlFor="sv-sync-v4">同步 Cloudflare A 记录</Label><Switch id="sv-sync-v4" checked={dns.sync_v4} onCheckedChange={(sync_v4) => setDNS({ ...dns, sync_v4 })} /></div>
             <div className="flex items-center justify-between gap-2"><Label htmlFor="sv-sync-v6">同步 Cloudflare AAAA 记录</Label><Switch id="sv-sync-v6" checked={dns.sync_v6} onCheckedChange={(sync_v6) => setDNS({ ...dns, sync_v6 })} /></div>

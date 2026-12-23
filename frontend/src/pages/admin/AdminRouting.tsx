@@ -113,6 +113,19 @@ export function AdminRouting() {
   const [userControl, setUserControl] = useState('optional_on')
   const [rawText, setRawText] = useState('')
   const [entryMode, setEntryMode] = useState<'structured'|'text'>('structured')
+  type ParseResult = { rejected?: boolean; reject_reason?: string; stats?: { accepted: number; skipped: number }; issues?: { line?: number; message: string }[] }
+  const [parsePreview,setParsePreview]=useState<{epoch:number;text:string; result?:ParseResult; error?:string; pending?:boolean}>()
+  const shownParse=parsePreview?.epoch===editEpoch.current&&parsePreview.text===rawText ? parsePreview : undefined
+  const previewTextRules=async()=>{
+    const ctx={epoch:editEpoch.current,text:rawText}
+    if(!ctx.text.trim()||shownParse?.pending)return
+    const pending={...ctx,pending:true}
+    setParsePreview(pending)
+    const finish=(value:{result?:ParseResult;error?:string})=>setParsePreview(prev=>prev===pending?{...ctx,...value}:prev)
+    try{const result=await apiPost<ParseResult>('/api/admin/routing/parse',{text:ctx.text});finish(result?{result}:{error:'没有收到解析结果'})}
+    catch(e:unknown){finish({error:e instanceof Error?e.message:'解析失败'})}
+  }
+
   const [entryRows, setEntryRows] = useState<RuleEntry[]>([newRuleEntry()])
   const updateEntry = (index: number, patch: Partial<RuleEntry>) => setEntryRows(rows => rows.map((row, i) => i === index ? { ...row, ...patch } : row))
   const moveEntry = (index: number, delta: number) => setEntryRows(rows => {
@@ -582,6 +595,16 @@ export function AdminRouting() {
                   <Label htmlFor="ap-raw">规则条目（每行一条）</Label>
                   <p className="text-xs text-muted-foreground">适合批量录入现有规则；如需从文件或 URL 导入，请使用规则集库。新建时动作统一使用策略默认值，且只有当前录入方式会保存。</p>
                   <Textarea id="ap-raw" readOnly={saving||!!editing&&!canEditContent} rows={8} className="font-mono text-xs" value={rawText} onChange={(e) => setRawText(e.target.value)} />
+                  {(!editing||canEditContent)&&<Button type="button" variant="outline" size="sm" disabled={saving||!rawText.trim()||shownParse?.pending} onClick={previewTextRules}>{shownParse?.pending?'正在解析…':'解析规则'}</Button>}
+                  {!shownParse?.pending&&shownParse&&<div role="status" className="space-y-1 text-xs">
+                    {shownParse.error&&<p className="text-destructive">{shownParse.error}</p>}
+                    {shownParse.result&&<>
+                      <p>识别 {shownParse.result.stats?.accepted??0} 条 · 跳过 {shownParse.result.stats?.skipped??0} 行</p>
+                      {shownParse.result.rejected&&<p className="text-destructive">{shownParse.result.reject_reason||'解析未通过'}</p>}
+                      {!!shownParse.result.issues?.length&&<ul className="list-disc pl-4">{shownParse.result.issues.map((issue,i)=><li key={i}>{issue.line?'第 '+issue.line+' 行：':''}{issue.message}</li>)}</ul>}
+                    </>}
+                  </div>}
+
                 </>}
               </div>
             </div>
@@ -602,11 +625,11 @@ export function AdminRouting() {
             <SheetDescription>当前系统策略编译结果</SheetDescription>
           </SheetHeader>
           <SheetBody className="space-y-3">
-            <label>用户编号<Input type="number" min={1} step={1} value={previewUser} onChange={(e) => setPreviewUser(e.target.value)} /></label>
-            <label>客户端格式<Select value={previewFormat} onChange={(e) => setPreviewFormat(e.target.value)}>
+            <label className="grid gap-1.5 text-sm">用户编号<Input type="number" min={1} step={1} value={previewUser} onChange={(e) => setPreviewUser(e.target.value)} /></label>
+            <label className="grid gap-1.5 text-sm">客户端格式<Select value={previewFormat} onChange={(e) => setPreviewFormat(e.target.value)}>
               <option value="singbox">sing-box</option><option value="clash">Clash</option><option value="surge">Surge</option>
             </Select></label>
-            <label>代理范围<Select value={previewProfile} onChange={(e) => setPreviewProfile(e.target.value)}>
+            <label className="grid gap-1.5 text-sm">代理范围<Select value={previewProfile} onChange={(e) => setPreviewProfile(e.target.value)}>
               <option value="cn-direct">中国大陆直连</option><option value="proxy-all">全部代理</option><option value="">客户端默认</option>
             </Select></label>
             <Button disabled={previewBusy} onClick={runPreview}>生成预览</Button>
@@ -632,20 +655,20 @@ export function AdminRouting() {
           <SheetHeader><SheetTitle>导入规则集</SheetTitle><SheetDescription>先由后端解析源内容，再确认保存</SheetDescription></SheetHeader>
           <SheetBody className="space-y-3">
             {importPreview ? <>
-              <label>规则集名称<Input value={importName} onChange={(e) => setImportName(e.target.value)} /></label>
-              <label>导入动作<Select value={importAction} onChange={(e) => setImportAction(e.target.value)}>
+              <label className="grid gap-1.5 text-sm">规则集名称<Input value={importName} onChange={(e) => setImportName(e.target.value)} /></label>
+              <label className="grid gap-1.5 text-sm">导入动作<Select value={importAction} onChange={(e) => setImportAction(e.target.value)}>
                 {actions.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
               </Select></label>
               <pre className="net87-pre">{JSON.stringify({ 条目统计: importPreview.stats, 样例: importPreview.sample, 问题: importPreview.issues }, null, 2)}</pre>
               {importPreview.rejected && <p role="alert">{importPreview.reject_reason || '规则解析未通过'}</p>}
             </> : <>
-              <label>导入来源<Select value={importSource} onChange={(e) => setImportSource(e.target.value as 'text' | 'file' | 'url')}>
+              <label className="grid gap-1.5 text-sm">导入来源<Select value={importSource} onChange={(e) => setImportSource(e.target.value as 'text' | 'file' | 'url')}>
                 <option value="text">粘贴文本</option><option value="file">本地文件</option><option value="url">远程规则集 URL</option>
               </Select></label>
-              <label>输入格式<Select value={importFormat} onChange={(e) => setImportFormat(e.target.value)}><option value="">自动检测</option><option value="plain">每行一条</option></Select></label>
-              {importSource === 'text' ? <label>规则内容<Textarea rows={8} value={importText} onChange={(e) => setImportText(e.target.value)} /></label>
-                : importSource === 'file' ? <label>规则文件<Input type="file" onChange={(e) => setImportFile(e.target.files?.[0] ?? null)} /></label>
-                  : <label>规则集 URL<Input type="url" value={importURL} onChange={(e) => setImportURL(e.target.value)} /></label>}
+              <label className="grid gap-1.5 text-sm">输入格式<Select value={importFormat} onChange={(e) => setImportFormat(e.target.value)}><option value="">自动检测</option><option value="plain">每行一条</option></Select></label>
+              {importSource === 'text' ? <label className="grid gap-1.5 text-sm">规则内容<Textarea rows={8} value={importText} onChange={(e) => setImportText(e.target.value)} /></label>
+                : importSource === 'file' ? <label className="grid gap-1.5 text-sm">规则文件<Input type="file" onChange={(e) => setImportFile(e.target.files?.[0] ?? null)} /></label>
+                  : <label className="grid gap-1.5 text-sm">规则集 URL<Input type="url" value={importURL} onChange={(e) => setImportURL(e.target.value)} /></label>}
             </>}
             {importError && <p role="alert">{importError}</p>}
           </SheetBody>
