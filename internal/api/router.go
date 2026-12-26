@@ -18,6 +18,7 @@ import (
 	"qingzhou/internal/cfdns"
 	"qingzhou/internal/mailer"
 	"qingzhou/internal/sbctl"
+	"qingzhou/internal/sshctl"
 	"qingzhou/internal/store"
 	"qingzhou/internal/telegram"
 	"qingzhou/internal/themes"
@@ -104,6 +105,7 @@ type API struct {
 	// Where server rows may keep SSH private keys as files. Empty disables the
 	// feature; see sshctl/keyfile.go.
 	sshKeyDir string
+	sshPool   sshctl.Pool
 
 	// Node restart-loop watching (restartalert.go). Both are buffered and both
 	// are written to with a non-blocking send, so neither config deployment nor
@@ -754,6 +756,7 @@ func serveInstallScript(w http.ResponseWriter, r *http.Request) {
 // Close releases background backup workers and idle source connections after
 // handlers and sync have drained.
 func (a *API) Close() {
+	a.sshPool.Close()
 	if a.remoteBackup != nil {
 		a.remoteBackup.Stop()
 	}

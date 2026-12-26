@@ -232,6 +232,7 @@ func (a *API) registerMCPInfraTools(srv *mcp.Server) {
 		if err := a.st.DeleteServer(in.ID); err != nil {
 			return nil, err
 		}
+		a.sshPool.Evict(in.ID)
 		a.sbRebuildLog()
 		return J{"deleted": true, "server_id": in.ID, "server_name": sv.Name}, nil
 	})
@@ -931,8 +932,7 @@ func (a *API) mcpUpsertServer(in mcpUpsertServerIn) (any, error) {
 			Status:      "unknown",
 		}
 	}
-	oldHost := sv.Host
-	oldHostKey := sv.HostKey
+	previous := *sv
 	if strings.TrimSpace(in.Name) != "" {
 		sv.Name = strings.TrimSpace(in.Name)
 	}
@@ -1009,7 +1009,8 @@ func (a *API) mcpUpsertServer(in mcpUpsertServerIn) (any, error) {
 		if err := a.st.UpdateServer(*sv); err != nil {
 			return nil, fmt.Errorf("更新服务器失败: %w", err)
 		}
-		if oldHost != sv.Host && oldHostKey != "" {
+		a.evictChangedSSH(&previous, sv)
+		if previous.Host != sv.Host && previous.HostKey != "" {
 			_ = a.st.SetServerHostKey(sv.ID, "")
 		}
 		a.sbRebuildLog()

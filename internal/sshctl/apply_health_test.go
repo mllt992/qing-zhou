@@ -242,6 +242,15 @@ func serveApplyTestSSHConn(raw net.Conn, config *ssh.ServerConfig, handler func(
 	}
 	go ssh.DiscardRequests(requests)
 	for incoming := range channels {
+		if incoming.ChannelType() == "direct-tcpip" {
+			// Echo on the SSH channel itself. Never open the requested address.
+			ch, reqs, err := incoming.Accept()
+			if err == nil {
+				go ssh.DiscardRequests(reqs)
+				go func() { defer ch.Close(); _, _ = io.Copy(ch, ch) }()
+			}
+			continue
+		}
 		if incoming.ChannelType() != "session" {
 			_ = incoming.Reject(ssh.UnknownChannelType, "session only")
 			continue
