@@ -45,6 +45,8 @@ const (
 
 // PolicyRule is one enabled overlay entry ready to compile.
 type PolicyRule struct {
+	// Used only for human-readable rule tracing, never in generated configs.
+	Tier, Name string
 	ID         int64
 	SetID      int64
 	Action     string

@@ -1,3 +1,4 @@
+import { RoutingTrace } from '@/components/shared/RoutingTrace'
 import { formatEffectiveRule, type EffectiveRule } from '@/lib/routingPreview'
 import { useScopedRowDrag } from '@/components/shared/useScopedRowDrag'
 import { AdminRoutingLibraryReview } from './AdminRoutingLibraryReview'
@@ -388,6 +389,7 @@ export function AdminRouting() {
             <p>管理系统级分流策略、预设与用户自定义限额</p>
           </div>
           <div className="net87-actions">
+            <RoutingTrace admin />
             <Button variant="outline" size="sm" onClick={() => { setPreviewText(''); setPreviewOpen(true) }}>
               <Eye className="h-3.5 w-3.5" /> 订阅预览
             </Button>

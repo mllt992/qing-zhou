@@ -1,3 +1,4 @@
+import { RoutingTrace } from '@/components/shared/RoutingTrace'
 import { formatEffectiveRule } from '@/lib/routingPreview'
 import { useScopedRowDrag } from '@/components/shared/useScopedRowDrag'
 import { useEffect, useRef, useState } from 'react'
@@ -396,6 +397,7 @@ export function UserRouting() {
           <p className="text-xs text-muted-foreground">合并管理自定义规则、可关闭系统规则与强制系统规则</p>
         </div>
         <div className="net87-actions">
+          <RoutingTrace />
           <Button variant="outline" size="sm" onClick={() => void loadEffective()}>
             <Eye className="h-3.5 w-3.5" /> 生效预览
           </Button>

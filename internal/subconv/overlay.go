@@ -80,11 +80,12 @@ func applyClashOverlay(doc map[string]any, bundle *routing.Bundle, primary strin
 // CN profile rules are appended by the caller.
 // Remote sets still carry download_detour here; applySingboxClientProfile
 // rewrites that dial once every set is in the document.
-func applySingboxOverlay(doc map[string]any, bundle *routing.Bundle, hasAI bool) {
+func applySingboxOverlay(doc map[string]any, bundle *routing.Bundle, hasAI bool, trace func(routing.PolicyRule, []map[string]any)) {
 	if bundle == nil || bundle.Empty() {
 		return
 	}
 	out := bundle.Compile(routing.Target{
+		Trace:        trace,
 		ClashProxy:   grpSelectClash,
 		ClashAI:      grpAIClash,
 		SingboxProxy: tagProxy,

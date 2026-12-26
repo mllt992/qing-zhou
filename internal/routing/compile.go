@@ -15,6 +15,8 @@ const (
 
 // Target names the policy groups a renderer will actually emit.
 type Target struct {
+	// Optional source annotation for an in-memory trace only.
+	Trace        func(PolicyRule, []map[string]any)
 	ClashProxy   string
 	ClashAI      string
 	SingboxProxy string
@@ -68,13 +70,20 @@ func (b *Bundle) Compile(to Target) Output {
 			continue
 		}
 		if policy.Opaque || (policy.Hosted() && strings.TrimSpace(to.AssetBase) != "") {
+			start := len(out.SingboxRules)
 			compileHosted(&out, policy, action, clashPolicy, to)
+			if to.Trace != nil {
+				to.Trace(policy, out.SingboxRules[start:])
+			}
 			continue
 		}
 		lines, rules, sets := compilePolicy(policy.ID, action, policy.Doc, clashPolicy, to)
 		out.Surge = append(out.Surge, surgeSimple(policy.Doc, surgePolicyName(action, to))...)
 		out.SurgeNotes = append(out.SurgeNotes, surgeSkipped(policy.Doc)...)
 		out.Clash = append(out.Clash, lines...)
+		if to.Trace != nil {
+			to.Trace(policy, rules)
+		}
 		out.SingboxRules = append(out.SingboxRules, rules...)
 		if policy.beforeTemplateBlock() {
 			out.ClashBeforeBlock, out.SingboxBeforeBlock, out.SurgeBeforeBlock = len(out.Clash), len(out.SingboxRules), len(out.Surge)
