@@ -190,7 +190,7 @@ func startApplyTestSSHServer(t *testing.T, handler func(string) (string, uint32)
 	return startApplyTestSSHServerWithInput(t, func(command, _ string) (string, uint32) { return handler(command) })
 }
 
-func startApplyTestSSHServerWithInput(t *testing.T, handler func(string, string) (string, uint32)) (string, int) {
+func startApplyTestSSHServerWithInput(t *testing.T, handler func(string, string) (string, uint32), tunnels ...func(ssh.NewChannel)) (string, int) {
 	t.Helper()
 	_, privateKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -219,7 +219,7 @@ func startApplyTestSSHServerWithInput(t *testing.T, handler func(string, string)
 			if err != nil {
 				return
 			}
-			go serveApplyTestSSHConn(raw, serverConfig, handler)
+			go serveApplyTestSSHConn(raw, serverConfig, handler, tunnels...)
 		}
 	}()
 
@@ -234,7 +234,7 @@ func startApplyTestSSHServerWithInput(t *testing.T, handler func(string, string)
 	return host, port
 }
 
-func serveApplyTestSSHConn(raw net.Conn, config *ssh.ServerConfig, handler func(string, string) (string, uint32)) {
+func serveApplyTestSSHConn(raw net.Conn, config *ssh.ServerConfig, handler func(string, string) (string, uint32), tunnels ...func(ssh.NewChannel)) {
 	defer raw.Close()
 	_, channels, requests, err := ssh.NewServerConn(raw, config)
 	if err != nil {
@@ -243,6 +243,10 @@ func serveApplyTestSSHConn(raw net.Conn, config *ssh.ServerConfig, handler func(
 	go ssh.DiscardRequests(requests)
 	for incoming := range channels {
 		if incoming.ChannelType() == "direct-tcpip" {
+			if len(tunnels) > 0 {
+				go tunnels[0](incoming)
+				continue
+			}
 			// Echo on the SSH channel itself. Never open the requested address.
 			ch, reqs, err := incoming.Accept()
 			if err == nil {

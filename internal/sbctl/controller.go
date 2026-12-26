@@ -308,7 +308,7 @@ func (c *Controller) rememberDesired(serverID int64, cfg []byte) {
 // with the same bytes. Changed intent and explicit manual retries still run.
 func (c *Controller) rememberRejectedConfig(serverID int64, cfg []byte, err error) {
 	var apply *sbproc.ConfigApplyError
-	if !errors.As(err, &apply) || !apply.Restored {
+	if !errors.Is(err, sshctl.ErrRejectedBusiness) && (!errors.As(err, &apply) || !apply.Restored) {
 		return
 	}
 	c.desiredMu.Lock()
