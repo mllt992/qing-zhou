@@ -23,18 +23,20 @@ type TraceInput struct {
 }
 
 type TraceResult struct {
-	Rule        int      `json:"rule"`
-	Tier        string   `json:"tier"`
-	PolicyID    int64    `json:"policy_id,omitempty"`
-	Name        string   `json:"name"`
-	BeforeBlock bool     `json:"before_block,omitempty"`
-	Action      string   `json:"action"`
-	Outbound    string   `json:"outbound,omitempty"`
-	Reason      string   `json:"reason"`
-	Unresolved  []string `json:"unresolved"`
+	Audience    *routing.Audience `json:"audience,omitempty"`
+	Rule        int               `json:"rule"`
+	Tier        string            `json:"tier"`
+	PolicyID    int64             `json:"policy_id,omitempty"`
+	Name        string            `json:"name"`
+	BeforeBlock bool              `json:"before_block,omitempty"`
+	Action      string            `json:"action"`
+	Outbound    string            `json:"outbound,omitempty"`
+	Reason      string            `json:"reason"`
+	Unresolved  []string          `json:"unresolved"`
 }
 
 type traceSource struct {
+	audience   *routing.Audience
 	id         int64
 	name, tier string
 	before     bool
@@ -96,7 +98,7 @@ func TraceSingbox(template string, profile RoutingProfile, bundle *routing.Bundl
 	if bundle != nil && profile != ProfileProxyAll {
 		applySingboxOverlay(doc, bundle, hasAI, func(policy routing.PolicyRule, rules []map[string]any) {
 			for _, r := range rules {
-				r["_source"] = traceSource{policy.ID, policy.Name, policy.Tier, policy.BeforeBlock}
+				r["_source"] = traceSource{audience: policy.Audience, id: policy.ID, name: policy.Name, tier: policy.Tier, before: policy.BeforeBlock}
 			}
 		})
 	}
@@ -143,6 +145,7 @@ func TraceSingbox(template string, profile RoutingProfile, bundle *routing.Bundl
 			continue
 		}
 		out.Rule = i + 1
+		out.Audience = source.audience
 		out.PolicyID, out.Name, out.Tier, out.BeforeBlock = source.id, source.name, source.tier, source.before
 		out.Action, out.Reason = action, v.reason
 		out.Outbound, _ = rule["outbound"].(string)

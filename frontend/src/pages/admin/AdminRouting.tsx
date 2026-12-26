@@ -1,5 +1,5 @@
 import { RoutingTrace } from '@/components/shared/RoutingTrace'
-import { formatEffectiveRule, type EffectiveRule } from '@/lib/routingPreview'
+import { audienceLabel, formatEffectiveRule, type EffectiveRule, type RoutingAudience } from '@/lib/routingPreview'
 import { useScopedRowDrag } from '@/components/shared/useScopedRowDrag'
 import { AdminRoutingLibraryReview } from './AdminRoutingLibraryReview'
 import { useEffect, useRef, useState } from 'react'
@@ -27,6 +27,7 @@ import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
 
 interface RoutingPolicyItem {
+  audience?: RoutingAudience
   id: number
   rule_set_id?: number
   name: string
@@ -82,9 +83,35 @@ const controls = [['optional_on', '用户可关闭（默认开启）'], ['option
 const quotaFields: [keyof RoutingQuota, string][] = [['max_rule_sets', '规则集数量'], ['max_entries', '规则条数'], ['max_import_bytes', '导入字节数'], ['url_imports_per_hour', '每小时 URL 导入次数']]
 const tierOf = (p: RoutingPolicyItem) => p.tier || (p.user_control?.startsWith('locked') ? 'admin_locked' : 'admin_optional')
 
+const audienceKey = (target?: RoutingAudience) => target?.kind && target.kind !== 'all' ? `${target.kind}:${target.id}` : 'all'
+function audienceFields(target?: RoutingAudience, previous?: RoutingAudience) {
+  if (audienceKey(target) === audienceKey(previous)) return {}
+  return { audience: { kind: target?.kind ?? 'all', id: target?.id ?? 0 } }
+}
+
+function AudienceSelect({ options, value, onChange }: {
+  options: RoutingAudience[]
+  value?: RoutingAudience
+  onChange: (value?: RoutingAudience) => void
+}) {
+  const key = audienceKey(value)
+  const missing = key !== 'all' && !options.some(option => audienceKey(option) === key)
+  return <label className="grid min-w-0 gap-1.5 text-sm">适用范围
+    <Select className="min-w-0 max-w-full" value={key} onChange={e => onChange(options.find(option => audienceKey(option) === e.target.value))}>
+      <option value="all">全体用户</option>
+      {missing && <option value={key} disabled>{audienceLabel(value)}</option>}
+      {options.map(option => <option key={audienceKey(option)} value={audienceKey(option)}>{audienceLabel(option)}</option>)}
+    </Select>
+  </label>
+}
+
 export function AdminRouting() {
   const toast = useToast()
   const [version, setVersion] = useState(0)
+  const [audienceOptions, setAudienceOptions] = useState<RoutingAudience[]>([])
+  const [audience, setAudience] = useState<RoutingAudience>()
+  const [presetAudience, setPresetAudience] = useState<RoutingAudience>()
+  const [importAudience, setImportAudience] = useState<RoutingAudience>()
   const [policies, setPolicies] = useState<RoutingPolicyItem[]>([])
   const [adoption, setAdoption] = useState<Record<string, number>>({})
   const [presets, setPresets] = useState<RoutingPreset[]>([])
@@ -166,7 +193,7 @@ export function AdminRouting() {
     setError('')
     try {
       const [pRes, prRes, sRes, libRes] = await Promise.allSettled([
-        apiGet<{ version?: number; items?: RoutingPolicyItem[]; effective_enabled_counts?: Record<string, number> }>('/api/admin/routing/policies'),
+        apiGet<{ version?: number; items?: RoutingPolicyItem[]; audience_options?: RoutingAudience[]; effective_enabled_counts?: Record<string, number> }>('/api/admin/routing/policies'),
         apiGet<{ items: RoutingPreset[]; note?: string }>('/api/admin/routing/presets'),
         apiGet<RoutingSettings>('/api/admin/routing/settings'),
         apiGet<{items:RoutingLibraryItem[]}>('/api/admin/routing/rule-sets'),
@@ -176,6 +203,7 @@ export function AdminRouting() {
       if (pRes.status === 'fulfilled' && pRes.value) {
         setVersion(pRes.value.version || 0)
         setPolicies(Array.isArray(pRes.value) ? pRes.value : pRes.value.items || [])
+        setAudienceOptions(pRes.value.audience_options || [])
         setAdoption(pRes.value.effective_enabled_counts || {})
       } else if (pRes.status === 'rejected') {
         throw pRes.reason
@@ -205,6 +233,7 @@ export function AdminRouting() {
     setEditing(null)
     setName('')
     setAction('proxy')
+    setAudience(undefined)
     setUserControl('optional_on')
     setDescription('')
     setEnabled(true)
@@ -219,6 +248,7 @@ export function AdminRouting() {
     setEditing(p)
     setName(p.name)
     setAction(p.action || 'proxy')
+    setAudience(p.audience)
     setUserControl(p.user_control || 'optional_on')
     setDescription(p.description || '')
     setEnabled(p.enabled)
@@ -270,7 +300,7 @@ export function AdminRouting() {
     if (contentChanged && entryMode === 'structured' && (!entries.length || entries.some(row => !row.value))) return toast.error('请填写所有规则的匹配值，或移除空白规则')
     editLock.current=true;setSaving(true)
     try {
-      const payload:Record<string,unknown>={version,action,user_control:userControl,enabled}
+      const payload:Record<string,unknown>={version,action,user_control:userControl,enabled,...audienceFields(audience, editing?.audience)}
       if(!editing||canEditLibraryMetadata){
         payload.name=name.trim()
         payload.description=description
@@ -356,7 +386,7 @@ export function AdminRouting() {
     setImportError('')
     try {
       if (importPreview) {
-        await apiPost(path, { preview_id: importPreview.preview_id, name: importName.trim(), action: importAction, version })
+        await apiPost(path, { preview_id: importPreview.preview_id, name: importName.trim(), action: importAction, version, ...audienceFields(importAudience) })
         setImportOpen(false)
         toast.success('规则集已导入')
         await load()
@@ -386,7 +416,7 @@ export function AdminRouting() {
         <header>
           <div>
             <h2>分流规则</h2>
-            <p>管理系统级分流策略、预设与用户自定义限额</p>
+            <p>先筛选适用范围，再按管理员强制、个人规则、系统可选的顺序匹配。同一层内按列表顺序匹配。</p>
           </div>
           <div className="net87-actions">
             <RoutingTrace admin />
@@ -396,7 +426,7 @@ export function AdminRouting() {
             <Button variant="outline" size="sm" onClick={load}>
               <RefreshCw className="h-3.5 w-3.5" /> 刷新
             </Button>
-            <Button variant="outline" size="sm" onClick={() => { setImportText(''); setImportName(''); setImportFile(null); setImportURL(''); setImportSource('text'); setImportFormat(''); setImportPreview(null); setImportError(''); setImportOpen(true) }}>导入规则</Button>
+            <Button variant="outline" size="sm" onClick={() => { setImportAudience(undefined); setImportText(''); setImportName(''); setImportFile(null); setImportURL(''); setImportSource('text'); setImportFormat(''); setImportPreview(null); setImportError(''); setImportOpen(true) }}>导入规则</Button>
             <Button size="sm" onClick={openCreate}>
               <Plus className="h-3.5 w-3.5" /> 新建策略
             </Button>
@@ -429,6 +459,7 @@ export function AdminRouting() {
                         <Badge variant={tierOf(p) === 'admin_locked' ? 'warn' : 'default'}>
                           {controls.find(([key]) => key === p.user_control)?.[1] || p.user_control}
                         </Badge>
+                        <small className="break-all">适用范围 · {audienceLabel(p.audience)}</small>
                         {typeof p.entry_count === 'number' && (
                           <small>{p.entry_count} 条规则</small>
                         )}
@@ -476,6 +507,10 @@ export function AdminRouting() {
           <TabsContent value="submissions"><AdminRoutingLibraryReview /></TabsContent>
 
           <TabsContent value="presets">
+            <div className="mb-3 max-w-sm">
+              <AudienceSelect options={audienceOptions} value={presetAudience} onChange={setPresetAudience} />
+              <p className="mt-1 text-xs text-muted-foreground">仅用于接下来启用的预设。</p>
+            </div>
             {presetNote && <p className="mb-3 text-xs text-muted-foreground">{presetNote}</p>}
             {presetError ? <ErrorState message={presetError} onRetry={load} /> : presets.length === 0 ? (
               <EmptyState title="暂无可用预设" />
@@ -491,7 +526,7 @@ export function AdminRouting() {
                       size="sm"
                       variant={pr.enabled ? 'outline' : 'default'}
                       disabled={writing || loading || pr.enabled}
-                      onClick={() => void mutate(() => apiPost(`/api/admin/routing/presets/${encodeURIComponent(pr.key)}/enable`, { version }), '预设规则已启用')}
+                      onClick={() => void mutate(() => apiPost(`/api/admin/routing/presets/${encodeURIComponent(pr.key)}/enable`, { version, ...audienceFields(presetAudience) }), '预设规则已启用')}
                     >
                       {pr.enabled ? (pr.preset_update ? '已启用 · 有新版本' : '已启用') : '一键启用'}
                     </Button>
@@ -553,6 +588,10 @@ export function AdminRouting() {
                 <Select id="ap-ctrl" value={userControl} onChange={(e) => setUserControl(e.target.value)}>
                   {controls.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
                 </Select>
+              </div>
+              <div className="net87-field net87-all">
+                <AudienceSelect options={audienceOptions} value={audience} onChange={setAudience} />
+                <p className="text-xs text-muted-foreground">用户组按当前成员匹配。套餐须已生效、未到期且有剩余流量。目标删除后策略暂停匹配。</p>
               </div>
               <div className="net87-field net87-all">
                 <Label htmlFor="ap-desc">说明</Label>
@@ -671,6 +710,7 @@ export function AdminRouting() {
           <SheetBody className="space-y-3">
             {importPreview ? <>
               <label className="grid gap-1.5 text-sm">规则集名称<Input value={importName} onChange={(e) => setImportName(e.target.value)} /></label>
+              <AudienceSelect options={audienceOptions} value={importAudience} onChange={setImportAudience} />
               <label className="grid gap-1.5 text-sm">导入动作<Select value={importAction} onChange={(e) => setImportAction(e.target.value)}>
                 {actions.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
               </Select></label>

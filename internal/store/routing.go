@@ -93,22 +93,23 @@ func routingErr(status int, msg string) *RoutingError {
 
 // RoutingPolicyView is one row of the admin policy stack.
 type RoutingPolicyView struct {
-	ID           int64  `json:"id"`
-	RuleSetID    int64  `json:"rule_set_id"`
-	Name         string `json:"name"`
-	Description  string `json:"description"`
-	Action       string `json:"action"`
-	Tier         string `json:"tier"`
-	UserControl  string `json:"user_control"`
-	SortOrder    int    `json:"sort_order"`
-	Enabled      bool   `json:"enabled"`
-	EntryCount   int    `json:"entry_count"`
-	SourceKind   string `json:"source_kind"`
-	PresetKey    string `json:"preset_key"`
-	PresetUpdate bool   `json:"preset_update"`
-	Customized   bool   `json:"customized"`
-	FetchError   string `json:"fetch_error"`
-	RefCount     int    `json:"ref_count"`
+	Audience     routing.Audience `json:"audience"`
+	ID           int64            `json:"id"`
+	RuleSetID    int64            `json:"rule_set_id"`
+	Name         string           `json:"name"`
+	Description  string           `json:"description"`
+	Action       string           `json:"action"`
+	Tier         string           `json:"tier"`
+	UserControl  string           `json:"user_control"`
+	SortOrder    int              `json:"sort_order"`
+	Enabled      bool             `json:"enabled"`
+	EntryCount   int              `json:"entry_count"`
+	SourceKind   string           `json:"source_kind"`
+	PresetKey    string           `json:"preset_key"`
+	PresetUpdate bool             `json:"preset_update"`
+	Customized   bool             `json:"customized"`
+	FetchError   string           `json:"fetch_error"`
+	RefCount     int              `json:"ref_count"`
 }
 
 // RoutingStats is the overview counted for the admin page.
@@ -145,6 +146,7 @@ type RoutingSettingsPatch struct {
 // RoutingWrite is a create or update of an admin policy, optionally with new
 // match content. Nil pointers mean "leave unchanged" on update.
 type RoutingWrite struct {
+	Audience       *routing.Audience     `json:"audience"`
 	CreatorUserID  int64                 `json:"-"` // trusted server-side actor for creation only
 	Version        int64                 `json:"version"`
 	Name           string                `json:"name"`
@@ -300,7 +302,7 @@ func (s *Store) ListRoutingPolicies() (int64, bool, []RoutingPolicyView, Routing
 	rows, err := s.db.Query(`SELECT p.id, p.rule_set_id, rs.name, rs.description, p.action, p.tier, p.user_control,
 		p.sort_order, p.enabled, rs.entry_count, rs.source_kind, rs.preset_key, rs.preset_revision,
 		p.customized, rs.fetch_error,
-		(SELECT COUNT(*) FROM routing_policies p2 WHERE p2.rule_set_id=p.rule_set_id)
+		(SELECT COUNT(*) FROM routing_policies p2 WHERE p2.rule_set_id=p.rule_set_id), ` + routingAudienceCols + `
 		FROM routing_policies p
 		JOIN routing_rule_sets rs ON rs.id=p.rule_set_id
 		WHERE p.owner_type='admin'
@@ -315,7 +317,7 @@ func (s *Store) ListRoutingPolicies() (int64, bool, []RoutingPolicyView, Routing
 		var enabled, customized, revision int
 		if err := rows.Scan(&item.ID, &item.RuleSetID, &item.Name, &item.Description, &item.Action, &item.Tier, &item.UserControl,
 			&item.SortOrder, &enabled, &item.EntryCount, &item.SourceKind, &item.PresetKey, &revision,
-			&customized, &item.FetchError, &item.RefCount); err != nil {
+			&customized, &item.FetchError, &item.RefCount, &item.Audience.Kind, &item.Audience.ID, &item.Audience.Name); err != nil {
 			return 0, false, nil, RoutingStats{}, err
 		}
 		item.Enabled = enabled != 0
@@ -510,13 +512,20 @@ func (s *Store) UpdateRoutingPolicy(id int64, in RoutingWrite) (int64, error) {
 		var setID int64
 		var control, action, tier string
 		var enabled, sortOrder int
-		err = tx.QueryRow(`SELECT rule_set_id, action, user_control, tier, enabled, sort_order
-			FROM routing_policies WHERE id=? AND owner_type='admin'`, id).Scan(&setID, &action, &control, &tier, &enabled, &sortOrder)
+		var target routing.Audience
+		err = tx.QueryRow(`SELECT rule_set_id, action, user_control, tier, enabled, sort_order,audience_kind,audience_id
+			FROM routing_policies WHERE id=? AND owner_type='admin'`, id).Scan(&setID, &action, &control, &tier, &enabled, &sortOrder, &target.Kind, &target.ID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return routingErr(404, "规则不存在")
 		}
 		if err != nil {
 			return err
+		}
+		if in.Audience != nil {
+			if err := validateRoutingAudience(tx, in.Audience); err != nil {
+				return err
+			}
+			target = *in.Audience
 		}
 		if in.Text != nil || in.Entries != nil {
 			if _, err := s.replaceRuleSetContent(tx, setID, in); err != nil {
@@ -559,8 +568,8 @@ func (s *Store) UpdateRoutingPolicy(id int64, in RoutingWrite) (int64, error) {
 			customized = 1
 		}
 		now := time.Now().Unix()
-		_, err = tx.Exec(`UPDATE routing_policies SET action=?, user_control=?, tier=?, enabled=?, sort_order=?, customized=?, updated_at=? WHERE id=?`,
-			nextAction, nextControl, nextTier, enabled, sortOrder, customized, now, id)
+		_, err = tx.Exec(`UPDATE routing_policies SET action=?, user_control=?, tier=?, enabled=?, sort_order=?, customized=?, updated_at=?,audience_kind=?,audience_id=? WHERE id=?`,
+			nextAction, nextControl, nextTier, enabled, sortOrder, customized, now, target.Kind, target.ID, id)
 		return err
 	})
 	return version, err
@@ -830,10 +839,11 @@ func (s *Store) routingBundle(userID int64, trace bool) (*routing.Bundle, error)
 		return nil, err
 	}
 	rows, err := s.db.Query(`SELECT p.id, p.rule_set_id, p.owner_type, p.owner_user_id, p.action, p.tier, p.user_control, p.sort_order,
-		rs.content_json, rs.opaque, rs.entry_count, rs.byte_size, rs.source_format, rs.name
+		rs.content_json, rs.opaque, rs.entry_count, rs.byte_size, rs.source_format, rs.name, `+routingAudienceCols+`
 		FROM routing_policies p
 		JOIN routing_rule_sets rs ON rs.id=p.rule_set_id
-		WHERE p.enabled=1`)
+		WHERE p.enabled=1 AND ((p.owner_type='admin' AND `+routingEligible+`)
+ OR (p.owner_type='user' AND p.owner_user_id=?))`, userID, userID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -848,7 +858,8 @@ func (s *Store) routingBundle(userID int64, trace bool) (*routing.Bundle, error)
 		var id, setID, ownerUser sql.NullInt64
 		var ownerType, action, tier, control, content, format, name string
 		var sort, opaque, entries, size int
-		if err := rows.Scan(&id, &setID, &ownerType, &ownerUser, &action, &tier, &control, &sort, &content, &opaque, &entries, &size, &format, &name); err != nil {
+		var audience routing.Audience
+		if err := rows.Scan(&id, &setID, &ownerType, &ownerUser, &action, &tier, &control, &sort, &content, &opaque, &entries, &size, &format, &name, &audience.Kind, &audience.ID, &audience.Name); err != nil {
 			return nil, err
 		}
 		if !policyApplies(ownerType, ownerUser.Int64, userID, control, id.Int64, prefs, userRules) {
@@ -860,6 +871,9 @@ func (s *Store) routingBundle(userID int64, trace bool) (*routing.Bundle, error)
 		}
 		if trace {
 			rule.Name, rule.Tier = name, tier
+			if ownerType == "admin" {
+				rule.Audience = &audience
+			}
 			if !rule.Opaque {
 				rule.EntryCount, rule.ByteSize = 0, 0
 			}
@@ -929,7 +943,7 @@ func (s *Store) routingBundle(userID int64, trace bool) (*routing.Bundle, error)
 			if entry.Action != "" {
 				part.Action = entry.Action
 			}
-			part.Name, part.Tier = item.rule.Name, item.rule.Tier
+			part.Name, part.Tier, part.Audience = item.rule.Name, item.rule.Tier, item.rule.Audience
 			part.BeforeBlock = item.tier == "admin_locked" && entry.BeforeBlock
 			part.Mainland = strings.EqualFold(part.Action, "direct") && routing.DocumentHasMainland(part.Doc)
 			bundle.Rules = append(bundle.Rules, part)
@@ -1246,6 +1260,13 @@ func checkBeforeBlockTier(tx *sql.Tx, setID int64, tier string) error {
 }
 
 func insertPolicy(tx *sql.Tx, setID int64, in RoutingWrite, presetKey string) (int64, error) {
+	target := routing.Audience{Kind: "all"}
+	if in.Audience != nil {
+		if err := validateRoutingAudience(tx, in.Audience); err != nil {
+			return 0, err
+		}
+		target = *in.Audience
+	}
 	action, err := normalizeActionWrite(firstNonEmpty(in.Action, "proxy"), "")
 	if err != nil {
 		return 0, err
@@ -1274,8 +1295,8 @@ func insertPolicy(tx *sql.Tx, setID int64, in RoutingWrite, presetKey string) (i
 	}
 	now := time.Now().Unix()
 	res, err := tx.Exec(`INSERT INTO routing_policies(
-		rule_set_id, owner_type, action, tier, user_control, sort_order, enabled, customized, created_at, updated_at, creator_user_id)
-		VALUES(?,'admin',?,?,?,?,?,?,?,?,NULLIF(?,0))`, setID, action, tier, control, order, enabled, customized, now, now, in.CreatorUserID)
+		rule_set_id, owner_type, action, tier, user_control, sort_order, enabled, customized, created_at, updated_at, creator_user_id,audience_kind,audience_id)
+		VALUES(?,'admin',?,?,?,?,?,?,?,?,NULLIF(?,0),?,?)`, setID, action, tier, control, order, enabled, customized, now, now, in.CreatorUserID, target.Kind, target.ID)
 	if err != nil {
 		return 0, err
 	}

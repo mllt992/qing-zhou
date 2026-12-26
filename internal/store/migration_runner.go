@@ -163,6 +163,7 @@ END;`)
 			return err
 		}},
 		{35, "code_batches", migrateCodeBatches},
+		{37, "routing_audience", migrateRoutingAudience},
 	}
 }
 

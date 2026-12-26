@@ -59,7 +59,12 @@ func (a *API) handleAdminRoutingPolicies(w http.ResponseWriter, r *http.Request)
 		}
 		display = append(display, adminPolicy{RoutingPolicyView: item, CreatorName: author})
 	}
-	result := J{"version": version, "overlay_enabled": overlay, "items": display, "stats": stats}
+	options, err := a.st.RoutingAudienceOptions(r.Context())
+	if err != nil {
+		writeRoutingErr(w, err)
+		return
+	}
+	result := J{"version": version, "overlay_enabled": overlay, "items": display, "stats": stats, "audience_options": options}
 	if countErr == nil {
 		visibleCounts := make(map[int64]int64, len(items))
 		for _, item := range items {

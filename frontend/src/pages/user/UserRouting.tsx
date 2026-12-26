@@ -1,5 +1,5 @@
 import { RoutingTrace } from '@/components/shared/RoutingTrace'
-import { formatEffectiveRule } from '@/lib/routingPreview'
+import { formatEffectiveRule, audienceLabel, type RoutingAudience } from '@/lib/routingPreview'
 import { useScopedRowDrag } from '@/components/shared/useScopedRowDrag'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Copy, Eye, Lock, Plus, RefreshCw, Trash2 } from 'lucide-react'
@@ -29,6 +29,7 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyS
 
 /** 对齐 internal/store/routing_user.go UserRoutingView */
 interface UserAdminRule {
+  audience?: RoutingAudience
   policy_id?: number
   id?: number
   name: string
@@ -394,7 +395,7 @@ export function UserRouting() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">分流规则</h1>
-          <p className="text-xs text-muted-foreground">合并管理自定义规则、可关闭系统规则与强制系统规则</p>
+          <p className="text-xs text-muted-foreground">先筛选适用范围，再按强制系统规则、个人规则、可关闭系统规则的顺序匹配。同一层内按列表顺序匹配。</p>
         </div>
         <div className="net87-actions">
           <RoutingTrace />
@@ -482,6 +483,7 @@ export function UserRouting() {
                     <b>{p.name}</b>
                     <Badge variant="outline">默认：{ACTION_LABELS[p.action] || p.action}</Badge>
                   </div>
+                  <small className="break-all">适用范围 · {audienceLabel(p.audience)}</small>
                   {p.description && <small>{p.description}</small>}
                 </div>
                 <div className="net87-actions !flex-nowrap justify-end">
@@ -516,6 +518,7 @@ export function UserRouting() {
                     <b>{p.name}</b>
                     <Badge variant="default">默认：{ACTION_LABELS[p.action] || p.action}</Badge>
                   </div>
+                  <small className="break-all">适用范围 · {audienceLabel(p.audience)}</small>
                   {p.description && <small>{p.description}</small>}
                 </div>
                 <div className="net87-actions !flex-nowrap justify-end">

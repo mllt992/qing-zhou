@@ -43,10 +43,18 @@ const (
 	InlineByteCap  = 32 << 10
 )
 
+// Audience restricts an admin policy to a user group or an active plan.
+type Audience struct {
+	Kind string `json:"kind"`
+	ID   int64  `json:"id,omitempty"`
+	Name string `json:"name,omitempty"`
+}
+
 // PolicyRule is one enabled overlay entry ready to compile.
 type PolicyRule struct {
 	// Used only for human-readable rule tracing, never in generated configs.
 	Tier, Name string
+	Audience   *Audience
 	ID         int64
 	SetID      int64
 	Action     string

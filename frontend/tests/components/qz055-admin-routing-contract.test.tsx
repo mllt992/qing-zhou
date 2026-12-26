@@ -6,7 +6,7 @@ import { AdminRouting } from '@/pages/admin/AdminRouting'
 
 function setup() {
   const policies = [
-    { id: 1, creator_name: 'ops（ops@example.invalid）', name: '锁定', action: 'block', tier: 'admin_locked', user_control: 'locked_on', enabled: true },
+    { id: 1, audience: { kind: 'user_group', id: 12, name: '办公组' }, creator_name: 'ops（ops@example.invalid）', name: '锁定', action: 'block', tier: 'admin_locked', user_control: 'locked_on', enabled: true },
     { id: 2, creator_name: '系统', name: '规则甲', rule_set_id: 32, action: 'ai', tier: 'admin_optional', user_control: 'optional_off', enabled: true },
     { id: 3, name: '规则乙', action: 'proxy', tier: 'admin_optional', user_control: 'optional_on', enabled: true },
   ]
@@ -15,7 +15,7 @@ function setup() {
   const settings = { version: 42, overlay_enabled: true, user_rules_enabled: true, user_import_enabled: false, user_url_import_enabled: false, limits: { user: quota, admin: quota } }
   const mock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input).replace('/api/admin/routing', '')
-    if (!init?.method && path === '/policies') return json({ items: policies, version: 42 })
+    if (!init?.method && path === '/policies') return json({ items: policies, version: 42, audience_options: [{ kind: 'user_group', id: 12, name: '办公组' }, { kind: 'package', id: 4, name: '流媒体套餐' }] })
     if (!init?.method && path === '/presets') return json({ items: [preset], note: '内置直连说明' })
     if (!init?.method && path === '/settings') return json(settings)
     if (!init?.method && path === '/rule-sets/32/entries?offset=0&limit=50') return json({ items: [{ type: 'domain', value: 'example.test' }], total: 1 })
@@ -66,6 +66,19 @@ describe('AdminRouting matches versioned Go API contracts', () => {
     expect(sent('/policies/2?version=42', 'DELETE')).toBeUndefined()
     await user.click(screen.getByRole('button', { name: '确认删除' }))
     await waitFor(() => expect(sent('/policies/2?version=42', 'DELETE')).toBeDefined())
+  })
+
+  it('labels group targets and sends a plan audience without trusting client-side names', async () => {
+    const { user, sent } = setup()
+    expect(await screen.findByText('适用范围 · 用户组 · 办公组 (#12)')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: '新建策略' }))
+    const editor = within(screen.getByRole('dialog'))
+    await user.type(editor.getByLabelText('策略名称'), '定向代理')
+    await user.selectOptions(editor.getByLabelText('适用范围'), 'package:4')
+    await user.click(editor.getByRole('button', { name: '批量粘贴' }))
+    await user.type(editor.getByLabelText(/规则条目/), 'video.example')
+    await user.click(editor.getByRole('button', { name: '保存策略' }))
+    await waitFor(() => expect(JSON.parse(String(sent('/policies', 'POST')?.body)).audience).toEqual({ kind: 'package', id: 4 }))
   })
 
   it('shows presets, sends policy enum values, and forwards version and quotas', async () => {
