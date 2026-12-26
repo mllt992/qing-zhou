@@ -122,7 +122,7 @@ func TestCompare(t *testing.T) {
 
 func TestVisionFramingFixRequiresExactReviewedMarker(t *testing.T) {
 	for _, version := range []string{
-		"", "1.13.18", "1.14.2", "1.14.3", "1.14.4", "1.14.5", "1.14.8", "1.14.10", "2.0.0",
+		"", "1.13.18", "1.14.2", "1.14.3", "1.14.4", "1.14.5", "1.14.8", "1.14.10", "1.14.11", "2.0.0",
 		"1.14.2+qz-vmess.9b95ab8", "1.14.2+qz-vmess.9b95ab8c9478-extra",
 		"1.14.3+qz-vmess.9b95ab8c9478", "1.14.2+other",
 	} {

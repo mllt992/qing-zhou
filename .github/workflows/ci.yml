@@ -150,7 +150,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-      # The panel test job stays on Go 1.25. This job builds sing-box 1.14.10,
+      # The panel test job stays on Go 1.25. This job builds sing-box 1.14.11,
       # whose go.mod requires Go 1.26. Upstream CI uses 1.26.12.
       - uses: actions/setup-go@v5
         with:
