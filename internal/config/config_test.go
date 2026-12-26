@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"qingzhou/internal/privatefile"
 )
 
 // The listen default decides whether a panel installed with no QZ_LISTEN is
@@ -38,12 +40,8 @@ func TestResolveSecretKeyGeneratesFileWhenUnset(t *testing.T) {
 	if first.Info == "" || first.GeneratedFile == "" || len(first.Value) != 64 {
 		t.Fatalf("generated key = %+v", first)
 	}
-	info, err := os.Stat(first.GeneratedFile)
-	if err != nil {
+	if err := privatefile.Check(first.GeneratedFile); err != nil {
 		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode = %o, want 0600", info.Mode().Perm())
 	}
 	second, err := ResolveSecretKey(dir)
 	if err != nil {

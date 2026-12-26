@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"qingzhou/internal/privatefile"
 )
 
 // ResolvedSecretKey is the at-rest key for this process.
@@ -73,7 +75,7 @@ func ResolveSecretKey(dataDir string) (ResolvedSecretKey, error) {
 	if envKey == LegacyComposeKey {
 		out.Warning = "检测到仍在使用已公开的示例密钥，已自动生成新密钥并写入数据目录的 secret.key，将在事务中用新密钥重新加密库内敏感字段（失败会整段回滚）。请立刻备份数据库和 secret.key。环境变量里另行设置的独立 QZ_SECRET_KEY 始终优先于该文件。"
 	} else {
-		out.Info = "未设置 QZ_SECRET_KEY，已自动生成加密密钥并写入数据目录的 secret.key（权限 0600）。请备份该文件与数据库；丢失后将无法解密已保存的敏感配置。"
+		out.Info = "未设置 QZ_SECRET_KEY，已自动生成加密密钥并写入数据目录的 secret.key（" + privatefile.PermissionLabel + "）。请备份该文件与数据库，丢失后将无法解密已保存的敏感配置。"
 	}
 	return out, nil
 }
@@ -99,7 +101,7 @@ func writeSecretKeyFile(path, key string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("创建密钥目录失败: %w", err)
 	}
-	tmp, err := os.CreateTemp(dir, ".secret.key-*")
+	tmp, err := privatefile.CreateTemp(dir, ".secret.key-")
 	if err != nil {
 		return fmt.Errorf("写入加密密钥失败: %w", err)
 	}

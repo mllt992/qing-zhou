@@ -1,9 +1,14 @@
 package store
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"syscall"
 	"testing"
+
+	"qingzhou/internal/privatefile"
 )
 
 // The snapshot must contain data that is still only in the WAL — that is the
@@ -114,12 +119,8 @@ func TestBackupPrivatePermissionsAndNoTemporaryFiles(t *testing.T) {
 	if err := st.BackupTo(dst); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(dst)
-	if err != nil {
+	if err := privatefile.Check(dst); err != nil {
 		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode=%o", info.Mode().Perm())
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 1 {
@@ -147,6 +148,10 @@ func TestBackupRefusesDanglingSymlink(t *testing.T) {
 	target := filepath.Join(dir, "untouched")
 	dst := filepath.Join(dir, "backup.db")
 	if err := os.Symlink(target, dst); err != nil {
+		const privilegeNotHeld = syscall.Errno(1314) // ERROR_PRIVILEGE_NOT_HELD
+		if runtime.GOOS == "windows" && errors.Is(err, privilegeNotHeld) {
+			t.Skip("Windows account cannot create a symlink without Developer Mode or the symlink privilege")
+		}
 		t.Fatal(err)
 	}
 	if err := st.BackupTo(dst); err == nil {

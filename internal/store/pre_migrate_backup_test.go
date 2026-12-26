@@ -3,14 +3,10 @@ package store
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 )
 
 func TestMigrateWritesPreUpgradeBackupOnlyWhenPending(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("BackupTo fsyncs directories; the server runs on Linux")
-	}
 	dir := t.TempDir()
 	s, err := Open(filepath.Join(dir, "qz.db"))
 	if err != nil {

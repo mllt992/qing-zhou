@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"qingzhou/internal/config"
+	"qingzhou/internal/privatefile"
 )
 
 func TestPrepareEncryptionGeneratesKeyAndFingerprint(t *testing.T) {
@@ -24,12 +25,8 @@ func TestPrepareEncryptionGeneratesKeyAndFingerprint(t *testing.T) {
 	if err := st.PrepareEncryption(dbPath); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(filepath.Join(dir, config.SecretKeyFileName))
-	if err != nil {
+	if err := privatefile.Check(filepath.Join(dir, config.SecretKeyFileName)); err != nil {
 		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode = %o", info.Mode().Perm())
 	}
 	if got, _ := st.GetSetting(secretKeyFingerprintSetting); got == "" {
 		t.Fatal("fingerprint was not stored")
@@ -211,12 +208,8 @@ func TestJWTSecretFallbackMigrates(t *testing.T) {
 	if _, ok := previous.decryptOK(rawAfter); ok {
 		t.Fatal("jwt_secret still opens the field")
 	}
-	info, err := os.Stat(filepath.Join(filepath.Dir(dbPath), config.SecretKeyFileName))
-	if err != nil {
+	if err := privatefile.Check(filepath.Join(filepath.Dir(dbPath), config.SecretKeyFileName)); err != nil {
 		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode = %o", info.Mode().Perm())
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(dbPath), secretKeyAdoptingFile)); !os.IsNotExist(err) {
 		t.Fatalf("adopting marker still present: %v", err)
@@ -335,7 +328,6 @@ func TestExplicitSecretKeyWinsOverJWTSecret(t *testing.T) {
 func TestJWTSecretAdoptionResumesIncompleteFile(t *testing.T) {
 	st := openMigrated(t)
 	const jwt = "fixture-jwt-material"
-	const fileKey = "fixture-file-material"
 	const plain = "fixture-field-value"
 	st.SetSecretKey([]byte(jwt))
 	if err := st.SetSetting("jwt_secret", jwt); err != nil {
@@ -346,14 +338,17 @@ func TestJWTSecretAdoptionResumesIncompleteFile(t *testing.T) {
 	}
 	dir := filepath.Dir(st.Path())
 	keyPath := filepath.Join(dir, config.SecretKeyFileName)
-	if err := os.WriteFile(keyPath, []byte(fileKey), 0o600); err != nil {
+	// Reproduce a crash after the actual key writer published the file.
+	t.Setenv("QZ_SECRET_KEY", "")
+	resolved, err := config.ResolveSecretKey(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
+	fileKey := resolved.Value
 	if err := os.WriteFile(filepath.Join(dir, secretKeyAdoptingFile), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	st.secretKey = nil
-	t.Setenv("QZ_SECRET_KEY", "")
 
 	if err := st.PrepareEncryption(st.Path()); err != nil {
 		t.Fatal(err)
@@ -365,12 +360,8 @@ func TestJWTSecretAdoptionResumesIncompleteFile(t *testing.T) {
 	if string(gotKey) != fileKey {
 		t.Fatalf("resumed key = %q", gotKey)
 	}
-	info, err := os.Stat(keyPath)
-	if err != nil {
+	if err := privatefile.Check(keyPath); err != nil {
 		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode = %o", info.Mode().Perm())
 	}
 	if got, _ := st.GetSetting("smtp_pass"); got != plain {
 		t.Fatalf("smtp_pass = %q", got)

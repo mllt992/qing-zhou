@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"qingzhou/internal/config"
+	"qingzhou/internal/privatefile"
 )
 
 const secretKeyFingerprintSetting = "secret_key_fingerprint"
@@ -24,7 +25,7 @@ const secretKeyAdoptingFile = "secret.key.adopting"
 
 // jwtSecretAdoptionNotice is logged once when ciphertext that was protected
 // by the database jwt_secret is moved onto a newly generated secret.key.
-const jwtSecretAdoptionNotice = "WARNING: 未设置 QZ_SECRET_KEY，且数据目录里原来没有 secret.key。已有密文可用数据库中的 jwt_secret 解开，已生成新密钥写入 secret.key（权限 0600），并在事务中重新加密这些字段、重算中转计量认证摘要。请把 secret.key 与数据库一起备份。"
+const jwtSecretAdoptionNotice = "WARNING: 未设置 QZ_SECRET_KEY，且数据目录里原来没有 secret.key。已有密文可用数据库中的 jwt_secret 解开，已生成新密钥写入 secret.key（" + privatefile.PermissionLabel + "），并在事务中重新加密这些字段、重算中转计量认证摘要。请把 secret.key 与数据库一起备份。"
 
 // ErrSecretKeyMismatch means the process key cannot open this database.
 var ErrSecretKeyMismatch = errors.New("加密密钥与当前数据库不匹配，已拒绝启动。请从升级前的 docker-compose.yml 把原来的 QZ_SECRET_KEY 原样恢复到环境变量或 .env 后重启；不要改用新生成的密钥，否则已加密的配置无法解密。")
