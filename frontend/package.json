@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && npm run build:bundle",
     "preview": "vite preview",
-    "test:unit": "node --test tests/*.test.mjs",
+    "test:unit": "node tests/run-unit.mjs",
     "test:components": "vitest run",
     "build:bundle": "vite build"
   },
