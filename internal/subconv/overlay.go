@@ -1,9 +1,36 @@
 package subconv
 
-import "qingzhou/internal/routing"
+import (
+	"slices"
+	"strings"
 
-// applyClashOverlay inserts overlay rules after the template rules and before
-// the CN profile rules (which the caller appends next). An empty compilation
+	"qingzhou/internal/routing"
+)
+
+// Keep unrelated template setup in place. In particular a sing-box sniff
+// and DNS hijack must run before matching any domain allowlist.
+func clashTemplateBlock(rule any) bool {
+	line, ok := rule.(string)
+	if !ok {
+		return false
+	}
+	fields := strings.Split(line, ",")
+	i := len(fields) - 1
+	if strings.EqualFold(strings.TrimSpace(fields[i]), "no-resolve") {
+		i--
+	}
+	if i < 1 {
+		return false
+	}
+	switch strings.ToUpper(strings.TrimSpace(fields[i])) {
+	case "REJECT", "REJECT-DROP", "REJECT-TINYGIF", "REJECT-NO-DROP":
+		return true
+	}
+	return false
+}
+
+// applyClashOverlay inserts explicit passes before the first template
+// rejection and ordinary rules after the template. An empty compilation
 // does not assign doc["rules"], so the bytes stay on the historical path.
 func applyClashOverlay(doc map[string]any, bundle *routing.Bundle, primary string, hasAI bool) {
 	if bundle == nil || bundle.Empty() {
@@ -21,7 +48,18 @@ func applyClashOverlay(doc map[string]any, bundle *routing.Bundle, primary strin
 		return
 	}
 	rules, _ := doc["rules"].([]any)
-	for _, line := range out.Clash {
+	if n := out.ClashBeforeBlock; n > 0 {
+		at := slices.IndexFunc(rules, clashTemplateBlock)
+		if at < 0 {
+			at = len(rules)
+		}
+		pre := make([]any, n)
+		for i, line := range out.Clash[:n] {
+			pre[i] = line
+		}
+		rules = slices.Insert(rules, at, pre...)
+	}
+	for _, line := range out.Clash[out.ClashBeforeBlock:] {
 		rules = append(rules, line)
 	}
 	doc["rules"] = rules
@@ -38,8 +76,8 @@ func applyClashOverlay(doc map[string]any, bundle *routing.Bundle, primary strin
 }
 
 // applySingboxOverlay appends action-based route rules and any remote rule
-// sets they reference. Existing template rules, including geosite-ads, stay
-// ahead of the overlay. CN profile rules are appended by the caller.
+// sets they reference. Only explicit passes precede template rejections.
+// CN profile rules are appended by the caller.
 // Remote sets still carry download_detour here; applySingboxClientProfile
 // rewrites that dial once every set is in the document.
 func applySingboxOverlay(doc map[string]any, bundle *routing.Bundle, hasAI bool) {
@@ -63,7 +101,16 @@ func applySingboxOverlay(doc map[string]any, bundle *routing.Bundle, hasAI bool)
 		doc["route"] = route
 	}
 	rules := mapSlice(route["rules"])
-	rules = append(rules, out.SingboxRules...)
+	if n := out.SingboxBeforeBlock; n > 0 {
+		at := slices.IndexFunc(rules, func(r map[string]any) bool {
+			return r["action"] == "reject" || r["outbound"] == "block"
+		})
+		if at < 0 {
+			at = len(rules)
+		}
+		rules = slices.Insert(rules, at, out.SingboxRules[:n]...)
+	}
+	rules = append(rules, out.SingboxRules[out.SingboxBeforeBlock:]...)
 	route["rules"] = rules
 	if len(out.SingboxSets) == 0 {
 		return

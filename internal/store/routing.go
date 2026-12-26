@@ -539,6 +539,9 @@ func (s *Store) UpdateRoutingPolicy(id int64, in RoutingWrite) (int64, error) {
 			}
 		}
 		nextTier := tierFor(nextControl)
+		if err := checkBeforeBlockTier(tx, setID, nextTier); err != nil {
+			return err
+		}
 		if in.Enabled != nil {
 			enabled = 0
 			if *in.Enabled {
@@ -910,6 +913,7 @@ func (s *Store) RoutingBundle(userID int64) (*routing.Bundle, error) {
 			if entry.Action != "" {
 				part.Action = entry.Action
 			}
+			part.BeforeBlock = item.tier == "admin_locked" && entry.BeforeBlock
 			part.Mainland = strings.EqualFold(part.Action, "direct") && routing.DocumentHasMainland(part.Doc)
 			bundle.Rules = append(bundle.Rules, part)
 		}
@@ -1197,6 +1201,33 @@ func findDuplicate(tx *sql.Tx, sum string, exceptID int64) (int64, string, bool)
 	return id, name, true
 }
 
+// Validate the stored document, including references to an existing set
+// and metadata-only edits. An optional or user rule may not jump over a
+// mandatory administrator policy.
+func checkBeforeBlockTier(tx *sql.Tx, setID int64, tier string) error {
+	if tier == "admin_locked" {
+		return nil
+	}
+	var content string
+	err := tx.QueryRow(`SELECT content_json FROM routing_rule_sets WHERE id=? AND source_format=?`, setID, routing.AdminEntryFormat).Scan(&content)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var doc routing.Document
+	if err := json.Unmarshal([]byte(content), &doc); err != nil {
+		return err
+	}
+	for _, e := range doc.AdminEntries {
+		if e.BeforeBlock {
+			return routingErr(400, "模板拦截前放行只适用于强制策略，请调整权限或关闭优先放行")
+		}
+	}
+	return nil
+}
+
 func insertPolicy(tx *sql.Tx, setID int64, in RoutingWrite, presetKey string) (int64, error) {
 	action, err := normalizeActionWrite(firstNonEmpty(in.Action, "proxy"), "")
 	if err != nil {
@@ -1207,6 +1238,9 @@ func insertPolicy(tx *sql.Tx, setID int64, in RoutingWrite, presetKey string) (i
 		return 0, err
 	}
 	tier := tierFor(control)
+	if err := checkBeforeBlockTier(tx, setID, tier); err != nil {
+		return 0, err
+	}
 	enabled := 1
 	if in.Enabled != nil && !*in.Enabled {
 		enabled = 0

@@ -28,6 +28,9 @@ type Target struct {
 // Output is the overlay fragment for one format. Empty slices mean the
 // caller must leave the document untouched.
 type Output struct {
+	// Counts are per renderer. Compilers can skip or expand individual rows.
+	ClashBeforeBlock, SingboxBeforeBlock, SurgeBeforeBlock int
+
 	Clash          []string
 	ClashProviders map[string]any
 	ClashNotes     []string
@@ -52,7 +55,7 @@ func (b *Bundle) Compile(to Target) Output {
 	if b == nil {
 		return out
 	}
-	for _, policy := range b.Rules {
+	for _, policy := range b.OrderedRules() {
 		action := normalizeAction(policy.Action)
 		if action == "" || (policy.Doc.Empty() && !policy.Opaque && !policy.Hosted()) {
 			continue
@@ -73,6 +76,9 @@ func (b *Bundle) Compile(to Target) Output {
 		out.SurgeNotes = append(out.SurgeNotes, surgeSkipped(policy.Doc)...)
 		out.Clash = append(out.Clash, lines...)
 		out.SingboxRules = append(out.SingboxRules, rules...)
+		if policy.beforeTemplateBlock() {
+			out.ClashBeforeBlock, out.SingboxBeforeBlock, out.SurgeBeforeBlock = len(out.Clash), len(out.SingboxRules), len(out.Surge)
+		}
 		for _, set := range sets {
 			tag, _ := set["tag"].(string)
 			if tag == "" || seenSets[tag] {

@@ -56,6 +56,8 @@ type PolicyRule struct {
 	// Mainland is set when this direct rule matches geosite/geoip cn, including
 	// hosted sets whose document is not inlined into the subscription.
 	Mainland bool
+	// BeforeBlock is explicit on a single structured administrator entry.
+	BeforeBlock bool
 }
 
 // Hosted reports whether this rule must be a remote rule set. Opaque binaries
@@ -77,6 +79,30 @@ func (p PolicyRule) Hosted() bool {
 type Bundle struct {
 	Rules     []PolicyRule
 	AssetBase string
+}
+
+func (p PolicyRule) beforeTemplateBlock() bool {
+	return p.BeforeBlock && !p.Hosted() && (p.Action == "direct" || p.Action == "proxy")
+}
+
+// OrderedRules applies the same stable priority order to both routing and
+// domain DNS without changing the saved order or copying ordinary bundles.
+func (b *Bundle) OrderedRules() []PolicyRule {
+	var priority []PolicyRule
+	for _, rule := range b.Rules {
+		if rule.beforeTemplateBlock() {
+			priority = append(priority, rule)
+		}
+	}
+	if len(priority) == 0 {
+		return b.Rules
+	}
+	for _, rule := range b.Rules {
+		if !rule.beforeTemplateBlock() {
+			priority = append(priority, rule)
+		}
+	}
+	return priority
 }
 
 // Empty reports whether the bundle would emit nothing.

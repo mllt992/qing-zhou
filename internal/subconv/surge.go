@@ -87,19 +87,23 @@ func surgeWithProfile(proxies []*Proxy, subURL string, profile RoutingProfile, b
 	if len(sg.ai) > 0 {
 		b.WriteString("RULE-SET," + surgeAIRuleURL + "," + grpAIClash + ",update-interval=86400\n")
 	}
-	b.WriteString("DOMAIN-SET,https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/reject.txt,REJECT\n")
+	var out routing.Output
 	if bundle != nil && profile != ProfileProxyAll && !bundle.Empty() {
-		out := bundle.Compile(routing.Target{
+		out = bundle.Compile(routing.Target{
 			ClashProxy: grpSelectClash, ClashAI: grpAIClash,
 			SingboxProxy: tagProxy, SingboxAI: tagAI,
 			HasAI: hasAI || len(sg.ai) > 0, AssetBase: bundle.AssetBase,
 		})
-		for _, note := range out.SurgeNotes {
-			b.WriteString("# " + strings.ReplaceAll(note, "\n", " ") + "\n")
-		}
-		for _, line := range out.Surge {
-			b.WriteString(line + "\n")
-		}
+	}
+	for _, line := range out.Surge[:out.SurgeBeforeBlock] {
+		b.WriteString(line + "\n")
+	}
+	b.WriteString("DOMAIN-SET,https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/reject.txt,REJECT\n")
+	for _, note := range out.SurgeNotes {
+		b.WriteString("# " + strings.ReplaceAll(note, "\n", " ") + "\n")
+	}
+	for _, line := range out.Surge[out.SurgeBeforeBlock:] {
+		b.WriteString(line + "\n")
 	}
 	// Legacy keeps Surge's historical CN bypass exactly as it was. The explicit
 	// cn-direct profile chooses the same behavior; proxy-all omits the rule so

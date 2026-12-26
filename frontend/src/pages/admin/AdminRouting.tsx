@@ -1,3 +1,4 @@
+import { formatEffectiveRule, type EffectiveRule } from '@/lib/routingPreview'
 import { useScopedRowDrag } from '@/components/shared/useScopedRowDrag'
 import { AdminRoutingLibraryReview } from './AdminRoutingLibraryReview'
 import { useEffect, useRef, useState } from 'react'
@@ -39,7 +40,7 @@ interface RoutingPolicyItem {
   creator_name?: string
 }
 
-type RuleEntry = { type: string; value: string; action?: string }
+type RuleEntry = { type: string; value: string; action?: string; before_block?: boolean }
 const ruleTypes = [
   ['domain', '完整域名', 'example.com'],
   ['domain_suffix', '域名后缀', 'example.com'],
@@ -54,7 +55,7 @@ const geoRegions = [['cn','中国大陆'],['us','美国'],['jp','日本'],['sg',
 const editableEntry = (row: RuleEntry) => ruleTypes.some(([key]) => key === row.type)
   && entryActions.some(([key]) => key === (row.action || 'inherit'))
   && (row.type !== 'geoip' || geoRegions.some(([code]) => code === row.value.toLowerCase()))
-const entryPayload = (rows: RuleEntry[]) => rows.map(row => ({ type: row.type, value: row.value.trim(), action: row.action || 'inherit' }))
+const entryPayload = (rows: RuleEntry[]) => rows.map(row => ({ type: row.type, value: row.value.trim(), action: row.action || 'inherit', ...(row.before_block ? {before_block:true} : {}) }))
 interface RoutingLibraryItem { id:number; name:string; description?:string; source_kind:string; source_format?:string; preset_key?:string; ref_count:number; entry_count:number; opaque?:boolean; fetch_error?:string; text?:string; entries?:RuleEntry[] }
 const librarySource:Record<string,string>={manual:'手工维护',text:'文本导入',file:'文件导入',url:'链接导入',preset:'内置预设'}
 const routingSourceLabel = (kind: string) => Object.prototype.hasOwnProperty.call(librarySource, kind) ? librarySource[kind] : '其他来源'
@@ -258,6 +259,9 @@ export function AdminRouting() {
     if(editLock.current||detailStatus==='loading')return
     if ((!editing||canEditLibraryMetadata)&&!name.trim())return toast.error('请填写策略名称')
     const entries = entryPayload(entryRows)
+    if (entryMode === 'structured' && entries.some(row => row.before_block) && !userControl.startsWith('locked')) {
+      return toast.error('请先取消模板拦截前放行，或将用户控制改为强制策略。')
+    }
     const contentChanged = !editing || (canEditContent && (entryMode === 'structured'
       ? JSON.stringify(entries) !== JSON.stringify(entryPayload(detail?.entries || []))
       : rawText !== (detail?.text || '')))
@@ -321,8 +325,8 @@ export function AdminRouting() {
     setPreviewBusy(true)
     setPreviewText('正在生成预览…')
     try {
-      const res = await apiPost<{ snippet: string; note?: string; applies: boolean; truncated: boolean; effective: { name: string; status: string; reason?: string }[] }>('/api/admin/routing/preview', { user_id: +previewUser, format: previewFormat, profile: previewProfile })
-      setPreviewText([res.note, res.effective?.map((item) => [item.name, item.status, item.reason].filter(Boolean).join(' · ')).join('\n'), res.snippet || (res.applies ? '没有可预览的规则' : '当前配置不应用分流规则'), res.truncated ? '预览内容已截断' : ''].filter(Boolean).join('\n\n'))
+      const res = await apiPost<{ snippet: string; note?: string; applies: boolean; truncated: boolean; effective: EffectiveRule[] }>('/api/admin/routing/preview', { user_id: +previewUser, format: previewFormat, profile: previewProfile })
+      setPreviewText([res.note, res.effective?.map(formatEffectiveRule).join('\n'), res.snippet || (res.applies ? '没有可预览的规则' : '当前配置不应用分流规则'), res.truncated ? '预览内容已截断' : ''].filter(Boolean).join('\n\n'))
     } catch (e: any) {
       setPreviewText(e?.message || '预览失败')
     } finally { setPreviewBusy(false) }
@@ -330,10 +334,10 @@ export function AdminRouting() {
   const showEntries = async (id: number, title: string, offset = 0) => {
     setEntries({ title, id, offset, text: '正在加载条目…' })
     try {
-      const res = await apiGet<{ items: { type: string; value: string; action?: string }[]; total: number; opaque: boolean }>(
+      const res = await apiGet<{ items: RuleEntry[]; total: number; opaque: boolean }>(
         `/api/admin/routing/rule-sets/${id}/entries?offset=${offset}&limit=50`,
       )
-      const text = res.opaque ? '二进制规则无法以文本查看' : res.items?.map((item) => `${item.type}: ${item.value}${item.action ? ' → ' + (entryActions.find(([key]) => key === item.action)?.[1] || item.action) : ''}`).join('\n') || '没有条目'
+      const text = res.opaque ? '二进制规则无法以文本查看' : res.items?.map((item) => `${item.type}: ${item.value}${item.action ? ' → ' + (entryActions.find(([key]) => key === item.action)?.[1] || item.action) : ''}${item.before_block ? ' · 模板拦截前放行' : ''}`).join('\n') || '没有条目'
       setEntries((prev) => prev.id === id && prev.offset === offset ? { title, id, offset, text, total: res.opaque ? 0 : res.total } : prev)
     } catch (e: any) {
       setEntries((prev) => prev.id === id && prev.offset === offset ? { title, id, offset, text: e?.message || '加载条目失败' } : prev)
@@ -565,7 +569,7 @@ export function AdminRouting() {
                 {detailStatus==='failed'&&<p role="alert">条目读取失败；只可修改策略动作和权限，不会覆盖规则集。</p>}
                 {editing&&detailStatus==='ready'&&!canEditContent&&<p className="text-sm">共享、预设、URL 来源、二进制或超限规则集在此只读。</p>}
                 {entryMode === 'structured' ? <>
-                  <p className="text-xs text-muted-foreground">同一策略内从上到下匹配，首条命中生效。默认动作只用于选择「跟随策略默认」的条目。通用节点链接不包含分流。</p>
+                  <p className="text-xs text-muted-foreground">同一优先级内从上到下匹配，首条命中生效。强制策略可将明确选择直连或代理的条目放到模板拦截前。其余条目在模板后生效，通用节点链接不包含分流。</p>
                   {entryRows.some(row => row.type === 'geoip') && <p className="text-xs text-muted-foreground">按目的 IP 所在国家或地区匹配，依赖客户端的 GeoIP 数据。</p>}
                   <ol className="space-y-2">
                     {entryRows.map((row, index) => <li key={index} className="grid min-w-0 gap-2 rounded-lg border border-border p-2 sm:grid-cols-[8rem_minmax(0,1fr)_8rem_auto] sm:items-end">
@@ -579,7 +583,7 @@ export function AdminRouting() {
                           : <Input aria-label={`规则 ${index + 1} 匹配值`} value={row.value} placeholder={ruleTypes.find(([key]) => key === row.type)?.[2]} onChange={e => updateEntry(index, { value: e.target.value })} disabled={saving} />}
                       </label>
                       <label className="grid min-w-0 gap-1 text-xs">命中后
-                        <Select aria-label={`规则 ${index + 1} 动作`} value={row.action || 'inherit'} onChange={e => updateEntry(index, { action: e.target.value })} disabled={saving}>
+                        <Select aria-label={`规则 ${index + 1} 动作`} value={row.action || 'inherit'} onChange={e => updateEntry(index, { action: e.target.value, before_block: ['direct','proxy'].includes(e.target.value) && row.before_block })} disabled={saving}>
                           {entryActions.map(([key,label]) => <option key={key} value={key}>{label}</option>)}
                         </Select>
                       </label>
@@ -588,6 +592,15 @@ export function AdminRouting() {
                         <Button type="button" variant="ghost" size="icon" aria-label={`下移规则 ${index + 1}`} onClick={() => moveEntry(index,1)} disabled={saving || index === entryRows.length-1}><ArrowDown className="size-4" /></Button>
                         <Button type="button" variant="ghost" size="icon" aria-label={`移除规则 ${index + 1}`} onClick={() => setEntryRows(rows => rows.filter((_,i) => i !== index))} disabled={saving || entryRows.length === 1}><Trash2 className="size-4" /></Button>
                       </div>
+                      {(row.action === 'direct' || row.action === 'proxy') && (
+                        <label className="flex flex-wrap items-center gap-2 text-xs sm:col-span-full">
+                          <Switch aria-label={`规则 ${index+1} 模板拦截前放行`} checked={!!row.before_block}
+                            disabled={saving || (!row.before_block && !userControl.startsWith('locked'))}
+                            onCheckedChange={before_block => updateEntry(index, {before_block})} />
+                          模板拦截前放行
+                          {!userControl.startsWith('locked') && <span className="text-muted-foreground">仅强制策略可用</span>}
+                        </label>
+                      )}
                     </li>)}
                   </ol>
                   <Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => setEntryRows(rows => [...rows,newRuleEntry()])}><Plus className="size-4" /> 添加匹配规则</Button>

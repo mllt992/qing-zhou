@@ -1,3 +1,4 @@
+import { formatEffectiveRule } from '@/lib/routingPreview'
 import { useScopedRowDrag } from '@/components/shared/useScopedRowDrag'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Copy, Eye, Lock, Plus, RefreshCw, Trash2 } from 'lucide-react'
@@ -353,10 +354,10 @@ export function UserRouting() {
     const seq=++sampleSeq.current
     setRuleSample({name:rule.name,body:'正在加载匹配项…'})
     try {
-      const res = await apiGet<{items?:{type:string;value:string;action?:string}[];total:number;opaque?:boolean}>(`/api/user/routing/rule-sets/${rule.rule_set_id}/entries?offset=0&limit=20`)
+      const res = await apiGet<{items?:{type:string;value:string;action?:string;before_block?:boolean}[];total:number;opaque?:boolean}>(`/api/user/routing/rule-sets/${rule.rule_set_id}/entries?offset=0&limit=20`)
       const entries = (res?.items ?? []).map((entry, index) => {
         const action = entry.action && entry.action !== 'inherit' ? entry.action : rule.action
-        return `${index + 1}. ${ENTRY_LABELS[entry.type] || entry.type} · ${entry.value} → ${ACTION_LABELS[action] || action}`
+        return `${index + 1}. ${ENTRY_LABELS[entry.type] || entry.type} · ${entry.value} → ${ACTION_LABELS[action] || action}${entry.before_block ? ' · 模板拦截前放行' : ''}`
       }).join('\n')
       if(seq===sampleSeq.current)setRuleSample({name:rule.name,body:res?.opaque?'此规则集为客户端原生格式，不提供条目预览。':`共 ${res?.total??0} 项，展示前 20 项\n`+entries})
     } catch(e:any){if(seq===sampleSeq.current)setRuleSample({name:rule.name,body:e?.message||'无法读取规则条目'})}
@@ -368,7 +369,12 @@ export function UserRouting() {
     setEffectiveText('加载中…')
     try {
       const res = await apiGet<any>(`/api/user/routing/effective?profile=${profile}`)
-      setEffectiveText(typeof res === 'string' ? res : JSON.stringify(res, null, 2))
+      if (Array.isArray(res?.items)) {
+        const lines = res.items.map(formatEffectiveRule)
+        setEffectiveText([res.note, ...lines].filter(Boolean).join('\n') || '当前配置不应用分流规则')
+      } else {
+        setEffectiveText(typeof res === 'string' ? res : JSON.stringify(res, null, 2))
+      }
     } catch (e: any) {
       setEffectiveText(e?.message || '加载预览失败')
     }
