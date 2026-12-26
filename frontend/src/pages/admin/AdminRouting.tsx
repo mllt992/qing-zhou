@@ -1,3 +1,5 @@
+import { RoutingTrace } from '@/components/shared/RoutingTrace'
+import { audienceLabel, formatEffectiveRule, type EffectiveRule, type RoutingAudience } from '@/lib/routingPreview'
 import { useScopedRowDrag } from '@/components/shared/useScopedRowDrag'
 import { AdminRoutingLibraryReview } from './AdminRoutingLibraryReview'
 import { useEffect, useRef, useState } from 'react'
@@ -25,6 +27,7 @@ import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
 
 interface RoutingPolicyItem {
+  audience?: RoutingAudience
   id: number
   rule_set_id?: number
   name: string
@@ -39,7 +42,7 @@ interface RoutingPolicyItem {
   creator_name?: string
 }
 
-type RuleEntry = { type: string; value: string; action?: string }
+type RuleEntry = { type: string; value: string; action?: string; before_block?: boolean }
 const ruleTypes = [
   ['domain', '完整域名', 'example.com'],
   ['domain_suffix', '域名后缀', 'example.com'],
@@ -54,7 +57,7 @@ const geoRegions = [['cn','中国大陆'],['us','美国'],['jp','日本'],['sg',
 const editableEntry = (row: RuleEntry) => ruleTypes.some(([key]) => key === row.type)
   && entryActions.some(([key]) => key === (row.action || 'inherit'))
   && (row.type !== 'geoip' || geoRegions.some(([code]) => code === row.value.toLowerCase()))
-const entryPayload = (rows: RuleEntry[]) => rows.map(row => ({ type: row.type, value: row.value.trim(), action: row.action || 'inherit' }))
+const entryPayload = (rows: RuleEntry[]) => rows.map(row => ({ type: row.type, value: row.value.trim(), action: row.action || 'inherit', ...(row.before_block ? {before_block:true} : {}) }))
 interface RoutingLibraryItem { id:number; name:string; description?:string; source_kind:string; source_format?:string; preset_key?:string; ref_count:number; entry_count:number; opaque?:boolean; fetch_error?:string; text?:string; entries?:RuleEntry[] }
 const librarySource:Record<string,string>={manual:'手工维护',text:'文本导入',file:'文件导入',url:'链接导入',preset:'内置预设'}
 const routingSourceLabel = (kind: string) => Object.prototype.hasOwnProperty.call(librarySource, kind) ? librarySource[kind] : '其他来源'
@@ -80,9 +83,35 @@ const controls = [['optional_on', '用户可关闭（默认开启）'], ['option
 const quotaFields: [keyof RoutingQuota, string][] = [['max_rule_sets', '规则集数量'], ['max_entries', '规则条数'], ['max_import_bytes', '导入字节数'], ['url_imports_per_hour', '每小时 URL 导入次数']]
 const tierOf = (p: RoutingPolicyItem) => p.tier || (p.user_control?.startsWith('locked') ? 'admin_locked' : 'admin_optional')
 
+const audienceKey = (target?: RoutingAudience) => target?.kind && target.kind !== 'all' ? `${target.kind}:${target.id}` : 'all'
+function audienceFields(target?: RoutingAudience, previous?: RoutingAudience) {
+  if (audienceKey(target) === audienceKey(previous)) return {}
+  return { audience: { kind: target?.kind ?? 'all', id: target?.id ?? 0 } }
+}
+
+function AudienceSelect({ options, value, onChange }: {
+  options: RoutingAudience[]
+  value?: RoutingAudience
+  onChange: (value?: RoutingAudience) => void
+}) {
+  const key = audienceKey(value)
+  const missing = key !== 'all' && !options.some(option => audienceKey(option) === key)
+  return <label className="grid min-w-0 gap-1.5 text-sm">适用范围
+    <Select className="min-w-0 max-w-full" value={key} onChange={e => onChange(options.find(option => audienceKey(option) === e.target.value))}>
+      <option value="all">全体用户</option>
+      {missing && <option value={key} disabled>{audienceLabel(value)}</option>}
+      {options.map(option => <option key={audienceKey(option)} value={audienceKey(option)}>{audienceLabel(option)}</option>)}
+    </Select>
+  </label>
+}
+
 export function AdminRouting() {
   const toast = useToast()
   const [version, setVersion] = useState(0)
+  const [audienceOptions, setAudienceOptions] = useState<RoutingAudience[]>([])
+  const [audience, setAudience] = useState<RoutingAudience>()
+  const [presetAudience, setPresetAudience] = useState<RoutingAudience>()
+  const [importAudience, setImportAudience] = useState<RoutingAudience>()
   const [policies, setPolicies] = useState<RoutingPolicyItem[]>([])
   const [adoption, setAdoption] = useState<Record<string, number>>({})
   const [presets, setPresets] = useState<RoutingPreset[]>([])
@@ -164,7 +193,7 @@ export function AdminRouting() {
     setError('')
     try {
       const [pRes, prRes, sRes, libRes] = await Promise.allSettled([
-        apiGet<{ version?: number; items?: RoutingPolicyItem[]; effective_enabled_counts?: Record<string, number> }>('/api/admin/routing/policies'),
+        apiGet<{ version?: number; items?: RoutingPolicyItem[]; audience_options?: RoutingAudience[]; effective_enabled_counts?: Record<string, number> }>('/api/admin/routing/policies'),
         apiGet<{ items: RoutingPreset[]; note?: string }>('/api/admin/routing/presets'),
         apiGet<RoutingSettings>('/api/admin/routing/settings'),
         apiGet<{items:RoutingLibraryItem[]}>('/api/admin/routing/rule-sets'),
@@ -174,6 +203,7 @@ export function AdminRouting() {
       if (pRes.status === 'fulfilled' && pRes.value) {
         setVersion(pRes.value.version || 0)
         setPolicies(Array.isArray(pRes.value) ? pRes.value : pRes.value.items || [])
+        setAudienceOptions(pRes.value.audience_options || [])
         setAdoption(pRes.value.effective_enabled_counts || {})
       } else if (pRes.status === 'rejected') {
         throw pRes.reason
@@ -203,6 +233,7 @@ export function AdminRouting() {
     setEditing(null)
     setName('')
     setAction('proxy')
+    setAudience(undefined)
     setUserControl('optional_on')
     setDescription('')
     setEnabled(true)
@@ -217,6 +248,7 @@ export function AdminRouting() {
     setEditing(p)
     setName(p.name)
     setAction(p.action || 'proxy')
+    setAudience(p.audience)
     setUserControl(p.user_control || 'optional_on')
     setDescription(p.description || '')
     setEnabled(p.enabled)
@@ -258,6 +290,9 @@ export function AdminRouting() {
     if(editLock.current||detailStatus==='loading')return
     if ((!editing||canEditLibraryMetadata)&&!name.trim())return toast.error('请填写策略名称')
     const entries = entryPayload(entryRows)
+    if (entryMode === 'structured' && entries.some(row => row.before_block) && !userControl.startsWith('locked')) {
+      return toast.error('请先取消模板拦截前放行，或将用户控制改为强制策略。')
+    }
     const contentChanged = !editing || (canEditContent && (entryMode === 'structured'
       ? JSON.stringify(entries) !== JSON.stringify(entryPayload(detail?.entries || []))
       : rawText !== (detail?.text || '')))
@@ -265,7 +300,7 @@ export function AdminRouting() {
     if (contentChanged && entryMode === 'structured' && (!entries.length || entries.some(row => !row.value))) return toast.error('请填写所有规则的匹配值，或移除空白规则')
     editLock.current=true;setSaving(true)
     try {
-      const payload:Record<string,unknown>={version,action,user_control:userControl,enabled}
+      const payload:Record<string,unknown>={version,action,user_control:userControl,enabled,...audienceFields(audience, editing?.audience)}
       if(!editing||canEditLibraryMetadata){
         payload.name=name.trim()
         payload.description=description
@@ -321,8 +356,8 @@ export function AdminRouting() {
     setPreviewBusy(true)
     setPreviewText('正在生成预览…')
     try {
-      const res = await apiPost<{ snippet: string; note?: string; applies: boolean; truncated: boolean; effective: { name: string; status: string; reason?: string }[] }>('/api/admin/routing/preview', { user_id: +previewUser, format: previewFormat, profile: previewProfile })
-      setPreviewText([res.note, res.effective?.map((item) => [item.name, item.status, item.reason].filter(Boolean).join(' · ')).join('\n'), res.snippet || (res.applies ? '没有可预览的规则' : '当前配置不应用分流规则'), res.truncated ? '预览内容已截断' : ''].filter(Boolean).join('\n\n'))
+      const res = await apiPost<{ snippet: string; note?: string; applies: boolean; truncated: boolean; effective: EffectiveRule[] }>('/api/admin/routing/preview', { user_id: +previewUser, format: previewFormat, profile: previewProfile })
+      setPreviewText([res.note, res.effective?.map(formatEffectiveRule).join('\n'), res.snippet || (res.applies ? '没有可预览的规则' : '当前配置不应用分流规则'), res.truncated ? '预览内容已截断' : ''].filter(Boolean).join('\n\n'))
     } catch (e: any) {
       setPreviewText(e?.message || '预览失败')
     } finally { setPreviewBusy(false) }
@@ -330,10 +365,10 @@ export function AdminRouting() {
   const showEntries = async (id: number, title: string, offset = 0) => {
     setEntries({ title, id, offset, text: '正在加载条目…' })
     try {
-      const res = await apiGet<{ items: { type: string; value: string; action?: string }[]; total: number; opaque: boolean }>(
+      const res = await apiGet<{ items: RuleEntry[]; total: number; opaque: boolean }>(
         `/api/admin/routing/rule-sets/${id}/entries?offset=${offset}&limit=50`,
       )
-      const text = res.opaque ? '二进制规则无法以文本查看' : res.items?.map((item) => `${item.type}: ${item.value}${item.action ? ' → ' + (entryActions.find(([key]) => key === item.action)?.[1] || item.action) : ''}`).join('\n') || '没有条目'
+      const text = res.opaque ? '二进制规则无法以文本查看' : res.items?.map((item) => `${item.type}: ${item.value}${item.action ? ' → ' + (entryActions.find(([key]) => key === item.action)?.[1] || item.action) : ''}${item.before_block ? ' · 模板拦截前放行' : ''}`).join('\n') || '没有条目'
       setEntries((prev) => prev.id === id && prev.offset === offset ? { title, id, offset, text, total: res.opaque ? 0 : res.total } : prev)
     } catch (e: any) {
       setEntries((prev) => prev.id === id && prev.offset === offset ? { title, id, offset, text: e?.message || '加载条目失败' } : prev)
@@ -351,7 +386,7 @@ export function AdminRouting() {
     setImportError('')
     try {
       if (importPreview) {
-        await apiPost(path, { preview_id: importPreview.preview_id, name: importName.trim(), action: importAction, version })
+        await apiPost(path, { preview_id: importPreview.preview_id, name: importName.trim(), action: importAction, version, ...audienceFields(importAudience) })
         setImportOpen(false)
         toast.success('规则集已导入')
         await load()
@@ -381,16 +416,17 @@ export function AdminRouting() {
         <header>
           <div>
             <h2>分流规则</h2>
-            <p>管理系统级分流策略、预设与用户自定义限额</p>
+            <p>先筛选适用范围，再按管理员强制、个人规则、系统可选的顺序匹配。同一层内按列表顺序匹配。</p>
           </div>
           <div className="net87-actions">
+            <RoutingTrace admin />
             <Button variant="outline" size="sm" onClick={() => { setPreviewText(''); setPreviewOpen(true) }}>
               <Eye className="h-3.5 w-3.5" /> 订阅预览
             </Button>
             <Button variant="outline" size="sm" onClick={load}>
               <RefreshCw className="h-3.5 w-3.5" /> 刷新
             </Button>
-            <Button variant="outline" size="sm" onClick={() => { setImportText(''); setImportName(''); setImportFile(null); setImportURL(''); setImportSource('text'); setImportFormat(''); setImportPreview(null); setImportError(''); setImportOpen(true) }}>导入规则</Button>
+            <Button variant="outline" size="sm" onClick={() => { setImportAudience(undefined); setImportText(''); setImportName(''); setImportFile(null); setImportURL(''); setImportSource('text'); setImportFormat(''); setImportPreview(null); setImportError(''); setImportOpen(true) }}>导入规则</Button>
             <Button size="sm" onClick={openCreate}>
               <Plus className="h-3.5 w-3.5" /> 新建策略
             </Button>
@@ -423,6 +459,7 @@ export function AdminRouting() {
                         <Badge variant={tierOf(p) === 'admin_locked' ? 'warn' : 'default'}>
                           {controls.find(([key]) => key === p.user_control)?.[1] || p.user_control}
                         </Badge>
+                        <small className="break-all">适用范围 · {audienceLabel(p.audience)}</small>
                         {typeof p.entry_count === 'number' && (
                           <small>{p.entry_count} 条规则</small>
                         )}
@@ -470,6 +507,10 @@ export function AdminRouting() {
           <TabsContent value="submissions"><AdminRoutingLibraryReview /></TabsContent>
 
           <TabsContent value="presets">
+            <div className="mb-3 max-w-sm">
+              <AudienceSelect options={audienceOptions} value={presetAudience} onChange={setPresetAudience} />
+              <p className="mt-1 text-xs text-muted-foreground">仅用于接下来启用的预设。</p>
+            </div>
             {presetNote && <p className="mb-3 text-xs text-muted-foreground">{presetNote}</p>}
             {presetError ? <ErrorState message={presetError} onRetry={load} /> : presets.length === 0 ? (
               <EmptyState title="暂无可用预设" />
@@ -485,7 +526,7 @@ export function AdminRouting() {
                       size="sm"
                       variant={pr.enabled ? 'outline' : 'default'}
                       disabled={writing || loading || pr.enabled}
-                      onClick={() => void mutate(() => apiPost(`/api/admin/routing/presets/${encodeURIComponent(pr.key)}/enable`, { version }), '预设规则已启用')}
+                      onClick={() => void mutate(() => apiPost(`/api/admin/routing/presets/${encodeURIComponent(pr.key)}/enable`, { version, ...audienceFields(presetAudience) }), '预设规则已启用')}
                     >
                       {pr.enabled ? (pr.preset_update ? '已启用 · 有新版本' : '已启用') : '一键启用'}
                     </Button>
@@ -549,6 +590,10 @@ export function AdminRouting() {
                 </Select>
               </div>
               <div className="net87-field net87-all">
+                <AudienceSelect options={audienceOptions} value={audience} onChange={setAudience} />
+                <p className="text-xs text-muted-foreground">用户组按当前成员匹配。套餐须已生效、未到期且有剩余流量。目标删除后策略暂停匹配。</p>
+              </div>
+              <div className="net87-field net87-all">
                 <Label htmlFor="ap-desc">说明</Label>
                 <Input id="ap-desc" maxLength={200} disabled={!!editing&&!canEditLibraryMetadata} value={description} onChange={(e) => setDescription(e.target.value)} />
                 <div className="flex items-center gap-2"><Switch aria-label="启用策略" checked={enabled} onCheckedChange={setEnabled} /> 启用策略</div>
@@ -565,7 +610,7 @@ export function AdminRouting() {
                 {detailStatus==='failed'&&<p role="alert">条目读取失败；只可修改策略动作和权限，不会覆盖规则集。</p>}
                 {editing&&detailStatus==='ready'&&!canEditContent&&<p className="text-sm">共享、预设、URL 来源、二进制或超限规则集在此只读。</p>}
                 {entryMode === 'structured' ? <>
-                  <p className="text-xs text-muted-foreground">同一策略内从上到下匹配，首条命中生效。默认动作只用于选择「跟随策略默认」的条目。通用节点链接不包含分流。</p>
+                  <p className="text-xs text-muted-foreground">同一优先级内从上到下匹配，首条命中生效。强制策略可将明确选择直连或代理的条目放到模板拦截前。其余条目在模板后生效，通用节点链接不包含分流。</p>
                   {entryRows.some(row => row.type === 'geoip') && <p className="text-xs text-muted-foreground">按目的 IP 所在国家或地区匹配，依赖客户端的 GeoIP 数据。</p>}
                   <ol className="space-y-2">
                     {entryRows.map((row, index) => <li key={index} className="grid min-w-0 gap-2 rounded-lg border border-border p-2 sm:grid-cols-[8rem_minmax(0,1fr)_8rem_auto] sm:items-end">
@@ -579,7 +624,7 @@ export function AdminRouting() {
                           : <Input aria-label={`规则 ${index + 1} 匹配值`} value={row.value} placeholder={ruleTypes.find(([key]) => key === row.type)?.[2]} onChange={e => updateEntry(index, { value: e.target.value })} disabled={saving} />}
                       </label>
                       <label className="grid min-w-0 gap-1 text-xs">命中后
-                        <Select aria-label={`规则 ${index + 1} 动作`} value={row.action || 'inherit'} onChange={e => updateEntry(index, { action: e.target.value })} disabled={saving}>
+                        <Select aria-label={`规则 ${index + 1} 动作`} value={row.action || 'inherit'} onChange={e => updateEntry(index, { action: e.target.value, before_block: ['direct','proxy'].includes(e.target.value) && row.before_block })} disabled={saving}>
                           {entryActions.map(([key,label]) => <option key={key} value={key}>{label}</option>)}
                         </Select>
                       </label>
@@ -588,6 +633,15 @@ export function AdminRouting() {
                         <Button type="button" variant="ghost" size="icon" aria-label={`下移规则 ${index + 1}`} onClick={() => moveEntry(index,1)} disabled={saving || index === entryRows.length-1}><ArrowDown className="size-4" /></Button>
                         <Button type="button" variant="ghost" size="icon" aria-label={`移除规则 ${index + 1}`} onClick={() => setEntryRows(rows => rows.filter((_,i) => i !== index))} disabled={saving || entryRows.length === 1}><Trash2 className="size-4" /></Button>
                       </div>
+                      {(row.action === 'direct' || row.action === 'proxy') && (
+                        <label className="flex flex-wrap items-center gap-2 text-xs sm:col-span-full">
+                          <Switch aria-label={`规则 ${index+1} 模板拦截前放行`} checked={!!row.before_block}
+                            disabled={saving || (!row.before_block && !userControl.startsWith('locked'))}
+                            onCheckedChange={before_block => updateEntry(index, {before_block})} />
+                          模板拦截前放行
+                          {!userControl.startsWith('locked') && <span className="text-muted-foreground">仅强制策略可用</span>}
+                        </label>
+                      )}
                     </li>)}
                   </ol>
                   <Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => setEntryRows(rows => [...rows,newRuleEntry()])}><Plus className="size-4" /> 添加匹配规则</Button>
@@ -656,6 +710,7 @@ export function AdminRouting() {
           <SheetBody className="space-y-3">
             {importPreview ? <>
               <label className="grid gap-1.5 text-sm">规则集名称<Input value={importName} onChange={(e) => setImportName(e.target.value)} /></label>
+              <AudienceSelect options={audienceOptions} value={importAudience} onChange={setImportAudience} />
               <label className="grid gap-1.5 text-sm">导入动作<Select value={importAction} onChange={(e) => setImportAction(e.target.value)}>
                 {actions.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
               </Select></label>

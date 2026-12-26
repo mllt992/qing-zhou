@@ -335,3 +335,10 @@ POST /api/admin/routing/preview
 `capabilities` 表示主题自己做了分流页。没声明时，面板在主题首页注入「分流规则」入口，指向 `/_qz/routing`（用户）和 `/_qz/admin/routing`（管理员）。这两页由面板直接返回，不依赖主题，功能与内置页面相同。`requiresCapabilities` 超过面板能力时，安装和激活会被拒绝。
 
 直连且匹配 `geosite`/`geoip` 为 `cn` 的叠加规则，会在旧链接上补上与智能分流相同的国内 DNS。链接本身已是智能分流时不重复添加。全部代理不调整 DNS，也不应用规则。
+
+
+### 分流策略适用范围
+
+`GET /api/admin/routing/policies` 返回 `audience_options` 中可选的用户组和套餐。创建策略、启用预设及确认导入可带 `audience`，例如 `{"kind":"user_group","id":7}` 或 `{"kind":"package","id":12}`。省略时新策略适用于全体用户。编辑时省略字段保留原范围，显式传入 `{"kind":"all","id":0}` 可切回全体用户。服务端根据 ID 查询名称和校验目标。
+
+用户端策略列表、预览和命中测试的管理员策略包含 `audience`。界面可展示 `name` 和 `id`，以用户当前可见的服务端结果为准。

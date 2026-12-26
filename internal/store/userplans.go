@@ -394,67 +394,24 @@ func (s *Store) AdvanceQueueFor(userID int64) (bool, error) {
 	return ch || changed, err
 }
 
-// reversePlanBucket undoes one plan order's contribution to its package bucket
-// (used on refund): it subtracts the package's traffic quota (clamped so the
-// limit never drops below what's already used) and one duration period from the
-// expiry. If nothing is left (no remaining quota and expired), the bucket is
-// removed; otherwise it survives with the reduced allowances — correct whether
-// the bucket held a single purchase or several stacked renewals.
-func reversePlanBucket(tx txLike, userID, packageID, trafficBytes, durationDays, now int64) error {
-	var id, limit, used, expiry int64
-	err := tx.QueryRow(`SELECT id, traffic_limit, used_up+used_down, expiry_at FROM user_plans
-		WHERE user_id=? AND kind='plan' AND package_id=? ORDER BY id LIMIT 1`, userID, packageID).Scan(&id, &limit, &used, &expiry)
-	if errors.Is(err, sql.ErrNoRows) {
+// Consume exactly the target resolved during the transactional quote.
+// Revoked and missing rows have no live entitlement left to remove.
+func reverseOrderBucket(tx txLike, p *refundPlan, userID, trafficBytes, durationDays, now int64) error {
+	if p == nil || p.id == 0 {
 		return nil
 	}
-	if err != nil {
+	if p.legacy {
+		limit := max(p.used, p.limit-trafficBytes)
+		expiry := p.expiry - durationDays*86400
+		if limit > p.used || expiry > now {
+			_, err := tx.Exec(`UPDATE user_plans SET traffic_limit=?,expiry_at=?,updated_at=? WHERE id=?`, limit, expiry, now, p.id)
+			return err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM user_plans WHERE id=?`, p.id); err != nil {
 		return err
 	}
-	newLimit := limit - trafficBytes
-	if newLimit < used {
-		newLimit = used
-	}
-	if newLimit < 0 {
-		newLimit = 0
-	}
-	newExpiry := expiry - durationDays*86400
-	if newLimit <= used && newExpiry <= now {
-		_, err = tx.Exec(`DELETE FROM user_plans WHERE id=?`, id)
-		return err
-	}
-	_, err = tx.Exec(`UPDATE user_plans SET traffic_limit=?, expiry_at=?, updated_at=? WHERE id=?`, newLimit, newExpiry, now, id)
-	return err
-}
-
-// reverseOrderBucket undoes ONE order's plan entitlement on refund. In the queue
-// model each purchase is its own bucket, so a refund removes exactly that bucket
-// (found by order_id) and then advances the queue — if the removed bucket was the
-// active head, the next queued bucket in its renewal line takes over. Falls back to the
-// legacy package-based clamped reversal (reversePlanBucket) when no bucket carries
-// this order_id (a pre-queue account) or when the matched bucket still holds more
-// than this one order's quota (a legacy merged bucket whose order_id points here),
-// so refunding an old stacked order never wipes several orders' entitlement.
-func reverseOrderBucket(tx txLike, orderID, userID, packageID, trafficBytes, durationDays, now int64) error {
-	var id, limit, periodDays int64
-	var status string
-	err := tx.QueryRow(`SELECT id, traffic_limit, status, period_days FROM user_plans
-		WHERE kind='plan' AND user_id=? AND order_id=? ORDER BY id LIMIT 1`, userID, orderID).Scan(&id, &limit, &status, &periodDays)
-	if errors.Is(err, sql.ErrNoRows) {
-		return reversePlanBucket(tx, userID, packageID, trafficBytes, durationDays, now)
-	}
-	if err != nil {
-		return err
-	}
-	// A single-order (queue-model) bucket holds exactly this order's quota; a legacy
-	// merged bucket holds the sum of several stacked orders (limit > this order's
-	// bytes) — reverse that the old, clamped way instead of deleting it wholesale.
-	if periodDays == 0 && status == "active" && trafficBytes > 0 && limit > trafficBytes {
-		return reversePlanBucket(tx, userID, packageID, trafficBytes, durationDays, now)
-	}
-	if _, err := tx.Exec(`DELETE FROM user_plans WHERE id=?`, id); err != nil {
-		return err
-	}
-	_, err = advanceUserQueues(tx, userID, now)
+	_, err := advanceUserQueues(tx, userID, now)
 	return err
 }
 
@@ -1048,6 +1005,13 @@ func (s *Store) DeleteBucket(userID, bucketID int64) (*Bucket, error) {
 	}
 	if b.Kind == KindFree {
 		return nil, ErrBucketProtected
+	}
+	if b.Kind == "plan" && b.OrderID > 0 {
+		if _, err := tx.Exec(`INSERT INTO revoked_order_plans
+   (order_id,user_id,package_id,traffic_limit,used,expiry_at,status,period_days,revoked_at)
+   VALUES(?,?,?,?,?,?,?,?,?)`, b.OrderID, userID, b.PackageID, b.TrafficLimit, b.Used(), b.ExpiryAt, b.Status, b.PeriodDays, now); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := tx.Exec(`DELETE FROM user_plans WHERE id=? AND user_id=?`, bucketID, userID); err != nil {
 		return nil, err

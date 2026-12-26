@@ -22,7 +22,7 @@ func domainPolicies(bundle *routing.Bundle, hasAI bool) []domainDNS {
 	// Suppress a later subdomain exception hidden by an earlier suffix.
 	exact, suffix := map[string]bool{}, map[string]bool{}
 	var groups []domainDNS
-	for _, policy := range bundle.Rules {
+	for _, policy := range bundle.OrderedRules() {
 		if policy.Opaque || (policy.Hosted() && bundle.AssetBase != "") {
 			continue
 		}

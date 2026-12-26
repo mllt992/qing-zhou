@@ -103,17 +103,18 @@ type UserRoutingLimits struct {
 
 // UserAdminRule is one administrator rule as a user sees it.
 type UserAdminRule struct {
-	ID          int64  `json:"id"`
-	RuleSetID   int64  `json:"rule_set_id"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Action      string `json:"action"`
-	Control     string `json:"control"`
-	Enabled     bool   `json:"enabled"`
-	EntryCount  int    `json:"entry_count"`
-	Source      string `json:"source"`
-	PresetKey   string `json:"preset_key,omitempty"`
-	Opaque      bool   `json:"opaque"`
+	Audience    routing.Audience `json:"audience"`
+	ID          int64            `json:"id"`
+	RuleSetID   int64            `json:"rule_set_id"`
+	Name        string           `json:"name"`
+	Description string           `json:"description"`
+	Action      string           `json:"action"`
+	Control     string           `json:"control"`
+	Enabled     bool             `json:"enabled"`
+	EntryCount  int              `json:"entry_count"`
+	Source      string           `json:"source"`
+	PresetKey   string           `json:"preset_key,omitempty"`
+	Opaque      bool             `json:"opaque"`
 }
 
 // UserOwnRule is one rule the user created.
@@ -169,12 +170,17 @@ type UserEntries struct {
 
 // UserEffectiveItem is one row of the effective list. It carries no config.
 type UserEffectiveItem struct {
-	PolicyID int64  `json:"policy_id"`
-	Name     string `json:"name"`
-	Action   string `json:"action"`
-	Tier     string `json:"tier"`
-	Status   string `json:"status"`
-	Reason   string `json:"reason"`
+	Audience *routing.Audience `json:"audience,omitempty"`
+	PolicyID int64             `json:"policy_id"`
+	Name     string            `json:"name"`
+	Action   string            `json:"action"`
+	Tier     string            `json:"tier"`
+	Status   string            `json:"status"`
+	Reason   string            `json:"reason"`
+
+	// Priority entries identify their exact match, even in mixed policies.
+	BeforeBlock bool   `json:"before_block,omitempty"`
+	Match       string `json:"match,omitempty"`
 }
 
 // UserEffective is the ordered result for one subscription profile.
@@ -222,11 +228,11 @@ func (s *Store) UserRouting(userID int64) (UserRoutingView, error) {
 		return view, err
 	}
 	rows, err := s.db.Query(`SELECT p.id, p.rule_set_id, rs.name, rs.description, p.action, p.user_control,
-		rs.entry_count, rs.source_kind, rs.preset_key, rs.opaque
+		rs.entry_count, rs.source_kind, rs.preset_key, rs.opaque, `+routingAudienceCols+`
 		FROM routing_policies p
 		JOIN routing_rule_sets rs ON rs.id=p.rule_set_id
-		WHERE p.owner_type='admin' AND p.enabled=1
-		ORDER BY CASE p.tier WHEN 'admin_locked' THEN 0 ELSE 1 END, p.sort_order, p.id`)
+		WHERE p.owner_type='admin' AND p.enabled=1 AND `+routingEligible+`
+		ORDER BY CASE p.tier WHEN 'admin_locked' THEN 0 ELSE 1 END, p.sort_order, p.id`, userID, userID)
 	if err != nil {
 		return view, err
 	}
@@ -236,7 +242,7 @@ func (s *Store) UserRouting(userID int64) (UserRoutingView, error) {
 		var control, sourceKind string
 		var opaque int
 		if err := rows.Scan(&item.ID, &item.RuleSetID, &item.Name, &item.Description, &item.Action, &control,
-			&item.EntryCount, &sourceKind, &item.PresetKey, &opaque); err != nil {
+			&item.EntryCount, &sourceKind, &item.PresetKey, &opaque, &item.Audience.Kind, &item.Audience.ID, &item.Audience.Name); err != nil {
 			return view, err
 		}
 		item.Opaque = opaque != 0
@@ -345,7 +351,7 @@ func (s *Store) SetUserRoutingPref(userID, policyID int64, enabled bool, version
 		}
 		var owner, control string
 		var on int
-		err := tx.QueryRow(`SELECT owner_type, user_control, enabled FROM routing_policies WHERE id=?`, policyID).Scan(&owner, &control, &on)
+		err := tx.QueryRow(`SELECT owner_type, user_control, enabled FROM routing_policies p WHERE id=? AND `+routingEligible, policyID, userID, userID).Scan(&owner, &control, &on)
 		if errors.Is(err, sql.ErrNoRows) || owner != "admin" {
 			return routingErr(404, "规则不存在")
 		}
@@ -568,7 +574,7 @@ func (s *Store) UserRoutingEntries(userID, setID int64, offset, limit int, q str
 	allowed := ownerType == "user" && ownerUser.Valid && ownerUser.Int64 == userID
 	if !allowed {
 		var n int
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM routing_policies WHERE rule_set_id=? AND owner_type='admin'`, setID).Scan(&n); err != nil {
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM routing_policies p WHERE rule_set_id=? AND owner_type='admin' AND p.enabled=1 AND `+routingEligible, setID, userID, userID).Scan(&n); err != nil {
 			return out, err
 		}
 		allowed = n > 0
@@ -622,10 +628,10 @@ func (s *Store) UserRoutingEffective(userID int64, profile string, hasAI bool) (
 		return out, err
 	}
 	rows, err := s.db.Query(`SELECT p.id, p.owner_type, p.owner_user_id, p.action, p.tier, p.user_control,
-		p.sort_order, p.enabled, rs.name, rs.content_json, rs.opaque
+		p.sort_order, p.enabled, rs.name, rs.content_json, rs.opaque, `+routingAudienceCols+`
 		FROM routing_policies p
 		JOIN routing_rule_sets rs ON rs.id=p.rule_set_id
-		WHERE (p.owner_type='admin' AND p.enabled=1) OR (p.owner_type='user' AND p.owner_user_id=?)`, userID)
+		WHERE (p.owner_type='admin' AND p.enabled=1 AND `+routingEligible+`) OR (p.owner_type='user' AND p.owner_user_id=?)`, userID, userID, userID)
 	if err != nil {
 		return out, err
 	}
@@ -644,10 +650,14 @@ func (s *Store) UserRoutingEffective(userID int64, profile string, hasAI bool) (
 		var ownerUser sql.NullInt64
 		var owner, action, tier, control, name, content string
 		var sortOrder, enabled, opaque int
-		if err := rows.Scan(&id, &owner, &ownerUser, &action, &tier, &control, &sortOrder, &enabled, &name, &content, &opaque); err != nil {
+		var audience routing.Audience
+		if err := rows.Scan(&id, &owner, &ownerUser, &action, &tier, &control, &sortOrder, &enabled, &name, &content, &opaque, &audience.Kind, &audience.ID, &audience.Name); err != nil {
 			return out, err
 		}
 		item := row{item: UserEffectiveItem{PolicyID: id, Name: name, Action: action, Tier: tier, Status: "applied"}, tier: tier, sort: sortOrder}
+		if owner == "admin" {
+			item.item.Audience = &audience
+		}
 		switch {
 		case !settings.OverlayEnabled:
 			item.reason = "叠加规则已停用"
@@ -678,11 +688,23 @@ func (s *Store) UserRoutingEffective(userID int64, profile string, hasAI bool) (
 			} else if noAI && len(doc.AdminEntries) == 0 {
 				item.reason = "用户无 AI 节点"
 			} else {
-				skippedAI := false
+				skippedAI, hasPriority := false, false
 				if len(doc.AdminEntries) == len(doc.Rules) && len(doc.AdminEntries) != 0 {
 					for i, entry := range doc.AdminEntries {
 						if noAI && entry.Action == "" {
 							skippedAI = true
+							continue
+						}
+						if tier == "admin_locked" && entry.BeforeBlock && (entry.Action == "direct" || entry.Action == "proxy") {
+							hasPriority = true
+							early := item
+							early.item.Action, early.item.BeforeBlock = entry.Action, true
+							early.item.Match = entry.Type + " " + entry.Value
+							early.apply, early.keys = true, nil
+							for _, sample := range routing.Flatten(routing.Document{Rules: []routing.Rule{doc.Rules[i]}}) {
+								early.keys = append(early.keys, sample.Type+"\x00"+strings.ToLower(sample.Value))
+							}
+							picked = append(picked, early)
 							continue
 						}
 						for _, sample := range routing.Flatten(routing.Document{Rules: []routing.Rule{doc.Rules[i]}}) {
@@ -695,6 +717,9 @@ func (s *Store) UserRoutingEffective(userID int64, profile string, hasAI bool) (
 					}
 				}
 				if len(item.keys) == 0 {
+					if hasPriority {
+						continue
+					}
 					if skippedAI {
 						item.reason = "用户无 AI 节点"
 					} else {
@@ -712,6 +737,9 @@ func (s *Store) UserRoutingEffective(userID int64, profile string, hasAI bool) (
 		return out, err
 	}
 	sort.SliceStable(picked, func(i, j int) bool {
+		if picked[i].item.BeforeBlock != picked[j].item.BeforeBlock {
+			return picked[i].item.BeforeBlock
+		}
 		if tierRank(picked[i].tier) != tierRank(picked[j].tier) {
 			return tierRank(picked[i].tier) < tierRank(picked[j].tier)
 		}
