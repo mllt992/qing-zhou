@@ -96,6 +96,7 @@ it('注册码可按已用尽和核销人筛选，并可只复制本批新码', a
   await ui.type(screen.getByLabelText('搜索注册码'),'实际核销人')
   expect(await screen.findByText('已使用批次')).toBeVisible()
   await ui.click(screen.getByRole('button',{name:'批量签发'}))
+  await ui.click(screen.getByRole('button',{name:'确认签发'}))
   await ui.click(await screen.findByRole('button',{name:'复制全部新注册码'}))
   expect(copy).toHaveBeenCalledWith('NEW-ONE\nNEW-TWO')
 })
