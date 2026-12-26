@@ -935,6 +935,13 @@ func TestMCP_DiagnosePanelFaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	cs := h.session(t, h.preset(t, "diag", "mcp-readonly"))
+	unmanaged := issueCodes(t, mustCall(t, cs, "diagnose_panel", nil))
+	if _, ok := unmanaged["singbox_unprobed"]; ok {
+		t.Fatal("unmanaged local core triggered an unprobed alert")
+	}
+	if err := h.st.SetSettingBool(store.ManageLocalSingbox, true); err != nil {
+		t.Fatal(err)
+	}
 	local := issueCodes(t, mustCall(t, cs, "diagnose_panel", nil))
 	for _, code := range []string{"missing_node_host", "orphan_inbounds", "missing_https_public_base", "singbox_unprobed"} {
 		if _, ok := local[code]; !ok {
@@ -1119,5 +1126,24 @@ func TestMCP_QuickSetupAndProvision(t *testing.T) {
 	}
 	if len(logs) != 1 || strings.Contains(logs[0].ArgsSummary, secretUserPass) {
 		t.Fatalf("provision audit = %+v", logs)
+	}
+}
+
+func TestMCP_UnmanagedPanel(t *testing.T) {
+	h := newMCPHarness(t)
+	cs := h.session(t, h.preset(t, "panel-only", "mcp-admin"))
+	args := map[string]any{"server_id": 0}
+	for _, name := range []string{"resync_singbox", "upgrade_server_singbox"} {
+		msg, res := callMCP(t, cs, name, args)
+		if !res.IsError || !strings.Contains(msg, "未托管") {
+			t.Fatalf("%s: %s", name, msg)
+		}
+	}
+	var check struct {
+		Stage string `json:"stage"`
+	}
+	decodeTool(t, mustCall(t, cs, "check_singbox_config", args), &check)
+	if check.Stage != "unmanaged" {
+		t.Fatalf("unexpected check: %s", check.Stage)
 	}
 }
