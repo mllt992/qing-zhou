@@ -1259,7 +1259,7 @@ export function AdminSettings() {
                       <Button type="button" variant="outline" size="sm" disabled={auditLoading || auditClearing} onClick={() => setAuditRefresh(n => n + 1)}><RefreshCw className="size-4" />刷新日志</Button>
                     </div>
                   </div>
-                  {auditLoading ? <p role="status">正在读取 MCP 审计记录…</p> : auditError ? <p role="alert">无法读取 MCP 审计记录。</p> : auditItems.length ? (
+                  {auditLoading ? <p role="status">{auditClearing ? '正在清空 MCP 审计日志…' : '正在读取 MCP 审计记录…'}</p> : auditError ? <p role="alert">无法读取 MCP 审计记录。</p> : auditItems.length ? (
                     <ul className="space-y-2 text-xs">{auditItems.map(item => <li key={item.id} className="space-y-1 rounded-md border p-2 [overflow-wrap:anywhere]">
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                         <code>{item.tool_name}</code>
@@ -1300,7 +1300,9 @@ export function AdminSettings() {
       <ConfirmDialog open={clearAuditOpen} onOpenChange={(open) => { if (!open && !auditClearing) setClearAuditOpen(false) }} title="清空全部 MCP 审计日志？" description="清空后历史 MCP 调用记录将无法恢复。" confirmText="确认清空" destructive loading={auditClearing} onConfirm={async () => {
         if (auditClearing) return
         auditRequest.current?.abort()
-        setAuditLoading(false)
+        // Keep the status visible until the replacement read finishes. An
+        // aborted refresh already cleared the old rows, not the server log.
+        setAuditLoading(true)
         setAuditClearing(true)
         try {
           await apiDelete('/api/admin/mcp/audit-logs')

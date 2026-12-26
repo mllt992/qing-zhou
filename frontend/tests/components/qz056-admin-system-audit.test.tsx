@@ -204,6 +204,7 @@ it('合并后审计清空保留设置控制并同步分页，忽略清空前旧�
   let total = 21
   let requests = 0
   let deletes = 0
+  let finishRead: (r: Response) => void = () => {}
   let stale: (r: Response) => void = () => {}
   const offsets: number[] = []
   vi.stubGlobal('fetch', vi.fn(async (key: string, init?: RequestInit) => {
@@ -214,6 +215,7 @@ it('合并后审计清空保留设置控制并同步分页，忽略清空前旧�
     offsets.push(offset)
     requests++
     if (requests === 3) return new Promise<Response>(resolve => { stale = resolve })
+    if (requests === 4) return new Promise<Response>(resolve => { finishRead = resolve })
     return response({ total, rows: total ? [{ id: offset + 1, tool_name: '旧日志 '+offset, status:'ok', created_at:1765222222 }] : [] })
   }))
   wrap(<AdminSettings />, '/admin/api-tokens')
@@ -231,6 +233,10 @@ it('合并后审计清空保留设置控制并同步分页，忽略清空前旧�
   await waitFor(() => expect(requests).toBe(3))
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:'确认清空'}))
   await waitFor(() => expect(deletes).toBe(1))
+  await waitFor(() => expect(requests).toBe(4))
+  expect(ops.getByText('正在读取 MCP 审计记录…')).toBeVisible()
+  expect(ops.queryByText('暂无近期 MCP 操作')).not.toBeInTheDocument()
+  await act(async () => finishRead(response({ total: 0, rows: [] })))
   expect(await ops.findByText('暂无近期 MCP 操作')).toBeVisible()
   await act(async () => stale(response({total:21, rows:[{id:99, tool_name:'迟到旧日志',created_at:1765222222}]})))
   await waitFor(() => expect(offsets).toEqual([0,20,20,0]))
