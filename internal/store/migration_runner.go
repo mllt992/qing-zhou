@@ -163,6 +163,7 @@ END;`)
 			return err
 		}},
 		{35, "code_batches", migrateCodeBatches},
+		{39, "server_alert_archive", migrateServerAlertArchive},
 	}
 }
 

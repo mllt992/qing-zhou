@@ -14,15 +14,18 @@ import (
 // still-open episode merge into the same row (Count++) instead of piling up new
 // ones, so one broken server stays one line in the panel however long it lasts.
 type ServerAlert struct {
-	ID       int64  `json:"id"`
-	ServerID int64  `json:"server_id"`
-	Type     string `json:"type"` // offline, high_cpu, high_mem, disk_full, expiring, expired
-	Message  string `json:"message"`
-	Ts       int64  `json:"ts"`       // last observed
-	FirstTs  int64  `json:"first_ts"` // episode start
-	Hits     int64  `json:"hits"`     // times observed in this episode
-	Read     bool   `json:"read"`
-	Resolved bool   `json:"resolved"` // condition cleared on its own
+	ID         int64  `json:"id"`
+	ServerID   int64  `json:"server_id"`
+	Type       string `json:"type"` // offline, high_cpu, high_mem, disk_full, expiring, expired
+	Message    string `json:"message"`
+	Ts         int64  `json:"ts"`       // last observed
+	FirstTs    int64  `json:"first_ts"` // episode start
+	Hits       int64  `json:"hits"`     // times observed in this episode
+	Read       bool   `json:"read"`
+	Resolved   bool   `json:"resolved"` // condition cleared on its own
+	ResolvedAt int64  `json:"resolved_at,omitempty"`
+	Retained   bool   `json:"retained,omitempty"`
+	ArchivedAt int64  `json:"archived_at,omitempty"`
 }
 
 // reAlertWindow is how long an acknowledged (dismissed) alert stays quiet while
@@ -123,12 +126,12 @@ func (s *Store) alertStreakRequired() int {
 	}
 }
 
-const alertCols = `id, server_id, type, message, ts, first_ts, hits, read, resolved`
+const alertCols = `id, server_id, type, message, ts, first_ts, hits, read, resolved, resolved_at, retained`
 
 func scanAlert(sc scanner) (*ServerAlert, error) {
 	var a ServerAlert
 	var rd, rs int
-	err := sc.Scan(&a.ID, &a.ServerID, &a.Type, &a.Message, &a.Ts, &a.FirstTs, &a.Hits, &rd, &rs)
+	err := sc.Scan(&a.ID, &a.ServerID, &a.Type, &a.Message, &a.Ts, &a.FirstTs, &a.Hits, &rd, &rs, &a.ResolvedAt, &a.Retained, &a.ArchivedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -182,7 +185,7 @@ func (s *Store) InsertAlert(a ServerAlert) (bool, error) {
 // otherwise sit on the page until an admin dismissed it by hand. A condition
 // that is still happening re-raises itself within one window.
 func (s *Store) ResolveAlertsByType(typ string) error {
-	_, err := s.db.Exec(`UPDATE server_alerts SET read=1, resolved=1 WHERE type=? AND resolved=0`, typ)
+	_, err := s.db.Exec(`UPDATE server_alerts SET read=1, resolved=1, resolved_at=unixepoch() WHERE type=? AND resolved=0`, typ)
 	return err
 }
 
@@ -191,7 +194,7 @@ func (s *Store) ResolveAlertsByType(typ string) error {
 // and the next occurrence counts as a new episode rather than being suppressed
 // by the acknowledge window.
 func (s *Store) ResolveAlert(serverID int64, typ string) error {
-	_, err := s.db.Exec(`UPDATE server_alerts SET read=1, resolved=1
+	_, err := s.db.Exec(`UPDATE server_alerts SET read=1, resolved=1, resolved_at=unixepoch()
 		WHERE server_id=? AND type=? AND resolved=0`, serverID, typ)
 	return err
 }
@@ -214,17 +217,20 @@ func (s *Store) ListAlerts(unreadOnly bool) ([]*ServerAlert, error) {
 // ListAlertHistoryPage includes read and unread alerts and returns one extra row
 // so callers can tell whether there is a next page without counting all rows.
 func (s *Store) ListAlertHistoryPage(page int) ([]*ServerAlert, error) {
-	const pageSize = 25
-	return s.listAlerts(false, pageSize+1, page*pageSize)
+	return s.alertHistory(0, 0, page*alertHistorySize)
 }
 
 func (s *Store) listAlerts(unreadOnly bool, limit, offset int) ([]*ServerAlert, error) {
-	q := `SELECT ` + alertCols + ` FROM server_alerts`
+	q := `SELECT ` + alertCols + `, 0 AS archived_at FROM server_alerts`
 	if unreadOnly {
 		q += ` WHERE read=0`
 	}
 	q += ` ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?`
-	rows, err := s.db.Query(q, limit, offset)
+	return s.queryAlerts(q, limit, offset)
+}
+
+func (s *Store) queryAlerts(q string, args ...any) ([]*ServerAlert, error) {
+	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
