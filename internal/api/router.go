@@ -31,6 +31,7 @@ const RequestTimeout = 30 * time.Second
 const ServerWriteTimeout = RequestTimeout + 15*time.Second
 
 type API struct {
+	localInboundHealth inboundHealthState
 	sourceClient       *http.Client
 	upstreamClient     *http.Client
 	pingSlots          chan struct{}

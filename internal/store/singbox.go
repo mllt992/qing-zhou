@@ -850,7 +850,7 @@ func (s *Store) BuildSingboxConfig(base, v2rayListen string, usersByTag map[stri
 		}
 		tlsBlock, err := s.resolveTlsBlock(ib.TlsID, ib.Tag, tlsCache, certCache)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("入站 #%d 预检失败，请修复 TLS 绑定或单独停用该入站后重试。%w", ib.ID, err)
 		}
 		if tlsBlock != nil {
 			baseMap["tls"] = tlsBlock
@@ -911,7 +911,7 @@ func (s *Store) BuildSingboxConfigForServer(serverID int64, base, v2rayListen st
 		}
 		tlsBlock, err := s.resolveTlsBlock(ib.TlsID, ib.Tag, tlsCache, certCache)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("入站 #%d 预检失败，请修复 TLS 绑定或单独停用该入站后重试。%w", ib.ID, err)
 		}
 		if tlsBlock != nil {
 			baseMap["tls"] = tlsBlock
