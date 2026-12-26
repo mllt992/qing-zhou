@@ -28,6 +28,8 @@ it('starts from the requested managed server, filters certificates, and saves a 
   await screen.findByText('当前服务器：甲服务器')
   expect(screen.getByRole('link',{name:'返回服务器'})).toHaveAttribute('href','/admin/servers')
   next()
+  expect(screen.getByRole('link', {name:'配置域名与 DNS'})).toHaveAttribute('href','/admin/servers?dns_server=7')
+  expect(screen.getByRole('link', {name:'打开证书中心'})).toHaveAttribute('href','/admin/certs')
   expect(screen.getByRole('button',{name:'下一步'})).toBeDisabled()
   expect(screen.queryByRole('option',{name:'自签证书'})).not.toBeInTheDocument()
   expect(screen.queryByRole('option',{name:'错误域名'})).not.toBeInTheDocument()

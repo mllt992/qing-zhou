@@ -634,21 +634,7 @@ func (s *Store) ListOrdersAdminPage(q, groupBy, groupKey string, filterGroup boo
 
 // ListOrdersAdminPageFiltered applies verified status/sort terms before paging.
 func (s *Store) ListOrdersAdminPageFiltered(q, groupBy, groupKey string, filterGroup bool, status, sort, direction string, limit, offset int) ([]*Order, int, []AdminOrderGroup, error) {
-	const table = ` FROM orders o LEFT JOIN users u ON u.id=o.user_id`
-	const name = `COALESCE(NULLIF(CASE WHEN json_valid(o.package_snapshot) THEN json_extract(o.package_snapshot,'$.name') END,''),'未分类')`
-	group := ""
-	switch groupBy {
-	case "package":
-		group = name
-	case "status":
-		group = `COALESCE(NULLIF(o.status,''),'未分类')`
-	}
-	where := ` WHERE 1=1`
-	args := []any{}
-	if status == "success" || status == "refunded" {
-		where += " AND o.status=?"
-		args = append(args, status)
-	}
+	group, where, args := adminOrderFilter(q, groupBy, groupKey, filterGroup, status)
 	orderBy := "o.id DESC"
 	sortCol := ""
 	if sort == "created_at" {
@@ -663,20 +649,13 @@ func (s *Store) ListOrdersAdminPageFiltered(q, groupBy, groupKey string, filterG
 		}
 		orderBy = sortCol + " " + dir + ", o.id " + dir
 	}
-	if q = strings.TrimSpace(q); q != "" {
-		where += ` AND (instr(lower(COALESCE(u.username,'')),lower(?))>0 OR instr(lower(` + name + `),lower(?))>0 OR instr(CAST(o.id AS TEXT),?)>0)`
-		args = append(args, q, q, strings.TrimPrefix(q, "#"))
-		if q == "#" {
-			args[len(args)-1] = "#"
-		}
-	}
 	groups := []AdminOrderGroup{}
 	if group != "" && !filterGroup {
 		var groupCount int
-		if err := s.db.QueryRow(`SELECT COUNT(DISTINCT `+group+`)`+table+where, args...).Scan(&groupCount); err != nil {
+		if err := s.db.QueryRow(`SELECT COUNT(DISTINCT `+group+`)`+adminOrderTable+where, args...).Scan(&groupCount); err != nil {
 			return nil, 0, nil, err
 		}
-		rows, err := s.db.Query(`SELECT `+group+`, COUNT(*), COALESCE(SUM(o.price_points),0)`+table+where+` GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+		rows, err := s.db.Query(`SELECT `+group+`, COUNT(*), COALESCE(SUM(o.price_points),0)`+adminOrderTable+where+` GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ? OFFSET ?`, append(args, limit, offset)...)
 		if err != nil {
 			return nil, 0, nil, err
 		}
@@ -693,22 +672,66 @@ func (s *Store) ListOrdersAdminPageFiltered(q, groupBy, groupKey string, filterG
 		}
 		return []*Order{}, groupCount, groups, nil
 	}
-	if group != "" && filterGroup {
-		where += ` AND ` + group + `=?`
-		args = append(args, groupKey)
-	}
 	var total int
-	if err := s.db.QueryRow(`SELECT COUNT(*)`+table+where, args...).Scan(&total); err != nil {
+	if err := s.db.QueryRow(`SELECT COUNT(*)`+adminOrderTable+where, args...).Scan(&total); err != nil {
 		return nil, 0, nil, err
 	}
 	rows, err := s.db.Query(`SELECT o.id, o.user_id, COALESCE(u.username,''), o.package_id, o.package_snapshot, o.price_points, o.status, o.created_at,
-   o.refunded_points, o.refunded_at, o.refund_ratio, o.refunded_traffic`+table+where+` ORDER BY `+orderBy+` LIMIT ? OFFSET ?`,
+   o.refunded_points, o.refunded_at, o.refund_ratio, o.refunded_traffic`+adminOrderTable+where+` ORDER BY `+orderBy+` LIMIT ? OFFSET ?`,
 		append(args, limit, offset)...)
 	if err != nil {
 		return nil, 0, nil, err
 	}
 	orders, err := scanAdminOrders(rows)
 	return orders, total, groups, err
+}
+
+const adminOrderTable = ` FROM orders o LEFT JOIN users u ON u.id=o.user_id`
+const adminOrderName = `COALESCE(NULLIF(CASE WHEN json_valid(o.package_snapshot) THEN json_extract(o.package_snapshot,'$.name') END,''),'未分类')`
+
+func adminOrderFilter(q, groupBy, groupKey string, filterGroup bool, status string) (string, string, []any) {
+	group := ""
+	switch groupBy {
+	case "package":
+		group = adminOrderName
+	case "status":
+		group = `COALESCE(NULLIF(o.status,''),'未分类')`
+	}
+	where := ` WHERE 1=1`
+	args := []any{}
+	if status == "success" || status == "refunded" {
+		where += " AND o.status=?"
+		args = append(args, status)
+	}
+	if q = strings.TrimSpace(q); q != "" {
+		where += ` AND (instr(lower(COALESCE(u.username,'')),lower(?))>0 OR instr(lower(` + adminOrderName + `),lower(?))>0 OR instr(CAST(o.id AS TEXT),?)>0)`
+		args = append(args, q, q, strings.TrimPrefix(q, "#"))
+		if q == "#" {
+			args[len(args)-1] = "#"
+		}
+	}
+	if group != "" && filterGroup {
+		where += ` AND ` + group + `=?`
+		args = append(args, groupKey)
+	}
+	return group, where, args
+}
+
+// ListAdminOrderSelection returns IDs from one snapshot and never silently
+// truncates. The caller distinguishes an oversized result from a valid set.
+func (s *Store) ListAdminOrderSelection(q, groupBy, groupKey string, filterGroup bool, status string, max int) ([]int64, bool, error) {
+	_, where, args := adminOrderFilter(q, groupBy, groupKey, filterGroup, status)
+	ids, err := queryInts(s.db, `SELECT o.id`+adminOrderTable+where+` ORDER BY o.id LIMIT ?`, append(args, max+1)...)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(ids) > max {
+		return nil, true, nil
+	}
+	if ids == nil {
+		ids = []int64{}
+	}
+	return ids, false, nil
 }
 
 func scanAdminOrders(rows *sql.Rows) ([]*Order, error) {

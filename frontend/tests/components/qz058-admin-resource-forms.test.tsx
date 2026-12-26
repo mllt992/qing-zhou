@@ -34,3 +34,21 @@ it('loads mounted key names only; selected file is sent without credential paylo
   await waitFor(()=>expect(api.apiPost).toHaveBeenCalledWith('/api/admin/servers',expect.objectContaining({ssh_key_path:'fixture-file'})))
   expect(api.apiPost.mock.calls[0][1]).not.toHaveProperty('ssh_key')
 })
+
+it('向导 DNS 直达仅打开指定服务器，未确认前不修改域名或 DNS', async () => {
+  api.apiList.mockImplementation(async (path: string) => path === '/api/admin/servers' ? [
+    { id:7, name:'目标服务器', host:'192.0.2.7', domain:'right.example.invalid', domain_v6:'v6.example.invalid' },
+    { id:8, name:'其他服务器', host:'192.0.2.8', domain:'other.example.invalid' },
+  ] : [])
+  api.apiGet.mockResolvedValue({})
+  render(<MemoryRouter initialEntries={['/admin/servers?dns_server=7']}><AdminServers /></MemoryRouter>)
+  const drawer = within(await screen.findByRole('dialog'))
+  expect(drawer.getByLabelText('主子域名')).toHaveValue('right.example.invalid')
+  expect(drawer.getByLabelText('IPv6 子域名')).toHaveValue('v6.example.invalid')
+  expect(drawer.getByRole('switch',{name:'同步 Cloudflare A 记录'})).not.toBeChecked()
+  expect(drawer.getByRole('switch',{name:'同步 Cloudflare AAAA 记录'})).not.toBeChecked()
+  expect(api.apiPost).not.toHaveBeenCalled()
+  fireEvent.click(drawer.getByRole('button',{name:'取消'}))
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  expect(api.apiPost).not.toHaveBeenCalled()
+})

@@ -8,7 +8,7 @@ afterEach(() => vi.unstubAllGlobals())
 it('creates a disabled rule from the real form and does not send empty matchers', async () => {
   const calls = vi.fn(async (url: RequestInfo | URL, req?: RequestInit) => new Response(JSON.stringify({
     code: 0,
-    data: url === '/api/user/routing/parse' ? { stats: { accepted: 1, skipped: 0 } } : req?.method === 'POST' ? { version: 2 } : { version: 1, enabled: true, permissions: { user_rules: true }, my_rules: [], admin_rules: [] },
+    data: url === '/api/user/subscription' ? { url: 'https://fixture.invalid/sub/synthetic?format=clash' } : url === '/api/user/routing/parse' ? { stats: { accepted: 1, skipped: 0 } } : req?.method === 'POST' ? { version: 2 } : { version: 1, enabled: true, permissions: { user_rules: true }, my_rules: [], admin_rules: [] },
   })))
   vi.stubGlobal('fetch', calls)
   render(<ToastProvider><UserRouting /></ToastProvider>)
@@ -22,6 +22,10 @@ it('creates a disabled rule from the real form and does not send empty matchers'
   await user.click(screen.getByRole('switch', { name: '启用此规则' }))
   await user.click(screen.getByRole('button', { name: '保存规则' }))
   await waitFor(() => expect(calls.mock.calls.some(([url, req]) => url === '/api/user/routing/rules' && req?.method === 'POST' && JSON.parse(String(req.body)).enabled === false)).toBe(true))
+  const copy = await screen.findByRole('button', {name: '复制智能分流订阅'})
+  await user.click(copy)
+  await waitFor(async () => expect(await navigator.clipboard.readText()).toBe('https://fixture.invalid/sub/synthetic?format=clash&profile=cn-direct'))
+
 })
 
 it('shows line-by-line parse issues and requires explicit duplicate confirmation', async () => {

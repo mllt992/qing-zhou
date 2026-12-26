@@ -1,3 +1,4 @@
+import { AdminPortCheck } from '@/components/shared/AdminPortCheck'
 import { ArrowUp, ArrowDown } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -171,7 +172,7 @@ export function AdminSingbox() {
   const [importBusy,setImportBusy] = useState(false)
   const importLock = useRef(false)
   const askBatch = (action: BatchAction, ids: number[]) => { setBatchAction(action); setRemoveIds(action.endsWith('remove') ? [...new Set(ids)] : ids) }
-  const closeDrawer = () => { if(egressSaveLock.current)return; egressEpoch.current++; setEgressAddress(''); setEgressParsing(false); setEgForm({}); setImportText(''); setImportPreview(null); setDrawerType(null) }
+  const closeDrawer = () => { if(egressSaveLock.current)return; egressEpoch.current++; setEgressAddress(''); setEgressParsing(false); setEgForm({}); setImportText(''); setImportPreview(null); clearEchPreview(); setDrawerType(null) }
   const parseEgress = async () => {
     if (!importText.trim() || importLock.current) return
     importLock.current = true
@@ -221,6 +222,23 @@ export function AdminSingbox() {
   const [tlsNewCert, setTlsNewCert] = useState<{ id:number; sni:string }|null>(null)
   const [replacementShortIds, setReplacementShortIds] = useState('')
   const [echName, setEchName] = useState('')
+  const [echPreview,setEchPreview]=useState<{name:string;config:string;token:string}>()
+  const [echBusy,setEchBusy]=useState(false)
+  const echEpoch=useRef(0)
+  const clearEchPreview=()=>{echEpoch.current++;setEchPreview(undefined);setEchBusy(false)}
+  const previewECH=async()=>{
+    const name=echName.trim()
+    if(!name||echBusy)return
+    const epoch=++echEpoch.current
+    setEchBusy(true);setEchPreview(undefined)
+    try{
+      const out=await apiPost<{public_name:string;config_base64:string;key_token:string}>('/api/admin/sb/tls/ech-keygen',{public_name:name})
+      if(epoch!==echEpoch.current)return
+      if (!out?.config_base64 || !out.key_token || out.public_name !== name) throw new Error('未收到与当前名称匹配的 ECH 公共配置')
+      setEchPreview({name,config:out.config_base64,token:out.key_token})
+    }catch(e:unknown){if(epoch===echEpoch.current)toast.error(e instanceof Error?e.message:'生成 ECH 预览失败')}
+    finally{if(epoch===echEpoch.current)setEchBusy(false)}
+  }
   const [tlsImport, setTlsImport] = useState(false)
   const [tlsPemFiles, setTlsPemFiles] = useState<{ cert?:File; key?:File }>({})
   const [tlsQuery, setTlsQuery] = useState('')
@@ -393,6 +411,7 @@ export function AdminSingbox() {
     setTlsCreate('managed');setTlsNewCert(null);setTlsImport(false);setTlsPemFiles({})
     const srv=readOptions(item?.server_json),cli=readOptions(item?.client_json)
     setReplacementShortIds('')
+    clearEchPreview()
     setEchName(clone?'':item?.ech_public_name||'')
     setTlsAdvanced({
       alpn:Array.isArray(srv.alpn)?srv.alpn.join(', '):'', min:srv.min_version||'', max:srv.max_version||'',
@@ -522,7 +541,7 @@ export function AdminSingbox() {
     }
   }
   const saveTls = async () => {
-    if(submitLock.current)return
+    if(submitLock.current || echBusy)return
     if(!tlsCanEdit(tlsForm)){
       if(!tlsForm.id||!tlsForm.name?.trim())return toast.error('请填写配置名称。')
       submitLock.current=true;setSaving(true)
@@ -553,7 +572,7 @@ export function AdminSingbox() {
     }
     const base={ name:tlsForm.name.trim(),server_name:tlsForm.server_name.trim(),server_id:tlsForm.server_id||0,fingerprint:tlsAdvanced.fingerprint.trim() }
     const payload=reality?{...base,handshake_server:tlsAdvanced.handshake.trim(),handshake_port:port,...(shortIds.length?{short_ids:shortIds.map(id=>id.toLowerCase())}:{})}:{
-      ...base,cert_id:tlsForm.cert_id,insecure:false,ech_enabled:!!tlsForm.ech_enabled,...(tlsForm.ech_enabled&&echChanged?{ech_public_name:echName.trim()}:{}),alpn,min_version:tlsAdvanced.min,max_version:tlsAdvanced.max,
+      ...base,cert_id:tlsForm.cert_id,insecure:false,ech_enabled:!!tlsForm.ech_enabled,...(tlsForm.ech_enabled&&echChanged?{ech_public_name:echName.trim(),...(echPreview?.name===echName.trim()?{ech_key_token:echPreview.token}:{})}:{}),alpn,min_version:tlsAdvanced.min,max_version:tlsAdvanced.max,
     }
     submitLock.current=true;setSaving(true)
     let generatedCert=tlsNewCert
@@ -934,6 +953,7 @@ export function AdminSingbox() {
                       onCheckedChange={() => toggleInbound(item)}
                       aria-label={`启停入站 ${item.tag}`}
                     />
+                    <AdminPortCheck serverId={item.server_id || 0} port={item.listen_port} label="TCP 端口检查" target={item.tag} />
                     <Button variant="outline" size="sm" onClick={() => openInboundDrawer(item)}>
                       <Edit3 className="h-3.5 w-3.5" /> 编辑
                     </Button>
@@ -1258,10 +1278,12 @@ export function AdminSingbox() {
                     </fieldset>}
                     {!!tlsForm.id&&!tlsForm.cert_id&&<p className="text-sm">保留已保存的内联证书与私钥。若要更改 SNI，请先选择与目标名称匹配的托管证书。</p>}
                     <p className="text-sm">保留证书验证。</p>
-                    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!tlsForm.ech_enabled} onChange={e=>setTlsForm(f=>({...f,ech_enabled:e.target.checked}))} />启用 ECH</label>
+                    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!tlsForm.ech_enabled} onChange={e=>{clearEchPreview();setTlsForm(f=>({...f,ech_enabled:e.target.checked}))}} />启用 ECH</label>
                     {tlsForm.ech_enabled&&<>
-                      <label className="grid gap-1 text-sm">ECH 公开名称<Input value={echName} onChange={e=>setEchName(e.target.value)} /></label>
+                      <label className="grid gap-1 text-sm">ECH 公开名称<Input value={echName} onChange={e=>{clearEchPreview();setEchName(e.target.value)}} /></label>
                       <p className="text-sm">首次启用时由服务器生成密钥。保留现有名称时继续使用原密钥；修改公开名称会更新公开配置，客户端需刷新订阅。</p>
+                      {(!tlsForm.ech_config||echName.trim()!==(tlsForm.ech_public_name||''))&&<Button type="button" size="sm" variant="outline" onClick={previewECH} disabled={saving||echBusy||!echName.trim()||tlsAdvanced.max==='1.2'}>{echBusy?'生成中…':'预览 ECH 公共配置'}</Button>}
+                      {echPreview?.name===echName.trim()&&<label className="grid gap-1.5 text-sm">待保存 ECH 公共配置<Input readOnly value={echPreview.config} /></label>}
                       {tlsForm.ech_config&&echName.trim()===(tlsForm.ech_public_name||'')&&<label className="grid gap-1 text-sm">已保存 ECH 公共配置<Input readOnly value={tlsForm.ech_config} /></label>}
                     </>}
                   </>}
@@ -1272,10 +1294,10 @@ export function AdminSingbox() {
                 </>}
               </SheetBody>
               <SheetFooter>
-                <Button variant="outline" onClick={() => setDrawerType(null)}>
+                <Button variant="outline" onClick={closeDrawer}>
                   取消
                 </Button>
-                <Button onClick={saveTls} disabled={saving||!tlsForm.name?.trim()}>
+                <Button onClick={saveTls} disabled={saving || echBusy || !tlsForm.name?.trim()}>
                   {saving ? '保存中…' : tlsCanEdit(tlsForm) ? '保存 TLS' : '仅保存名称'}
                 </Button>
               </SheetFooter>

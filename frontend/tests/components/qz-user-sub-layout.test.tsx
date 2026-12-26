@@ -12,7 +12,7 @@ vi.mock('qrcode', () => ({ default: { toDataURL: m.qr } }))
 const base = 'https://fixture.invalid/sub/not-live-fixture'
 const clash = base + '?profile=proxy-all&format=clash'
 const base64 = base + '?format=base64'
-function open(historyCount = 0) {
+function open(historyCount = 0, extended = false) {
   m.qr.mockResolvedValue('data:image/png;base64,fixture-only')
   m.copy.mockResolvedValue(true)
   m.get.mockImplementation(async (path: string) => {
@@ -30,8 +30,13 @@ function open(historyCount = 0) {
       })),
     ]
     if (path === '/api/user/proxy-account') return { username: 'common-fixture', password: 'common-synthetic-only', uuid: 'test-id' }
+    if (extended && path === '/api/user/nodes') return Array.from({length: 22}, (_, i) => ({
+      key: 'node-'+i, name: '测试节点 '+(i+1), protocol: i === 21 ? 'VLESS' : 'Hysteria2', plans: [{id: 1, name: '当前套餐'}],
+      topo: { hops: [{kind: 'relay', name: '独立中转机', location: i === 20 ? '新加坡' : '洛杉矶'}] },
+    }))
     if (path === '/api/user/proxies') return [{
-      tag: '测试线路', bucket_id: 20, host: 'proxy.fixture.invalid', port: 8443, tls: false,
+      tag: '测试线路', bucket_id: 20, host: 'proxy.fixture.invalid', port: 8443, tls: extended,
+      ...(extended ? {sni: 'tls.fixture.invalid', cert_names: ['tls.fixture.invalid', 'alt.fixture.invalid'], sha256: 'AB'.repeat(32), self_signed: true} : {}),
       username: 'common-fixture', password: 'common-synthetic-only', account: true,
       plan: {name:'测试套餐', bucket_id:20, username:'plan-fixture', password:'plan-synthetic-only'},
     }]
@@ -106,4 +111,50 @@ it('历史套餐在独立抽屉分页，不把过长历史列表挂到正在使�
   fireEvent.click(drawer.getByRole('button',{name:'关闭抽屉'}))
   await waitFor(() => expect(trigger).toHaveFocus())
   expect(screen.queryByText('历史计划 25')).not.toBeInTheDocument()
+})
+
+it('TLS details can be copied individually and proxy edit needs an explicit expiry selection', async () => {
+  open(0, true)
+  const copyHost = await screen.findByRole('button', {name: '复制服务器地址 · 测试线路'})
+  fireEvent.click(copyHost)
+  await waitFor(() => expect(m.copy).toHaveBeenLastCalledWith('proxy.fixture.invalid'))
+  fireEvent.click(screen.getByRole('button', {name: '复制端口 · 测试线路'}))
+  await waitFor(() => expect(m.copy).toHaveBeenLastCalledWith('8443'))
+  fireEvent.click(screen.getByRole('button', {name: '复制证书 SHA-256 指纹 · 测试线路'}))
+  await waitFor(() => expect(m.copy).toHaveBeenLastCalledWith('AB'.repeat(32)))
+  expect(screen.getByText('tls.fixture.invalid、alt.fixture.invalid')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', {name: '编辑通用代理账号'}))
+  const dialog = within(await screen.findByRole('dialog'))
+  const password = dialog.getByLabelText('新代理密码')
+  expect(password).toHaveAttribute('type', 'password')
+  fireEvent.click(dialog.getByRole('button', {name: '生成密码'}))
+  expect(password).toHaveAttribute('type', 'text')
+  expect((password as HTMLInputElement).value).toMatch(/^[A-Za-z0-9_-]{32}$/)
+  fireEvent.click(dialog.getByRole('button', {name: '隐藏新密码'}))
+  expect(password).toHaveAttribute('type', 'password')
+  fireEvent.change(dialog.getByLabelText('有效期'), {target: {value: 'expiry'}})
+  expect(dialog.getByLabelText('到期时间')).toBeRequired()
+  fireEvent.click(dialog.getByRole('button', {name: '确认保存'}))
+  expect(m.put).not.toHaveBeenCalled()
+  fireEvent.change(dialog.getByLabelText('有效期'), {target: {value: 'permanent'}})
+  fireEvent.click(dialog.getByRole('button', {name: '确认保存'}))
+  await waitFor(() => expect(m.put).toHaveBeenLastCalledWith('/api/user/proxy-account',
+    expect.objectContaining({username: 'common-fixture', expires_at: 0})))
+})
+
+it('paginates within a plan and intersects protocol with machine or location search', async () => {
+  open(0, true)
+  const group = within(await screen.findByRole('region', {name:'当前套餐节点'}))
+  expect(group.getByText('测试节点 20')).toBeVisible()
+  expect(group.queryByText('测试节点 21')).not.toBeInTheDocument()
+  fireEvent.click(group.getByRole('button', {name:'下一页'}))
+  expect(group.getByText('测试节点 21')).toBeVisible()
+  expect(group.getByText('测试节点 22')).toBeVisible()
+  fireEvent.change(screen.getByLabelText('节点协议'), {target:{value:'Hysteria2'}})
+  fireEvent.change(screen.getByLabelText('查找节点'), {target:{value:'新加坡'}})
+  expect(group.getByText('测试节点 21')).toBeVisible()
+  expect(group.queryByText('测试节点 22')).not.toBeInTheDocument()
+  fireEvent.change(screen.getByLabelText('查找节点'), {target:{value:'独立中转机'}})
+  expect(group.getByText('测试节点 1')).toBeVisible()
+  expect(group.queryByText('测试节点 22')).not.toBeInTheDocument()
 })

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import userEvent from '@testing-library/user-event'
 import { ToastProvider } from '@/contexts/ToastContext'
 import { UserNotices } from '@/pages/user/UserNotices'
@@ -16,7 +17,7 @@ const announce = [
 const inbox = [
   { id: 33, title: inboxTitle, content: '**结果已更新**\n\n' + external, category: 'refund', read_at: 0, created_at: 1771234200 },
 ]
-function setup() {
+function setup(url = '/notices') {
   const requests: { path: string; method: string; body?: unknown }[] = []
   vi.stubGlobal('fetch', vi.fn(async (key: string, opts?: RequestInit) => {
     const path = String(key)
@@ -27,7 +28,7 @@ function setup() {
       : {}
     return new Response(JSON.stringify({ code: 0, data }), { status: 200 })
   }))
-  render(<ToastProvider><UserNotices /></ToastProvider>)
+  render(<MemoryRouter initialEntries={[url]}><ToastProvider><UserNotices /></ToastProvider></MemoryRouter>)
   return { requests, user: userEvent.setup() }
 }
 afterEach(() => vi.unstubAllGlobals())
@@ -69,4 +70,13 @@ describe('User notices summary and detail', () => {
     await user.click(within(dialog).getByRole('button', { name: '返回列表' }))
     await waitFor(() => expect(card).not.toHaveTextContent('未读'))
   })
+})
+
+it('opens the requested active announcement directly without marking unrelated notices', async () => {
+  const { requests, user } = setup('/notices?announcement=22')
+  const dialog = await screen.findByRole('dialog', { name: shortTitle })
+  expect(within(dialog).getByText('工作日处理')).toBeVisible()
+  await user.keyboard('{Escape}')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(requests.every(request => request.method === 'GET')).toBe(true)
 })

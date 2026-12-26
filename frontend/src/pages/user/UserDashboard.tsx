@@ -39,7 +39,7 @@ export function UserDashboard() {
   const navigate = useNavigate()
   const { config } = useConfig()
   const [dash, setDash] = useState<DashboardData | null>(null)
-  const [notices, setNotices] = useState<any[]>([])
+  const [notices, setNotices] = useState<Array<{ id: number; title: string }>>([])
   const [trend, setTrend] = useState<Array<{ date?: string; up?: number; down?: number }>>([])
   const [nodes, setNodes] = useState<any[]>([])
   const [health, setHealth] = useState<HealthTimeline['machines']>([])
@@ -63,7 +63,7 @@ export function UserDashboard() {
     }).catch(e => {
       if (!ctrl.signal.aborted) setError(e?.message || '加载总览失败')
     }).finally(() => { if (!ctrl.signal.aborted) setLoading(false) })
-    apiList<any>('/api/user/announcements', options).then(value => {
+    apiList<{ id: number; title: string }>('/api/user/announcements', options).then(value => {
       if (!ctrl.signal.aborted) setNotices(value)
     }).catch(() => {})
     apiList<any>(`/api/user/stats/traffic?range=${r}`, options).then(value => {
@@ -140,20 +140,19 @@ export function UserDashboard() {
         </div>
       ) : null}
 
-      {/* 最新公告条 */}
       {notices.length > 0 && (
-        <div className="notice-strip flex items-center gap-2 rounded-lg px-3 py-2 text-xs">
-          <Bell size={14} className="shrink-0 text-muted-foreground" />
-          <span className="truncate font-medium">{notices[0].title}</span>
-          <Button
-            className="ml-auto"
-            size="sm"
-            variant="ghost"
-            onClick={() => navigate('/notices')}
-          >
-            查看详情 <ArrowRight size={14} />
-          </Button>
-        </div>
+        <section aria-label="最新公告" className="space-y-1">
+          {notices.slice(0, 3).map(notice => (
+            <div key={notice.id} className="notice-strip flex items-center gap-2 rounded-lg px-3 py-2 text-xs">
+              <Bell aria-hidden="true" size={14} className="shrink-0 text-muted-foreground" />
+              <span className="min-w-0 truncate font-medium">{notice.title}</span>
+              <Button className="ml-auto" size="sm" variant="ghost" aria-label={`查看公告：${notice.title}`}
+                onClick={() => navigate(`/notices?announcement=${notice.id}`)}>
+                查看详情 <ArrowRight aria-hidden="true" size={14} />
+              </Button>
+            </div>
+          ))}
+        </section>
       )}
 
       {/* 原型 .home-kpis：左侧 hero 波形卡 + 套餐卡 + 积分卡 */}

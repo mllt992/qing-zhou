@@ -17,6 +17,7 @@ interface ConfirmDialogProps {
   cancelText?: string
   destructive?: boolean
   loading?: boolean
+  confirmDisabled?: boolean
   onConfirm: () => void | Promise<void>
 }
 
@@ -29,6 +30,7 @@ export function ConfirmDialog({
   cancelText = '取消',
   destructive = false,
   loading = false,
+  confirmDisabled = false,
   onConfirm,
 }: ConfirmDialogProps) {
   return (
@@ -45,7 +47,7 @@ export function ConfirmDialog({
           <Button
             variant={destructive ? 'destructive' : 'default'}
             onClick={onConfirm}
-            disabled={loading}
+            disabled={loading || confirmDisabled}
           >
             {loading ? '处理中…' : confirmText}
           </Button>

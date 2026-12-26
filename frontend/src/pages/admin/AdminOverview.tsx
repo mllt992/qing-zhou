@@ -23,7 +23,7 @@ import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { MultiSelectFilter, type MultiOption } from '@/components/shared/MultiSelectFilter'
-import { UserAnalysis, type OverviewRange } from './UserAnalysis'
+import { UserAnalysis, type OverviewRange, type UserDrilldown } from './UserAnalysis'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
 
 interface OverviewStats {
@@ -123,6 +123,11 @@ export function AdminOverview() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [userRefresh, setUserRefresh] = useState(0)
+  const [drill, setDrill] = useState<{ id: number; filter: UserDrilldown }>({ id: 0, filter: {} })
+  const drillUsers = (filter: UserDrilldown) => {
+    setDrill(prev => ({ id: prev.id + 1, filter }))
+    setTab('user')
+  }
   const [packageError, setPackageError] = useState(false)
   const loadSequence = useRef(0)
 
@@ -481,10 +486,9 @@ export function AdminOverview() {
               </div>
               <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
                 <Badge variant="ok">今日新增 {overview?.new_today ?? 0}</Badge>
-                {typeof dist.expiring === 'number' && (
-                  <Badge variant="warn">临期 {dist.expiring}</Badge>
-                )}
+                {typeof dist.expire_7d === 'number' && <Badge variant="warn">临期 {dist.expire_7d}</Badge>}
               </div>
+              <Button size="sm" variant="ghost" className="mt-1 px-1" onClick={() => drillUsers({ online: true })}>查看在线用户 <ArrowRight className="size-4" /></Button>
             </Card>
 
             <Card className="p-4">
@@ -533,6 +537,17 @@ export function AdminOverview() {
             </Card>
           </div>
 
+          {Object.keys(dist).length > 0 && <Card className="space-y-2 p-4">
+            <h2 className="text-sm font-semibold">用户状态与到期分布</h2>
+            <div className="flex flex-wrap gap-2">
+              {([{ key: 'status_active', label: '正常', filter: { status: 'active' } },
+                { key: 'status_banned', label: '封禁', filter: { status: 'banned' } },
+                { key: 'expire_7d', label: '7 天内到期', filter: { expiry: 'expiring_7d' } },
+                { key: 'expire_30d', label: '8 至 30 天内到期', filter: { expiry: 'expiring_8_30d' } },
+                { key: 'expired', label: '已过期', filter: { expiry: 'expired' } }]).map(({ key, label, filter }) =>
+                  typeof dist[key] === 'number' && <Button key={key} size="sm" variant="outline" aria-label={`查看${label}用户：${dist[key]} 人`} onClick={() => drillUsers(filter)}>{label} {dist[key]} 人</Button>)}
+            </div>
+          </Card>}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
             <Card className="lg:col-span-7">
               <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0">
@@ -580,7 +595,7 @@ export function AdminOverview() {
               <CardContent>
                 {packageError
                   ? <ErrorState message="读取套餐经营统计失败" onRetry={() => loadOverview(ovRange)} />
-                  : <PackageOverviewChart rows={pkgStats} />}
+                  : <PackageOverviewChart rows={pkgStats} onViewUsers={package_id => drillUsers({ package_id: String(package_id) })} />}
               </CardContent>
             </Card>
           </div>
@@ -615,7 +630,7 @@ export function AdminOverview() {
         </TabsContent>
 
         <TabsContent value="user">
-          <UserAnalysis range={ovRange} packages={packageOpts} refresh={userRefresh} />
+          <UserAnalysis key={drill.id} range={ovRange} packages={[...packageOpts, ...pkgStats.filter(row => row.package_id > 0 && !packageOpts.some(option => option.value === String(row.package_id))).map(row => ({ value: String(row.package_id), label: row.name }))]} refresh={userRefresh} preselect={drill.filter} />
         </TabsContent>
         <TabsContent value="analysis" className="space-y-4">
           <Card className="p-4">

@@ -391,7 +391,7 @@ type UserStatFilter struct {
 	Query     string // username / email substring
 	Status    string // users.status
 	PackageID int64  // holds a live bucket of this package
-	Expiry    string // expired | expiring_7d | active
+	Expiry    string // expired | expiring_7d | expiring_8_30d | active
 	Online    bool   // seen within the online window
 	Days      int    // window for RangeTraffic
 	Sort      string // range_traffic | traffic | expiry | last_online | spend | created
@@ -446,6 +446,9 @@ func (s *Store) UserStats(f UserStatFilter) ([]UserStat, int64, error) {
 	case "expiring_7d":
 		where = append(where, "u.expiry_at>? AND u.expiry_at<=?")
 		args = append(args, now, now+7*86400)
+	case "expiring_8_30d":
+		where = append(where, "u.expiry_at>? AND u.expiry_at<=?")
+		args = append(args, now+7*86400, now+30*86400)
 	case "active":
 		where = append(where, "(u.expiry_at=0 OR u.expiry_at>?)")
 		args = append(args, now)

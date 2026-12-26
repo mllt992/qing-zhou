@@ -18,6 +18,7 @@ const launch=(row = user, stats = packages)=>{
     : path.includes('/stats/user/9/traffic') ? [{date:'2024-07-03',up:2048,down:4096}] : [])
   api.apiGet.mockImplementation(async (path:string) => {
     if (path.includes('/api/admin/stats/overview')) return { packages_on: stats.filter(p => p.enabled).length, period: { revenue: 120, orders: 10 } }
+    if (path.includes('/stats/distribution?')) return { distribution: { status_active:2, expire_7d:1, expire_30d:2, expired:0 } }
     if (!path.includes('/stats/users?')) return {}
     const q = new URLSearchParams(path.split('?')[1])
     return { rows:[row], total:22,range_days:Number(q.get('range')?.slice(0,-1)) }
@@ -123,4 +124,21 @@ it('keeps filters in a responsive toolbar and shows package summaries without ex
   expect(dialog.getByText('套餐丙')).toBeVisible()
   expect(dialog.getByText('4 份')).toBeVisible()
   expect(api.apiGet.mock.calls.some(([path])=>path.includes('/stats/user/'))).toBe(false)
+})
+
+it('总览状态、在线和套餐明细分别下钻到服务端过滤过的用户', async () => {
+  launch()
+  const latestQuery = () => api.apiGet.mock.calls.filter(([path]) => path.includes('/stats/users?')).at(-1)?.[0]
+  fireEvent.click(await screen.findByRole('button',{name:'查看8 至 30 天内到期用户：2 人'}))
+  await waitFor(() => expect(latestQuery()).toContain('expiry=expiring_8_30d'))
+  fireEvent.mouseDown(screen.getByRole('tab',{name:'总览'}),{button:0,ctrlKey:false})
+  fireEvent.click(screen.getByRole('button',{name:'查看在线用户'}))
+  await waitFor(() => expect(latestQuery()).toContain('online=1'))
+  fireEvent.mouseDown(screen.getByRole('tab',{name:'总览'}),{button:0,ctrlKey:false})
+  const detail = await openPackageDetail()
+  fireEvent.click(detail.getByRole('button',{name:'订单'}))
+  fireEvent.click(detail.getByRole('button',{name:'订单'}))
+  expect(detail.getAllByRole('rowheader').map(cell => cell.textContent)).toEqual(['套餐乙','套餐甲'])
+  fireEvent.click(detail.getByRole('button',{name:'查看 套餐乙 用户'}))
+  await waitFor(() => expect(latestQuery()).toContain('package_id=2'))
 })

@@ -505,6 +505,9 @@ export function UserAccount() {
               ) : (
                 <span className="text-muted-foreground">尚未绑定 Telegram</span>
               )}
+              {tgInfo?.bound && !!tgInfo.bound_at && (
+                <div className="mt-1 text-muted-foreground">绑定时间：{formatDateTime(tgInfo.bound_at)}</div>
+              )}
               {tgLink && (
                 <a
                   href={tgLink}

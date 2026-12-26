@@ -79,6 +79,7 @@ const planStatusText: Record<string, string> = {
   revoked: '已撤销', refunded: '已退款', cancelled: '已取消',
 }
 const HISTORY_PAGE_SIZE = 20
+const NODE_PAGE_SIZE = 20
 const planStatusLabel = (status: string) => Object.prototype.hasOwnProperty.call(planStatusText, status) ? planStatusText[status] : '状态未知'
 
 interface SubFormatLinks {
@@ -119,15 +120,19 @@ interface UserProxyItem {
   sni?: string
   cert_domain?: string
   cert_names?: string[]
+  sha256?: string
+  host_mismatch?: boolean
   self_signed?: boolean
   account?: boolean
   expires_at?: number
+  expired?: boolean
   plan?: (ProxyAccount & { bucket_id: number; name?: string }) | null
 }
-type ProxyDraft = { bucket?: number; scope: string; username: string; priorPassword: string; password: string; expires: string }
+type ProxyDraft = { bucket?: number; scope: string; username: string; priorPassword: string; password: string; expires: string; permanent: boolean; showPassword: boolean }
 const proxyDraft = (p: ProxyAccount | null, scope: string, bucket?: number): ProxyDraft => ({
   bucket, scope, username: p?.username || '', priorPassword: p?.password || '', password: '',
   expires: p?.expires_at ? toLocalDatetimeInput(p.expires_at) : '',
+  permanent: !p?.expires_at, showPassword: false,
 })
 
 interface UserNode {
@@ -232,6 +237,8 @@ export function UserSub() {
   const selectedProfile = profile === 'cn-direct' ? sub?.profiles?.cn_direct : profile === 'proxy-all' ? sub?.profiles?.proxy_all : null
   const activeProfile = selectedProfile?.formats ? profile : 'default'
   const [nodeQuery, setNodeQuery] = useState('')
+  const [nodeProtocol, setNodeProtocol] = useState('')
+  const [nodePages, setNodePages] = useState<Record<string, number>>({})
   const [copyingFmt, setCopyingFmt] = useState<ConfigFormat | null>(null)
   const [previewCfg, setPreviewCfg] = useState<{
     format: ConfigFormat
@@ -378,12 +385,24 @@ export function UserSub() {
     URL.revokeObjectURL(url)
   }
 
+  const generateProxyPassword = () => {
+    try {
+      // A 64-character alphabet permits uniform selection without modulo bias.
+      const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+      const bytes = globalThis.crypto.getRandomValues(new Uint8Array(32))
+      const password = Array.from(bytes, byte => alphabet[byte & 63]).join('')
+      setEditProxy(draft => draft && { ...draft, password, showPassword: true })
+    } catch {
+      toast.error('无法安全生成密码，请自行输入')
+    }
+  }
+
   const saveProxy = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!editProxy || proxyWrite.current) return
     const username = editProxy.username.trim()
     const password = editProxy.password || editProxy.priorPassword
-    const expires_at = editProxy.expires ? Math.floor(new Date(editProxy.expires).getTime()/1000) : 0
+    const expires_at = editProxy.permanent ? 0 : Math.floor(new Date(editProxy.expires).getTime()/1000)
     if (!username || password.length < 6 || password.length > 128 || !Number.isFinite(expires_at) || (expires_at !== 0 && expires_at <= Date.now()/1000)) {
       toast.error('请检查账号、6–128 位密码和有效期'); return
     }
@@ -506,17 +525,17 @@ export function UserSub() {
     }
   }
 
+  const protocols = useMemo(() => [...new Set(nodes.flatMap(n => n.protocol ? [n.protocol] : []))].sort(), [nodes])
   const filteredNodes = useMemo(() => {
     const q = nodeQuery.trim().toLowerCase()
-    if (!q) return nodes
-    return nodes.filter(
-      (n) =>
-        n.name.toLowerCase().includes(q) ||
-        (n.protocol || '').toLowerCase().includes(q) ||
-        (n.group || '').toLowerCase().includes(q) ||
-        (n.server || '').toLowerCase().includes(q),
-    )
-  }, [nodes, nodeQuery])
+    const protocol = protocols.includes(nodeProtocol) ? nodeProtocol : ''
+    return nodes.filter(n => {
+      if (protocol && n.protocol !== protocol) return false
+      const hops = n.topo?.hops ?? []
+      return !q || [n.name, n.protocol, n.group, n.server, ...hops.flatMap(h => [h.name, h.location])]
+        .some(value => value?.toLowerCase().includes(q))
+    })
+  }, [nodes, nodeQuery, nodeProtocol, protocols])
 
   const nodeGroups = useMemo(() => {
     const groups = new Map<string,{name:string;rows:UserNode[]}>()
@@ -862,6 +881,15 @@ export function UserSub() {
                     const socksUrl = `socks5://${authPart}${host}:${px.port}`
                     const key = `${px.tag}-${px.bucket_id}-${host}-${px.port}`
                     const visible = Boolean(showProxyPass[key])
+                    const tlsFields: Array<[string, string | undefined]> = px.tls ? [
+                      ['服务器名称（SNI）', px.sni],
+                      ['证书域名', px.cert_domain],
+                      ['证书名称', px.cert_names?.join('、')],
+                      ['证书 SHA-256 指纹', px.sha256],
+                    ] : []
+                    const copyFields: Array<[string, string | undefined]> = [
+                      ['服务器地址', px.host], ['端口', String(px.port)], ...tlsFields,
+                    ]
                     const planAccount = px.plan ?? (!px.account && px.bucket_id > 0 ? px : null)
                     const planBucket = px.plan?.bucket_id ?? px.bucket_id
                     return (
@@ -873,9 +901,20 @@ export function UserSub() {
                         <div className="break-all text-[11px] text-muted-foreground tabular-nums">
                           {px.host}:{px.port} · {px.username} / {visible ? px.password : '••••••'}
                         </div>
-                        {px.self_signed && (
+                        <dl className="space-y-1 text-xs">
+                          {copyFields.map(([label, value]) => value && <div key={label} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                            <dt className="text-muted-foreground">{label}</dt>
+                            <dd className="min-w-0 flex-1 break-all">{value}</dd>
+                            <dd><Button type="button" variant="ghost" size="icon" aria-label={`复制${label} · ${px.tag}`}
+                              title={`复制${label}`} onClick={() => doCopy(value, label)}>
+                              <Copy aria-hidden="true" className="size-4" />
+                            </Button></dd>
+                          </div>)}
+                        </dl>
+                        {px.tls && px.host_mismatch && <p className="text-xs text-[var(--status-warn)]">服务器地址与证书名称不匹配，请向管理员确认正确的连接地址。</p>}
+                        {px.tls && px.self_signed && (
                           <div className="flex items-center gap-1 text-[11px] text-[var(--status-warn)]">
-                            <ShieldAlert className="h-3 w-3 shrink-0" /> 自签证书，客户端需允许跳过校验
+                            <ShieldAlert className="h-3 w-3 shrink-0" /> 使用自签证书。请先向管理员核对证书指纹。
                           </div>
                         )}
                         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
@@ -903,7 +942,8 @@ export function UserSub() {
                           <div className="space-y-2 px-3 pb-2">
                             <div className="flex flex-wrap items-center gap-2">
                               {px.plan?.name && <span className="break-all font-medium">{px.plan.name}</span>}
-                              {px.plan?.expired && <Badge variant="warn">已过期</Badge>}
+                              {planAccount.expired && <Badge variant="warn">已过期</Badge>}
+                              {planAccount.username && <span className="text-xs text-muted-foreground">有效期：{planAccount.expires_at ? formatDate(planAccount.expires_at) : '长期'}</span>}
                             </div>
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <span className="min-w-0 break-all">账号：{planAccount.username || '未设置'}</span>
@@ -939,16 +979,22 @@ export function UserSub() {
             <CardTitle>可用节点 ({filteredNodes.length}/{nodes.length})</CardTitle>
             <CardDescription>开启或关闭节点将同步反映到您的订阅与配置导出</CardDescription>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="grid gap-1.5 text-xs">查找节点<div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={nodeQuery}
-                onChange={(e) => setNodeQuery(e.target.value)}
-                placeholder="筛选节点…"
-                className="h-8 w-40 pl-8 text-xs"
+                onChange={(e) => { setNodeQuery(e.target.value); setNodePages({}) }}
+                placeholder="名称、链路或地区"
+                className="w-44 pl-8 text-xs"
               />
-            </div>
+            </div></label>
+            <label className="grid gap-1.5 text-xs">节点协议
+              <Select value={protocols.includes(nodeProtocol) ? nodeProtocol : ''} onChange={e => { setNodeProtocol(e.target.value); setNodePages({}) }}>
+                <option value="">全部协议</option>
+                {protocols.map(protocol => <option key={protocol} value={protocol}>{protocol}</option>)}
+              </Select>
+            </label>
             <Button variant="outline" size="sm" onClick={pingNodes} disabled={pinging}>
               <Activity className="h-3.5 w-3.5" /> {pinging ? '探测中…' : '测延迟'}
             </Button>
@@ -976,7 +1022,10 @@ export function UserSub() {
                 <Button size="sm" variant="outline" disabled={nodeUpdating} onClick={()=>setNodeSubset(checkedNodes,false)}><CircleMinus aria-hidden="true" className="size-4" /> 停用已选</Button>
                 <Button size="sm" variant="ghost" onClick={()=>setCheckedNodes([])}><X aria-hidden="true" className="size-4" /> 清除选择</Button>
               </div>}
-              {nodeGroups.map(([groupKey,group])=><section key={groupKey} aria-label={group.name+'节点'} className="min-w-0 rounded-md border border-border px-3">
+              {nodeGroups.map(([groupKey,group])=>{
+                const current = Math.min(nodePages[groupKey] || 1, Math.max(1, Math.ceil(group.rows.length / NODE_PAGE_SIZE)))
+                const pageRows = group.rows.slice((current - 1) * NODE_PAGE_SIZE, current * NODE_PAGE_SIZE)
+                return <section key={groupKey} aria-label={group.name+'节点'} className="min-w-0 rounded-md border border-border px-3">
                 <header className="flex flex-wrap items-center justify-between gap-2 py-2">
                   <h3 className="min-w-0 break-words text-sm font-semibold">{group.name} <small className="text-muted-foreground">（{group.rows.length}）</small></h3>
                   <div className="flex flex-wrap items-center gap-1">
@@ -984,7 +1033,7 @@ export function UserSub() {
                     <Button size="sm" variant="ghost" disabled={nodeUpdating} onClick={()=>setNodeSubset(group.rows.map(n=>n.key),false)}><CircleMinus aria-hidden="true" className="size-4" /> 停用组内显示节点</Button>
                   </div>
                 </header>
-                <div className="divide-y divide-border">{group.rows.map((n) => (
+                <div className="divide-y divide-border">{pageRows.map((n) => (
                 <div
                   key={n.key}
                   className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-sm"
@@ -1025,7 +1074,10 @@ export function UserSub() {
                     {n.topo?.hops?.length ? <Button variant="ghost" size="sm" onClick={event => { nodePathTrigger.current = event.currentTarget; setNodePath(n) }}><Workflow aria-hidden="true" className="size-4" /> 查看链路</Button> : null}
                   </div>
                 </div>
-              ))}</div></section>)}
+              ))}</div>
+                {group.rows.length > NODE_PAGE_SIZE && <Pagination page={current} pageSize={NODE_PAGE_SIZE} total={group.rows.length}
+                  onPageChange={page => setNodePages(old => ({ ...old, [groupKey]: page }))} />}
+              </section>})}
             </div>
           )}
         </CardContent>
@@ -1036,10 +1088,31 @@ export function UserSub() {
           <DialogHeader><DialogTitle>编辑{editProxy?.scope}</DialogTitle>
             <DialogDescription>只修改代理连接凭据，不影响登录账号。修改账号或密码后，已配置的客户端需要更新。</DialogDescription></DialogHeader>
           {editProxy && <form onSubmit={saveProxy} className="space-y-3">
-            <label className="grid gap-1 text-sm">代理用户名<Input value={editProxy.username} onChange={e=>setEditProxy(prev=>prev&&{...prev,username:e.target.value})} required disabled={proxySaving} /></label>
-            <label className="grid gap-1 text-sm">新代理密码<Input type="password" autoComplete="new-password" value={editProxy.password} onChange={e=>setEditProxy(prev=>prev&&{...prev,password:e.target.value})} placeholder={editProxy.priorPassword?'留空保留现有密码':'请输入至少 6 位'} disabled={proxySaving} /></label>
-            <label className="grid gap-1 text-sm">有效期（留空为长期）<Input type="datetime-local" value={editProxy.expires} onChange={e=>setEditProxy(prev=>prev&&{...prev,expires:e.target.value})} disabled={proxySaving} /></label>
-            <DialogFooter><Button variant="outline" disabled={proxySaving} onClick={()=>setEditProxy(null)}>取消</Button><Button type="submit" disabled={proxySaving}>确认保存</Button></DialogFooter>
+            <label className="grid gap-1.5 text-sm">代理用户名<Input value={editProxy.username} onChange={e=>setEditProxy(prev=>prev&&{...prev,username:e.target.value})} required disabled={proxySaving} /></label>
+            <div className="space-y-2">
+              <label className="grid gap-1.5 text-sm">新代理密码
+                <Input type={editProxy.showPassword ? 'text' : 'password'} autoComplete="new-password" value={editProxy.password}
+                  onChange={e=>setEditProxy(prev=>prev&&{...prev,password:e.target.value})}
+                  placeholder={editProxy.priorPassword?'留空保留现有密码':'请输入至少 6 位'} disabled={proxySaving} />
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" size="sm" variant="outline" aria-pressed={editProxy.showPassword} disabled={proxySaving}
+                  onClick={() => setEditProxy(prev => prev && { ...prev, showPassword: !prev.showPassword })}>
+                  {editProxy.showPassword ? '隐藏新密码' : '显示新密码'}
+                </Button>
+                <Button type="button" size="sm" variant="outline" disabled={proxySaving} onClick={generateProxyPassword}>生成密码</Button>
+              </div>
+            </div>
+            <label className="grid gap-1.5 text-sm">有效期
+              <Select disabled={proxySaving} value={editProxy.permanent ? 'permanent' : 'expiry'}
+                onChange={e=>setEditProxy(prev=>prev&&{...prev,permanent:e.target.value==='permanent'})}>
+                <option value="permanent">长期</option><option value="expiry">指定到期时间</option>
+              </Select>
+            </label>
+            {!editProxy.permanent && <label className="grid gap-1.5 text-sm">到期时间
+              <Input type="datetime-local" required value={editProxy.expires} onChange={e=>setEditProxy(prev=>prev&&{...prev,expires:e.target.value})} disabled={proxySaving} />
+            </label>}
+            <DialogFooter><Button type="button" variant="outline" disabled={proxySaving} onClick={()=>setEditProxy(null)}>取消</Button><Button type="submit" disabled={proxySaving}>确认保存</Button></DialogFooter>
           </form>}
         </DialogContent>
       </Dialog>

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Edit3, Plus, Power, Trash2 } from 'lucide-react'
-import { apiDelete, apiList, apiPost, apiPut } from '@/api'
+import { apiDelete, apiGet, apiList, apiPost, apiPut } from '@/api'
 import { formatBytes } from '@/utils/format'
 import { useToast } from '@/contexts/ToastContext'
 import { Card } from '@/components/ui/card'
@@ -91,6 +91,9 @@ export function AdminPackages() {
   const [groups, setGroups] = useState<{ buyers: Array<{ id: number; name: string }> | null; nodes: Array<{ id: number; name: string }> | null }>({ buyers: null, nodes: null })
   const [retireTarget, setRetireTarget] = useState<AdminPackage | null>(null)
   const [retiring, setRetiring] = useState(false)
+  const [retirePreview, setRetirePreview] = useState<{id:number; holders:number} | null>(null)
+  const [retirePreviewError, setRetirePreviewError] = useState('')
+  const retireLock = useRef(false)
   const [deleteTarget, setDeleteTarget] = useState<AdminPackage | null>(null)
 
   const load = async () => {
@@ -195,11 +198,41 @@ export function AdminPackages() {
     }
   }
 
-  const toggleStatus = async (p: AdminPackage) => {
-    const isActive = p.enabled !== false
+  const retireID = retireTarget?.id
+  useEffect(() => {
+    if (retireID == null) return
+    const controller = new AbortController()
+    void apiGet<{holders:number}>(`/api/admin/packages/${retireID}/retire-preview`, { signal:controller.signal })
+      .then(data => {
+        if (controller.signal.aborted) return
+        if (!Number.isSafeInteger(data?.holders) || data.holders < 0) throw new Error('未收到有效持有人数')
+        setRetirePreview({ id:retireID, holders:data.holders })
+      })
+      .catch((error:unknown) => {
+        if (!controller.signal.aborted) setRetirePreviewError(error instanceof Error ? error.message : '无法读取持有人数')
+      })
+    return () => controller.abort()
+  }, [retireID])
+
+  const openRetire = (pkg:AdminPackage) => {
+    setRetirePreview(null)
+    setRetirePreviewError('')
+    setRetireTarget(pkg)
+  }
+  const previewReady = retireID != null && retirePreview?.id === retireID
+
+  const addPriceOption = (requestedDays?:number) => {
+    setOptions(rows => {
+      const days = requestedDays ?? Math.max(0,...rows.map(row => row.days)) + 30
+      if (rows.length >= 8 || rows.some(row => row.days === days)) return rows
+      return [...rows, { days, price_points:Math.max(0,Number(points) || 0), traffic_bytes:Math.round(Math.max(0,Number(trafficGb) || 0) * GiB) }]
+    })
+  }
+
+  const enableProduct = async (p: AdminPackage) => {
     try {
-      await apiPost(`/api/admin/packages/${p.id}/${isActive ? 'retire' : 'enable'}`)
-      toast.success(isActive ? '已下架商品' : '已上架商品')
+      await apiPost(`/api/admin/packages/${p.id}/enable`)
+      toast.success('已上架商品')
       load()
     } catch (e: any) {
       toast.error(e?.message || '切换上下架失败')
@@ -328,7 +361,7 @@ export function AdminPackages() {
                         <Button variant="outline" size="sm" onClick={() => openEdit(pkg)}>
                           <Edit3 className="h-3.5 w-3.5" /> 编辑
                         </Button>
-                        <Button variant="outline" size="sm" onClick={() => isActive ? setRetireTarget(pkg) : toggleStatus(pkg)}>
+                        <Button variant="outline" size="sm" onClick={() => isActive ? openRetire(pkg) : enableProduct(pkg)}>
                           <Power className="h-3.5 w-3.5" /> {isActive ? '下架' : '上架'}
                         </Button>
                         <Button variant="outline" size="icon" className="size-8" disabled={idx === 0 || !!query || statusFilter !== 'all'} onClick={() => reorder(idx, -1)} aria-label="前移"><ArrowUp className="size-3.5" /></Button>
@@ -468,9 +501,14 @@ export function AdminPackages() {
                     </label>}
                   </div>
                 ))}
-                <Button variant="outline" size="sm" disabled={options.length >= 8} onClick={() => setOptions(rows => [...rows, { days: (rows[rows.length - 1]?.days ?? 0) + 30, price_points: Math.max(0, Number(points) || 0), traffic_bytes: Math.round(Math.max(0, Number(trafficGb) || 0) * GiB) }])}>
-                  <Plus className="size-3.5" /> 增加价格档位
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {[30,90,180,365].map(days => <Button key={days} type="button" variant="outline" size="sm"
+                    disabled={options.length >= 8 || options.some(option => option.days === days)}
+                    onClick={() => addPriceOption(days)}>+ {days} 天</Button>)}
+                  <Button variant="outline" size="sm" disabled={options.length >= 8} onClick={() => addPriceOption()}>
+                    <Plus className="size-3.5" /> 增加价格档位
+                  </Button>
+                </div>
               </fieldset>
             )}
           </SheetBody>
@@ -498,11 +536,30 @@ export function AdminPackages() {
         open={!!retireTarget}
         onOpenChange={open => { if (!open && !retiring) setRetireTarget(null) }}
         title={`确认下架「${retireTarget?.name ?? ''}」？`}
-        description="商品将停止出售；订阅商品会按现行规则结算退款并收回剩余权益。请先核对受影响用户。"
+        description={previewReady
+          ? `本次核对有 ${retirePreview!.holders} 位持有人。商品将停止出售，符合规则的订单将按比例退款并收回剩余权益；已退款和回收的操作不可撤销。`
+          : retirePreviewError ? `持有人数读取失败：${retirePreviewError}。请取消后重试。` : '正在核对真实持有人数…'}
         confirmText="确认下架"
         destructive
         loading={retiring}
-        onConfirm={async () => { if (!retireTarget || retiring) return; setRetiring(true); await toggleStatus(retireTarget); setRetiring(false); setRetireTarget(null) }}
+        confirmDisabled={!previewReady}
+        onConfirm={async () => {
+          if (!retireTarget || !previewReady || retireLock.current) return
+          retireLock.current = true
+          setRetiring(true)
+          try {
+            await apiPost(`/api/admin/packages/${retireTarget.id}/retire`, { expected_holders: retirePreview!.holders })
+            toast.success('已下架商品')
+            setRetireTarget(null)
+            void load()
+          } catch (e:unknown) {
+            setRetirePreview(null)
+            setRetirePreviewError(e instanceof Error ? e.message : '未能完成下架，请刷新后核对商品状态')
+          } finally {
+            retireLock.current = false
+            setRetiring(false)
+          }
+        }}
       />
     </div>
   )
