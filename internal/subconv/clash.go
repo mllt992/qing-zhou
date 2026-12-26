@@ -149,6 +149,9 @@ func clashWithProfile(proxies []*Proxy, template string, profile RoutingProfile,
 	} else if opt.Overlay != nil && opt.Overlay.NeedsMainlandDNS() {
 		applyClashMainlandDNS(doc)
 	}
+	if profile != ProfileProxyAll {
+		applyClashDomainDNS(doc, domainPolicies(opt.Overlay, len(sg.ai) > 0))
+	}
 	if len(sg.ai) > 0 && !templateGroupsOnly {
 		injectClashAIRoute(doc)
 	}

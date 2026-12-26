@@ -137,6 +137,9 @@ func singboxWithProfile(proxies []*Proxy, template string, profile RoutingProfil
 		}
 		ensureSingboxLocalResolver(doc, route)
 	}
+	if profile != ProfileProxyAll {
+		applySingboxDomainDNS(doc, domainPolicies(opt.Overlay, len(sg.ai) > 0))
+	}
 	if len(sg.ai) > 0 {
 		injectSingboxAIRoute(doc)
 	}
