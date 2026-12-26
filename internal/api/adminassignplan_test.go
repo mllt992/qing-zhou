@@ -2,16 +2,88 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"qingzhou/internal/sbctl"
+	"qingzhou/internal/singbox"
 	"qingzhou/internal/store"
 )
+
+type grantTestApplier struct{ calls atomic.Int32 }
+
+func (m *grantTestApplier) Apply([]byte) error {
+	m.calls.Add(1)
+	return errors.New("test node unavailable")
+}
+
+func TestFirstGrantDefersApplyUntilAfterCommit(t *testing.T) {
+	for _, entry := range []string{"admin", "mcp"} {
+		t.Run(entry, func(t *testing.T) {
+			a, st := newResetSubAPI(t)
+			if err := st.SetSettingBool(store.ManageLocalSingbox, true); err != nil {
+				t.Fatal(err)
+			}
+			mgr := &grantTestApplier{}
+			a.SetSbController(sbctl.New(st, mgr, nil, singbox.DefaultBaseConfig, ""))
+			admin, err := st.CreateUser(store.NewUser{Username: "root", PasswordHash: "x", Role: "admin"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			uid, err := st.CreateUser(store.NewUser{Username: "newuser", PasswordHash: "x", Role: "user"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pkg, err := st.CreatePackage(store.Package{Type: "plan", Name: "月付", TrafficBytes: 100 << 30, DurationDays: 30, Stock: -1, Enabled: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if entry == "admin" {
+				if w := assignPlan(a, admin, uid, pkg); w.Code != http.StatusOK {
+					t.Fatalf("first grant: %d %s", w.Code, w.Body.String())
+				}
+			} else if _, err := a.mcpAssignPlanInternal(admin, uid, pkg, 0); err != nil {
+				t.Fatal(err)
+			}
+			// The node fault must be observable separately from the grant.
+			deadline := time.Now().Add(10 * time.Second)
+			for a.sbctl.SyncStatuses()[sbctl.AllTarget].State != "failed" {
+				if time.Now().After(deadline) {
+					t.Fatalf("missing failed sync status: %+v", a.sbctl.SyncStatuses())
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if mgr.calls.Load() != 1 || a.sbctl.SyncStatuses()[store.LocalNodeID].State != "failed" {
+				t.Fatalf("apply calls=%d status=%+v", mgr.calls.Load(), a.sbctl.SyncStatuses())
+			}
+			user, err := st.UserByID(uid)
+			if err != nil || user == nil || !user.ClientID.Valid {
+				t.Fatalf("missing proxy identity: %v", err)
+			}
+			buckets, err := st.ListBuckets(uid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			count := 0
+			for _, b := range buckets {
+				if b.Kind == "plan" && b.PackageID == pkg {
+					count++
+				}
+			}
+			if count != 1 {
+				t.Fatalf("got %d granted plans, want one", count)
+			}
+		})
+	}
+}
 
 // assignPlan posts to the admin assign-plan handler with the target in the path
 // and the operator's identity in context. Body is built here because the shared
@@ -43,8 +115,7 @@ func TestAdminAssignPlan_AdminTargetIsAllowed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Pre-provision: the handler would otherwise call provisionClient, which needs
-	// a live sing-box controller this harness does not have.
+	// Pre-provision because this harness has no sing-box controller.
 	if err := st.SetUserClient(admin, 0, "qz_root", "uuid", "secret"); err != nil {
 		t.Fatal(err)
 	}

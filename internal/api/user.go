@@ -198,6 +198,15 @@ func (a *API) handleRegister(w http.ResponseWriter, r *http.Request) {
 // credentials, seeds the user's traffic-pool bucket, then rebuilds the sing-box
 // config so the client goes live.
 func (a *API) provisionClient(u *store.User) error {
+	if err := a.prepareClientIdentity(u); err != nil {
+		return err
+	}
+	return a.sbRebuild()
+}
+
+// prepareClientIdentity persists credentials and buckets without applying an
+// intermediate config. Plan grants schedule one rebuild after the grant commits.
+func (a *API) prepareClientIdentity(u *store.User) error {
 	if a.sbctl == nil {
 		return errSingboxNotEnabled
 	}
@@ -232,10 +241,7 @@ func (a *API) provisionClient(u *store.User) error {
 	if expiryDays > 0 {
 		expiry = time.Now().Unix() + expiryDays*86400
 	}
-	if err := a.st.EnsureWelcomeBucket(u.ID, u.Username, traffic, expiry); err != nil {
-		return err
-	}
-	return a.sbRebuild()
+	return a.st.EnsureWelcomeBucket(u.ID, u.Username, traffic, expiry)
 }
 
 func userClientName(username string) string { return "qz_" + username }

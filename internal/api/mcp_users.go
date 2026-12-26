@@ -664,10 +664,9 @@ func (a *API) mcpAssignPlanInternal(operatorID, userID, packageID, durationDays 
 		return nil, errors.New("套餐不存在")
 	}
 	if !u.ClientID.Valid && a.sbctl != nil {
-		if err := a.provisionClient(u); err != nil {
+		if err := a.prepareClientIdentity(u); err != nil {
 			return nil, fmt.Errorf("开通节点凭据失败: %w", err)
 		}
-		u, _ = a.st.UserByID(userID)
 	}
 	if _, err := a.st.AssignPackageDuration(userID, pkg, durationDays, operatorID, a.syncEntitlement); err != nil {
 		return nil, err

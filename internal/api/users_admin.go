@@ -530,13 +530,13 @@ func (a *API) handleAdminAssignPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Ensure the user has a proxy identity before granting a plan.
+	// An unprovisioned user needs credentials, but a fleet-wide rebuild
+	// before the grant would block this request on unrelated node failures.
 	if !u.ClientID.Valid {
-		if err := a.provisionClient(u); err != nil {
+		if err := a.prepareClientIdentity(u); err != nil {
 			fail(w, http.StatusBadGateway, "开通节点失败："+err.Error())
 			return
 		}
-		u, _ = a.st.UserByID(id) // refetch with the new client id
 	}
 
 	operatorID, _ := r.Context().Value(ctxUserID).(int64)
