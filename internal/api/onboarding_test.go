@@ -42,6 +42,9 @@ func TestOnboardingFreshInstallAndConfiguredLocalNode(t *testing.T) {
 	if err := st.SetSetting("public_base", "https://panel.example"); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.SetSettingBool(store.ManageLocalSingbox, true); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.SetNodeSingbox(store.LocalNodeID, sbver.Info{Version: "1.14.2", HasV2RayAPI: true}); err != nil {
 		t.Fatal(err)
 	}

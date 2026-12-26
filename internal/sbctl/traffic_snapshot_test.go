@@ -58,6 +58,9 @@ func snapshotController(t *testing.T) (*Controller, *store.Store, int64, *store.
 	if err = st.Migrate(); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.SetSettingBool(store.ManageLocalSingbox, true); err != nil {
+		t.Fatal(err)
+	}
 	uid, err := st.CreateUser(store.NewUser{Username: "snapshot", PasswordHash: "x"})
 	if err != nil {
 		t.Fatal(err)

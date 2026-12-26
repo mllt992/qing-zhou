@@ -456,6 +456,7 @@ func (a *API) Router() http.Handler {
 		ar.Delete("/api/admin/backups/{id}", a.handleAdminDeleteRemoteBackup)
 		// Which sing-box each node runs, plus a per-node reinstall.
 		ar.Get("/api/admin/nodes/singbox", a.handleAdminNodeVersions)
+		ar.Put("/api/admin/nodes/singbox/local", a.handleLocalSingboxManagement)
 		ar.Post("/api/admin/nodes/singbox/refresh", a.handleAdminNodeVersionRefresh)
 		ar.Post("/api/admin/nodes/{id}/singbox/upgrade", a.handleAdminNodeSingboxUpgrade)
 		ar.Get("/api/admin/update/check", a.handleUpdateCheck)

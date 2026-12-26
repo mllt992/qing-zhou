@@ -53,7 +53,7 @@ func (a *API) handleAdminOnboarding(w http.ResponseWriter, r *http.Request) {
 			localUsed = true
 		}
 	}
-	if localUsed || (len(active) == 0 && observed[store.LocalNodeID] != nil) {
+	if a.st.LocalSingboxManaged() && (localUsed || (len(active) == 0 && observed[store.LocalNodeID] != nil)) {
 		active[store.LocalNodeID] = store.LocalNodeName
 	}
 	ids := make([]int64, 0, len(active))

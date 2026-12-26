@@ -74,6 +74,7 @@ var clearableSecrets = map[string]bool{
 // panel's uid, which on a typical deployment is root. It stays overridable via
 // QZ_UPDATE_REPO, which requires host access the attacker doesn't have.
 var immutableSettings = map[string]bool{
+	store.ManageLocalSingbox:      true, // local management requires explicit confirmation
 	"relay_link_metering":         true, // explicit staged-rollout confirmation endpoint
 	"relay_user_metering":         true, // per-user identities use the same explicit boundary
 	"traffic_cumulative_metering": true, // counter mode requires a controlled boundary

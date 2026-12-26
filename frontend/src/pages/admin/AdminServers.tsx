@@ -153,7 +153,7 @@ const tcpReasons: Record<string, string> = {
   timeout: '面板连接超时',
 }
 const tcpKey = (s: ServerItem) => [s.host, s.updated_at, s.enabled].join('|')
-type VersionReport = { nodes?: NodeVersion[]; min_supported?: string; current_release_version?: string }
+type VersionReport = { local_managed?: boolean; nodes?: NodeVersion[]; min_supported?: string; current_release_version?: string }
 type DNSDraft = { s: ServerItem; domain: string; domain_v6: string; sync_v4: boolean; sync_v6: boolean }
 type RelayView = { enabled: boolean; per_user_enabled: boolean; cumulative_enabled: boolean }
 type MonitoringSummary = { total_servers?: number; online?: number; offline?: number; alerts_unread?: number; summary?: { total_mem_used?: number; total_mem_total?: number; total_disk_used?: number; total_disk_total?: number } }
@@ -187,6 +187,7 @@ export function AdminServers() {
   const [calibration, setCalibration] = useState('')
   const [calibrationConfirm, setCalibrationConfirm] = useState(false)
   const [confirmAlerts, setConfirmAlerts] = useState(false)
+  const [localTarget, setLocalTarget] = useState<boolean | null>(null)
   const [confirmBusy, setConfirmBusy] = useState(false)
   const [updateKind,setUpdateKind] = useState<MachineUpdateKind>('core')
   const [updateConfirm,setUpdateConfirm] = useState<{kind:MachineUpdateKind;rows:ServerItem[]} | null>(null)
@@ -553,6 +554,23 @@ export function AdminServers() {
   }
   const versionFor = (id: number) => versions?.nodes?.find((v) => v.server_id === id)
   const localVersion = versionFor(0)
+  const localManaged = versions?.local_managed
+  async function changeLocalManagement() {
+    if (localTarget === null || confirmBusy) return
+    setConfirmBusy(true)
+    try {
+      const result = await apiPut<VersionReport>('/api/admin/nodes/singbox/local', { enabled: localTarget, confirm: true })
+      if (result?.local_managed !== localTarget) throw new Error('请刷新核对本机托管状态')
+      setVersions(previous => ({ ...previous, local_managed: localTarget }))
+      setLocalTarget(null)
+      toast.success(localTarget ? '已开启托管，正在检测并下发配置。' : '已关闭托管，本机服务仍可能运行。')
+      void load()
+    } catch (e: any) {
+      toast.error(e?.message || '保存本机托管状态失败')
+    } finally {
+      setConfirmBusy(false)
+    }
+  }
   const saveOrder = async (i: number, delta: number) => {
     const to = i + delta
     if (to < 0 || to >= servers.length) return
@@ -848,7 +866,26 @@ export function AdminServers() {
               })}
             </div>
           )}
-          {localVersion && <article className="sv88-local mt-3"><div><h3>{localVersion.name}<Badge variant="outline">本机</Badge></h3><small>{localVersion.version || '暂无版本记录'}{localVersion.checked_at ? ' · 检查于 ' + fmtDateTime(localVersion.checked_at) : ''}</small></div><div className="flex items-center gap-2"><Button size="sm" variant="outline" onClick={() => navigate('/admin/monitor/0')}>本机监控</Button><Button size="sm" variant="outline" disabled={updateBusy || localVersion.upgradable === false || localVersion.upgrading} onClick={() => setConfirmOp({ s: { id: 0, name: localVersion.name, host: '' }, kind: 'upgrade' })}>托管升级内核</Button></div></article>}
+          {localVersion && <article className="sv88-local mt-3 flex-wrap gap-3">
+            <div>
+              <h3>{localVersion.name}<Badge variant="outline">{localManaged === false ? '未托管' : '本机'}</Badge></h3>
+              {localManaged === false
+                ? <small>仅采集系统资源，跳过本机内核检测、配置下发和流量采集。</small>
+                : <small>{localVersion.version || '暂无版本记录'}{localVersion.checked_at ? ' · 检查于 ' + fmtDateTime(localVersion.checked_at) : ''}</small>}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {typeof localManaged === 'boolean' && <>
+                <Label htmlFor="manage-local-core">托管本机 sing-box</Label>
+                <Switch id="manage-local-core" checked={localManaged} disabled={confirmBusy || updateBusy || localVersion.upgrading} onCheckedChange={setLocalTarget} />
+              </>}
+              <Button size="sm" variant="outline" onClick={() => navigate('/admin/monitor/0')}>本机监控</Button>
+              <Button size="sm" variant="outline" disabled={localManaged === false || updateBusy || localVersion.upgradable === false || localVersion.upgrading} onClick={() => setConfirmOp({ s: { id: 0, name: localVersion.name, host: '' }, kind: 'upgrade' })}>托管升级内核</Button>
+            </div>
+          </article>}
+          <ConfirmDialog open={localTarget !== null} loading={confirmBusy} onOpenChange={open => { if (!open && !confirmBusy) setLocalTarget(null) }}
+            title={localTarget ? '开启本机 sing-box 托管？' : '关闭本机 sing-box 托管？'}
+            description={localTarget ? '将立即检测本机内核并下发配置，可能重启服务并短暂中断现有连接。' : '将停止本机检测、配置下发和流量采集。入站、订阅和历史记录会保留。已启动的服务仍会运行，旧凭据可能继续有效。'}
+            confirmText={localTarget ? '确认开启' : '确认关闭'} onConfirm={changeLocalManagement} />
         </TabsContent>
 
         <TabsContent value="monitor" className="space-y-4">

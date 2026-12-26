@@ -20,6 +20,9 @@ func TestRelayTopologyGuardPreservesUnrelatedRevocation(t *testing.T) {
 	if err = st.Migrate(); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.SetSettingBool(store.ManageLocalSingbox, true); err != nil {
+		t.Fatal(err)
+	}
 	st.SetSecretKey([]byte("synthetic-controller-rollout-key"))
 	// Three machines carry the route; a fourth unrelated node plus the panel
 	// detect accidentally broad invalidation when one customer's access changes.

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -92,7 +93,8 @@ func (a *API) handleAdminNodeVersions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	jobs := a.upgradeSnapshot()
-	local := viewFor(store.LocalNodeID, "面板本机", "", true, true, observed, jobs)
+	managed := a.st.LocalSingboxManaged()
+	local := viewFor(store.LocalNodeID, "面板本机", "", true, managed, observed, jobs)
 	local.Upgradable = local.Upgradable && a.defaultManagedLocalTarget()
 	rows := []nodeVersionView{local}
 	_, releaseErr := managedUpgradeRelease()
@@ -105,7 +107,7 @@ func (a *API) handleAdminNodeVersions(w http.ResponseWriter, r *http.Request) {
 		rows = append(rows, v)
 	}
 	ok(w, J{
-		"nodes": rows,
+		"nodes": rows, "local_managed": managed,
 		// Stated rather than hardcoded in the UI so the two cannot drift.
 		"min_supported":           sbver.MinSupported,
 		"vision_fixed_version":    sbver.VisionFramingFixVersion,
@@ -120,7 +122,7 @@ func viewFor(id int64, name, host string, local, enabled bool, observed map[int6
 	v := nodeVersionView{ServerID: id, Name: name, Host: host, Local: local, Enabled: enabled}
 	if local {
 		// The local upgrade shells out to bash; the install script is Linux-only.
-		v.Upgradable = runtimeIsLinux()
+		v.Upgradable = enabled && runtimeIsLinux()
 	}
 	if n := observed[id]; n != nil {
 		v.Version, v.Raw, v.HasV2RayAPI = n.Version, n.Raw, n.HasV2RayAPI
@@ -175,6 +177,13 @@ func (a *API) upgradeSnapshot() map[int64]nodeUpgradeJob {
 // reinstall is already running there. Two concurrent runs of the install script
 // on one machine would race over the same binary and unit file.
 func (a *API) claimUpgrade(id int64) bool {
+	if id == store.LocalNodeID && a.st != nil {
+		a.settingsMu.Lock()
+		defer a.settingsMu.Unlock()
+		if !a.st.LocalSingboxManaged() {
+			return false
+		}
+	}
 	a.upgradeMu.Lock()
 	defer a.upgradeMu.Unlock()
 	if a.upgradeJobs == nil {
@@ -223,6 +232,10 @@ func (a *API) handleAdminNodeSingboxUpgrade(w http.ResponseWriter, r *http.Reque
 	// a misconfigured server still answers with a real error instead of a job
 	// that fails a minute later somewhere the operator has to go looking.
 	if id == store.LocalNodeID {
+		if !a.st.LocalSingboxManaged() {
+			fail(w, http.StatusConflict, sbctl.ErrLocalUnmanaged.Error())
+			return
+		}
 		if !runtimeIsLinux() {
 			fail(w, http.StatusBadRequest, errLinuxOnly.Error())
 			return
@@ -436,4 +449,36 @@ func trimOutput(s string) string {
 		return "…" + s[len(s)-max:]
 	}
 	return s
+}
+
+func (a *API) handleLocalSingboxManagement(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled *bool `json:"enabled"`
+		Confirm bool  `json:"confirm"`
+	}
+	if json.NewDecoder(r.Body).Decode(&req) != nil || req.Enabled == nil || !req.Confirm {
+		fail(w, 400, "请确认本机 sing-box 托管变更")
+		return
+	}
+	if a.sbctl == nil {
+		fail(w, 503, "sing-box 控制器未初始化")
+		return
+	}
+	a.settingsMu.Lock()
+	defer a.settingsMu.Unlock()
+	enabled := *req.Enabled
+	if a.st.LocalSingboxManaged() != enabled {
+		if a.upgradeSnapshot()[store.LocalNodeID].Running {
+			fail(w, 409, "本机内核正在升级，请稍后再试")
+			return
+		}
+		if err := a.st.SetSettingBool(store.ManageLocalSingbox, enabled); err != nil {
+			fail(w, 500, "保存托管状态失败")
+			return
+		}
+		if enabled {
+			go a.sbctl.StartLocalManagement()
+		}
+	}
+	ok(w, J{"local_managed": enabled})
 }

@@ -177,7 +177,8 @@ func (a *API) registerMCPReadTools(srv *mcp.Server) {
 				"server_id":   store.LocalNodeID,
 				"name":        store.LocalNodeName,
 				"node_host":   a.nodeHost(),
-				"singbox":     viewFor(store.LocalNodeID, store.LocalNodeName, "", true, true, observed, jobs),
+				"local_managed": a.st.LocalSingboxManaged(),
+				"singbox":       viewFor(store.LocalNodeID, store.LocalNodeName, "", true, a.st.LocalSingboxManaged(), observed, jobs),
 				"sync_status": syncStatuses[store.LocalNodeID],
 			},
 			"servers":                 safeServers,
@@ -647,7 +648,7 @@ func (a *API) buildPanelDiagnostics() (J, error) {
 			}
 		}
 	}
-	if hasLocalEnabledInbound || (len(activeMachines) == 0 && observed[store.LocalNodeID] != nil) {
+	if a.st.LocalSingboxManaged() && (hasLocalEnabledInbound || (len(activeMachines) == 0 && observed[store.LocalNodeID] != nil)) {
 		activeMachines[store.LocalNodeID] = store.LocalNodeName
 	}
 	machineIDs := make([]int64, 0, len(activeMachines))

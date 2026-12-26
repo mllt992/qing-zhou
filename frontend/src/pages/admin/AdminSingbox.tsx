@@ -228,6 +228,7 @@ export function AdminSingbox() {
   const [egForm, setEgForm] = useState<Partial<SbEgress>>({})
   const [saving, setSaving] = useState(false)
   const [inOptions, setInOptions] = useState<Record<string, any>>({})
+  const [localManaged, setLocalManaged] = useState<boolean>()
   const [observedVersions, setObservedVersions] = useState<Record<number, string>>({})
   const [realmMinimum, setRealmMinimum] = useState('1.14.0')
 
@@ -241,7 +242,7 @@ export function AdminSingbox() {
       apiList<SbEgress>('/api/admin/sb/egresses'),
       apiList<any>('/api/admin/servers'),
       apiList<any>('/api/admin/certs'),
-      apiGet<{ nodes: { server_id: number; version: string }[]; realm_min_version?: string }>('/api/admin/nodes/singbox'),
+      apiGet<{ local_managed?: boolean; nodes: { server_id: number; version: string }[]; realm_min_version?: string }>('/api/admin/nodes/singbox'),
     ])
     if (revision !== loadEpoch.current) return
     const failed: string[] = []
@@ -256,9 +257,11 @@ export function AdminSingbox() {
     if (cRes.status === 'fulfilled') setCerts(cRes.value)
     else failed.push('证书中心')
     if (versionRes.status === 'fulfilled') {
+      setLocalManaged(versionRes.value?.local_managed)
       setObservedVersions(Object.fromEntries((versionRes.value?.nodes || []).map(n => [n.server_id, n.version])))
       setRealmMinimum(versionRes.value?.realm_min_version || '1.14.0')
     } else {
+      setLocalManaged(undefined)
       setObservedVersions({})
       failed.push('节点版本')
     }
@@ -339,7 +342,8 @@ export function AdminSingbox() {
   }
 
   const [inboundConflict,setInboundConflict]=useState(false)
-  const openInboundDrawer = (item?: SbInbound, groupServer = 0) => {
+  const preferredServer = inboundScope ?? (localManaged === false ? servers.find(s => s.id > 0 && s.enabled !== false)?.id : undefined) ?? 0
+  const openInboundDrawer = (item?: SbInbound, groupServer = preferredServer) => {
     setInboundConflict(false)
     setChainSource(null);setChainLanding(null);setChainReview(false)
     setInOptions(item ? inboundOptions(item.options) : { flow: 'xtls-rprx-vision' })
@@ -672,7 +676,7 @@ export function AdminSingbox() {
   }
 
   const serverMap = new Map(servers.map((s) => [s.id, s.name]))
-  const inboundServerName = (id: number) => id === 0 ? '面板本机' : serverMap.get(id) || `服务器 #${id}（未找到配置）`
+  const inboundServerName = (id: number) => id === 0 ? (localManaged === false ? '面板本机（未托管）' : '面板本机') : serverMap.get(id) || `服务器 #${id}（未找到配置）`
   const tlsMap = new Map(tlsList.map((t) => [t.id, t.name]))
   const egressMap = new Map(egresses.map((e) => [e.id, e]))
 
@@ -861,7 +865,7 @@ export function AdminSingbox() {
             </div>
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               {selectedIds.length > 0 && <><Button variant="ghost" onClick={()=>setSelectedIds([])}>清除选择</Button><DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline">批量操作（{selectedIds.length}）</Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={()=>askBatch('enable',selectedIds)}>批量启用</DropdownMenuItem><DropdownMenuItem onSelect={()=>askBatch('disable',selectedIds)}>批量停用</DropdownMenuItem><DropdownMenuSeparator/><DropdownMenuItem onSelect={()=>askBatch('remove',selectedIds)}>批量删除</DropdownMenuItem></DropdownMenuContent></DropdownMenu></>}
-              <Button onClick={() => openInboundDrawer(undefined,inboundScope??0)}>
+              <Button onClick={() => openInboundDrawer()}>
                 <Plus className="h-3.5 w-3.5" /> 新建入站
               </Button>
             </div>
@@ -871,7 +875,7 @@ export function AdminSingbox() {
             <EmptyState
               title={inbounds.length ? "没有符合条件的入站" : "暂无入站配置"}
               action={
-                <Button size="sm" onClick={() => openInboundDrawer(undefined,inboundScope??0)}>
+                <Button size="sm" onClick={() => openInboundDrawer()}>
                   <Plus className="h-3.5 w-3.5" /> 新建入站
                 </Button>
               }
@@ -1040,7 +1044,7 @@ export function AdminSingbox() {
                 return <section key={id} aria-label={inboundServerName(id)} className="space-y-2 rounded-lg border border-border p-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="flex flex-wrap items-center gap-2 text-sm font-semibold">{inboundServerName(id)}<Badge variant="outline">{id===0?'本机':'远程'}</Badge><small className="text-muted-foreground">{entries.length} 条链路{sync?.state==='failed'?' · 下发失败':sync?.state==='ok'?' · 已同步':sync?.state==='pending'?' · 待下发':sync?.state==='running'?' · 下发中':''}</small></h3>
-                    {(id===0||serverMap.has(id))&&<Button size="sm" variant="outline" aria-label={`重新下发 ${inboundServerName(id)}`} disabled={resyncBusy||sync?.state==='running'||sync?.state==='pending'} onClick={()=>setResyncTarget(id)}>重新下发</Button>}
+                    {(id===0||serverMap.has(id))&&<Button size="sm" variant="outline" aria-label={`重新下发 ${inboundServerName(id)}`} disabled={(id===0&&localManaged===false)||resyncBusy||sync?.state==='running'||sync?.state==='pending'} onClick={()=>setResyncTarget(id)}>重新下发</Button>}
                   </div>
                   {entries.map(item=>{
                     const {labels,active}=trace(item)
@@ -1061,6 +1065,7 @@ export function AdminSingbox() {
             {syncUnavailable&&<p role="alert" className="text-xs text-muted-foreground">读取同步状态失败，下方保留上次结果。</p>}
             <ul className="grid gap-2 text-sm sm:grid-cols-2">
               {[{id:0,name:'面板本机'},...servers].map(server=>{
+                if (server.id === 0 && localManaged === false) return <li key={0} className="flex justify-between gap-2 rounded border px-3 py-2"><span>面板本机</span><span>未托管</span></li>
                 const sync=syncState[String(server.id)]
                 const state=sync?.state
                 return <li key={server.id} className="flex justify-between gap-2 rounded border px-3 py-2"><span>{server.name}</span><span className="text-right">{state==='pending'?'待下发':state==='running'?'下发中':state==='ok'?'已同步':state==='failed'?'下发失败':syncBusy?'正在读取…':'暂无同步记录'}{sync?.at ? <time className="block text-xs text-muted-foreground" dateTime={new Date(sync.at*1000).toISOString()}>{new Date(sync.at*1000).toLocaleString('zh-CN')}</time>:null}</span></li>
@@ -1128,7 +1133,8 @@ export function AdminSingbox() {
                 <RefreshCw className="h-3.5 w-3.5" /> 重新生成
               </Button>
             </div>
-            {previewCheck&&<div role="status" className="space-y-1 text-sm"><p>{previewCheck.stage==='no-binary'?'只完成结构检查，未执行 sing-box 校验。':previewCheck.ok?'所选服务器配置校验通过。':'所选服务器配置未通过校验。'}</p>{previewCheck.warnings?.map((warning,i)=><p key={i}>{warning}</p>)}</div>}
+            {localManaged === false && <p className="text-sm text-muted-foreground">本机未托管，仅检查配置结构，不执行 sing-box 校验。</p>}
+            {previewCheck&&<div role="status" className="space-y-1 text-sm"><p>{previewCheck.stage==='no-binary'||previewCheck.stage==='unmanaged'?'只完成结构检查，未执行 sing-box 校验。':previewCheck.ok?'所选服务器配置校验通过。':'所选服务器配置未通过校验。'}</p>{previewCheck.warnings?.map((warning,i)=><p key={i}>{warning}</p>)}</div>}
             <p className="text-xs text-muted-foreground">用于查看配置结构，凭据和密钥字段已隐藏。</p>
             <pre className="max-h-[65dvh] overflow-auto rounded-md bg-muted p-3 font-mono text-xs leading-relaxed">
               {previewJson}

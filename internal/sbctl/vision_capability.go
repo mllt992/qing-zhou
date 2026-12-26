@@ -90,6 +90,10 @@ func (c *Controller) prepareVisionCapabilities() error {
 	nodes := make(map[int64]*store.Server, len(ids))
 	failures := map[int64]error{}
 	for _, id := range ids {
+		if id == store.LocalNodeID && !c.LocalManaged() {
+			failures[id] = ErrLocalUnmanaged
+			continue
+		}
 		var sv *store.Server
 		var err error
 		if id != store.LocalNodeID {

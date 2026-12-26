@@ -404,6 +404,9 @@ func resolveSingBoxBin(configured string) (string, error) {
 // implement just that), so the richer answer is taken when the real manager is
 // behind the interface.
 func (c *Controller) applyPanel(cfg []byte) (bool, error) {
+	if !c.LocalManaged() {
+		return false, ErrLocalUnmanaged
+	}
 	return c.applyWithRelayNamespace(context.Background(), store.LocalNodeID, nil, cfg, func(force bool) (bool, error) {
 		return c.applyPanelRaw(cfg, force)
 	})
@@ -699,57 +702,60 @@ func (c *Controller) rebuild(periodic, forceHealth bool) error {
 	// and shares this file is a second writer, and the two only coexist while
 	// they generate the same bytes.
 	var panelCfg []byte
-	if err := c.visionBlocked[store.LocalNodeID]; err != nil {
-		record(store.LocalNodeID, err)
-	} else if cfg, err := c.st.BuildSingboxConfig(c.baseConfig, c.v2rayListen, byTag); err != nil {
-		lastErr = fmt.Errorf("local build config: %w", err)
-		log.Printf("sbctl: local rebuild error: %v", err)
-		record(0, lastErr)
-	} else {
-		cfg, note, qerr := c.stabilizeCertPaths(store.LocalNodeID, nil, cfg, func() ([]byte, error) {
-			return c.st.BuildSingboxConfig(c.baseConfig, c.v2rayListen, byTag)
-		})
-		if qerr != nil {
-			lastErr = fmt.Errorf("local cert path: %w", qerr)
-			log.Printf("sbctl: local cert path: %v", qerr)
-			record(store.LocalNodeID, lastErr)
-			cfg = nil
-		} else {
-			setNote(store.LocalNodeID, note)
-		}
-		panelCfg = cfg
-		if cfg == nil {
-			// recorded above
-		} else if err := c.periodicCircuitError(periodic, store.LocalNodeID); err != nil {
-			lastErr = err
+	if c.LocalManaged() {
+		if err := c.visionBlocked[store.LocalNodeID]; err != nil {
 			record(store.LocalNodeID, err)
-		} else if !c.desiredNeedsApply(store.LocalNodeID, cfg, forceHealth) {
-			// Cached desired bytes are not a fresh health result. Preserve the
-			// previous verified status, especially a failed full reconciliation.
-		} else if !c.periodicRejectedConfig(store.LocalNodeID, cfg, periodic) {
-			restarted, applyErr := c.applyPanel(cfg)
-			c.rememberRejectedConfig(store.LocalNodeID, cfg, applyErr)
-			opened := false
-			if restarted {
-				opened, _ = c.notifyRestart(periodic, store.LocalNodeID, store.LocalNodeName)
-			}
-			if applyErr != nil {
-				lastErr = fmt.Errorf("local apply: %w", applyErr)
-				if opened {
-					lastErr = errors.Join(lastErr, circuitOpenError(c.currentRestartPolicy()))
-				}
-				log.Printf("sbctl: local apply error: %v", lastErr)
+		} else if cfg, err := c.st.BuildSingboxConfig(c.baseConfig, c.v2rayListen, byTag); err != nil {
+			lastErr = fmt.Errorf("local build config: %w", err)
+			log.Printf("sbctl: local rebuild error: %v", err)
+			record(0, lastErr)
+		} else {
+			cfg, note, qerr := c.stabilizeCertPaths(store.LocalNodeID, nil, cfg, func() ([]byte, error) {
+				return c.st.BuildSingboxConfig(c.baseConfig, c.v2rayListen, byTag)
+			})
+			if qerr != nil {
+				lastErr = fmt.Errorf("local cert path: %w", qerr)
+				log.Printf("sbctl: local cert path: %v", qerr)
 				record(store.LocalNodeID, lastErr)
+				cfg = nil
 			} else {
-				c.rememberDesired(store.LocalNodeID, cfg)
-				if opened {
-					lastErr = circuitOpenError(c.currentRestartPolicy())
+				setNote(store.LocalNodeID, note)
+			}
+			panelCfg = cfg
+			if cfg == nil {
+				// recorded above
+			} else if err := c.periodicCircuitError(periodic, store.LocalNodeID); err != nil {
+				lastErr = err
+				record(store.LocalNodeID, err)
+			} else if !c.desiredNeedsApply(store.LocalNodeID, cfg, forceHealth) {
+				// Cached desired bytes are not a fresh health result. Preserve the
+				// previous verified status, especially a failed full reconciliation.
+			} else if !c.periodicRejectedConfig(store.LocalNodeID, cfg, periodic) {
+				restarted, applyErr := c.applyPanel(cfg)
+				c.rememberRejectedConfig(store.LocalNodeID, cfg, applyErr)
+				opened := false
+				if restarted {
+					opened, _ = c.notifyRestart(periodic, store.LocalNodeID, store.LocalNodeName)
+				}
+				if applyErr != nil {
+					lastErr = fmt.Errorf("local apply: %w", applyErr)
+					if opened {
+						lastErr = errors.Join(lastErr, circuitOpenError(c.currentRestartPolicy()))
+					}
+					log.Printf("sbctl: local apply error: %v", lastErr)
 					record(store.LocalNodeID, lastErr)
 				} else {
-					record(store.LocalNodeID, nil)
+					c.rememberDesired(store.LocalNodeID, cfg)
+					if opened {
+						lastErr = circuitOpenError(c.currentRestartPolicy())
+						record(store.LocalNodeID, lastErr)
+					} else {
+						record(store.LocalNodeID, nil)
+					}
 				}
 			}
 		}
+
 	}
 
 	// Apply to each enabled server. Servers whose host is the local machine
@@ -905,6 +911,9 @@ func (c *Controller) RebuildServer(serverID int64) error {
 }
 
 func (c *Controller) rebuildServer(serverID int64, allowFullRebuild bool) error {
+	if serverID == store.LocalNodeID && !c.LocalManaged() {
+		return ErrLocalUnmanaged
+	}
 	if metering, ok := c.st.(relayMeteringStore); ok && metering.RelayMeteringEnabled() {
 		if !allowFullRebuild {
 			return ErrSingleServerRetryScope
@@ -1045,23 +1054,26 @@ func (c *Controller) CollectStats(ctx context.Context) (int, error) {
 		}
 	}
 	sources := map[int64]map[string]store.UsageDelta{}
-	if _, ok := c.st.(trafficJournal); ok {
-		fetch, capable := c.stats.(snapshotFetcher)
-		if !capable {
-			fetch = legacySnapshotFetcher{c.stats}
-		}
-		n, err := c.collectTrafficSnapshot(ctx, store.LocalNodeID, nil, fetch)
-		applied += n
-		if err != nil {
+	if c.LocalManaged() {
+		if _, ok := c.st.(trafficJournal); ok {
+			fetch, capable := c.stats.(snapshotFetcher)
+			if !capable {
+				fetch = legacySnapshotFetcher{c.stats}
+			}
+			n, err := c.collectTrafficSnapshot(ctx, store.LocalNodeID, nil, fetch)
+			applied += n
+			if err != nil {
+				errs = append(errs, fmt.Errorf("local stats: %w", err))
+				c.recordTrafficFailure(store.LocalNodeID, "unavailable")
+			}
+		} else if m, err := c.stats.QueryUserTraffic(ctx); err != nil {
 			errs = append(errs, fmt.Errorf("local stats: %w", err))
 			c.recordTrafficFailure(store.LocalNodeID, "unavailable")
+		} else {
+			sources[store.LocalNodeID] = trafficDeltas(m)
 		}
-	} else if m, err := c.stats.QueryUserTraffic(ctx); err != nil {
-		errs = append(errs, fmt.Errorf("local stats: %w", err))
-		c.recordTrafficFailure(store.LocalNodeID, "unavailable")
-	} else {
-		sources[store.LocalNodeID] = trafficDeltas(m)
 	}
+
 	for _, rm := range c.remoteStats(ctx) {
 		applied += rm.applied
 		if rm.err != nil {

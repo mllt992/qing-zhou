@@ -61,7 +61,24 @@ func (c *Controller) syncEpochLocked() string {
 
 // ScheduleRebuildServer queues a rebuild of one server (0 = local panel) and
 // returns immediately.
-func (c *Controller) ScheduleRebuildServer(serverID int64) { c.schedule(serverID) }
+func (c *Controller) ScheduleRebuildServer(serverID int64) {
+	if serverID != 0 || c.LocalManaged() {
+		c.schedule(serverID)
+	}
+}
+
+var ErrLocalUnmanaged = errors.New("面板本机未托管 sing-box，请先在服务器页开启托管")
+
+func (c *Controller) LocalManaged() bool {
+	settings, ok := c.st.(interface{ LocalSingboxManaged() bool })
+	return !ok || settings.LocalSingboxManaged()
+}
+
+// StartLocalManagement rechecks the binary before applying local configuration.
+func (c *Controller) StartLocalManagement() {
+	c.refreshLocalVersion(true)
+	c.ScheduleRebuildServer(0)
+}
 
 var (
 	ErrSingleServerRetryScope = errors.New("中转链路联动开启，不能单台重试。请到链路拓扑核对影响范围后重新同步。")
@@ -72,6 +89,9 @@ var (
 // it cannot promote a retry to a fleet rebuild even if relay mode changes
 // after the request was accepted.
 func (c *Controller) ScheduleSingleServerRetry(serverID int64) (SyncTicket, error) {
+	if serverID == 0 && !c.LocalManaged() {
+		return SyncTicket{}, ErrLocalUnmanaged
+	}
 	if metering, ok := c.st.(relayMeteringStore); ok && metering.RelayMeteringEnabled() {
 		return SyncTicket{}, ErrSingleServerRetryScope
 	}
@@ -252,10 +272,14 @@ func (c *Controller) status(id int64) SyncStatus {
 // SyncStatuses returns a snapshot of every target's last apply outcome, keyed by
 // server id (0 = local panel, -1 = full rebuild).
 func (c *Controller) SyncStatuses() map[int64]SyncStatus {
+	managed := c.LocalManaged()
 	c.schedMu.Lock()
 	defer c.schedMu.Unlock()
 	out := make(map[int64]SyncStatus, len(c.syncStatus))
 	for k, v := range c.syncStatus {
+		if k == 0 && !managed {
+			continue
+		}
 		out[k] = v
 	}
 	return out

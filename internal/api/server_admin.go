@@ -418,6 +418,10 @@ func (a *API) handleAdminRebuildServer(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusServiceUnavailable, "sing-box 控制器未初始化")
 		return
 	}
+	if id == 0 && !a.st.LocalSingboxManaged() {
+		fail(w, 409, sbctl.ErrLocalUnmanaged.Error())
+		return
+	}
 	if err := a.sbctl.RebuildServer(int64(id)); err != nil {
 		fail(w, http.StatusBadGateway, "重建失败: "+err.Error())
 		return
@@ -435,6 +439,10 @@ func (a *API) handleAdminRetryServerRebuild(w http.ResponseWriter, r *http.Reque
 	}
 	if a.sbctl == nil {
 		fail(w, http.StatusServiceUnavailable, "sing-box 控制器未初始化")
+		return
+	}
+	if id == 0 && !a.st.LocalSingboxManaged() {
+		fail(w, 409, sbctl.ErrLocalUnmanaged.Error())
 		return
 	}
 	if id != store.LocalNodeID {

@@ -155,6 +155,13 @@ END;`)
 			return execLegacyStatement(tx, `ALTER TABLE routing_policies ADD COLUMN creator_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL`)
 		}},
 		{33, "shared_user_routing_library", migrateSharedRoutingLibrary},
+		{34, "local_singbox_management", func(tx *sql.Tx) error {
+			_, err := tx.Exec(`INSERT OR IGNORE INTO settings(key,value)
+                SELECT 'manage_local_singbox', CASE WHEN EXISTS (
+                    SELECT 1 FROM sb_inbounds WHERE server_id=0 AND enabled=1
+                ) THEN '1' ELSE '0' END`)
+			return err
+		}},
 	}
 }
 

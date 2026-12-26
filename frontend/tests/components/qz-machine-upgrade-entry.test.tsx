@@ -40,3 +40,25 @@ it('shows no inline machine checklist and confirms all eligible machines for the
   fireEvent.click(result)
   expect(pane.getByText(/演示乙：状态未确认/)).toBeVisible()
 })
+
+it('requires confirmation before changing local management and keeps monitoring available', async () => {
+  let managed = false
+  api.apiList.mockResolvedValue([])
+  api.apiGet.mockImplementation(async (path: string) => path.endsWith('/singbox')
+    ? {local_managed: managed, nodes: [{server_id: 0, name: '面板本机', upgradable: managed}]}
+    : {})
+  api.apiPut.mockImplementation(async (_, body) => ({ local_managed: managed = body.enabled }))
+  render(<MemoryRouter initialEntries={['/admin/servers']}><AdminServers /></MemoryRouter>)
+  const toggle = await screen.findByLabelText('托管本机 sing-box')
+  expect(screen.getByRole('button', {name: '本机监控'})).toBeEnabled()
+  expect(screen.getByRole('button', {name: '托管升级内核'})).toBeDisabled()
+  fireEvent.click(toggle)
+  expect(api.apiPut).not.toHaveBeenCalled()
+  fireEvent.click(await screen.findByRole('button', {name: '确认开启'}))
+  await waitFor(() => expect(api.apiPut).toHaveBeenCalledWith('/api/admin/nodes/singbox/local', {enabled:true, confirm:true}))
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  fireEvent.click(toggle)
+  expect(await screen.findByText(/旧凭据可能继续有效/)).toBeVisible()
+  fireEvent.click(screen.getByRole('button', {name: '确认关闭'}))
+  await waitFor(() => expect(api.apiPut).toHaveBeenLastCalledWith('/api/admin/nodes/singbox/local', {enabled:false, confirm:true}))
+})

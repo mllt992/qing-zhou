@@ -127,6 +127,13 @@ func (s *Store) setSettingIfAbsent(key, value string) error {
 	return err
 }
 
+const ManageLocalSingbox = "manage_local_singbox"
+
+func (s *Store) LocalSingboxManaged() bool {
+	enabled, err := s.GetSettingBool(ManageLocalSingbox)
+	return err == nil && enabled
+}
+
 func (s *Store) GetSettingBool(key string) (bool, error) {
 	v, err := s.GetSetting(key)
 	return v == "true" || v == "1", err

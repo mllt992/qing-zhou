@@ -284,6 +284,9 @@ func (a *API) registerMCPInfraTools(srv *mcp.Server) {
 	}, "mcp:servers", func(_ context.Context, _ mcpAuthInfo, in mcpServerIDIn) (any, error) {
 		id := in.ServerID
 		if id == store.LocalNodeID {
+			if !a.st.LocalSingboxManaged() {
+				return nil, sbctl.ErrLocalUnmanaged
+			}
 			if !runtimeIsLinux() {
 				return nil, errLinuxOnly
 			}
@@ -316,6 +319,9 @@ func (a *API) registerMCPInfraTools(srv *mcp.Server) {
 		Name:        "resync_singbox",
 		Description: "手动触发单台机器或全部机器的 sing-box 配置重新生成并下发（同时清空订阅缓存）。",
 	}, "mcp:nodes", func(_ context.Context, _ mcpAuthInfo, in mcpResyncIn) (any, error) {
+		if in.ServerID != nil && *in.ServerID == 0 && !a.st.LocalSingboxManaged() {
+			return nil, sbctl.ErrLocalUnmanaged
+		}
 		a.invalidateAllLinks()
 		if a.sbctl == nil {
 			return nil, errors.New("sing-box 控制器未启用")

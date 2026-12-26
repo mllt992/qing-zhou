@@ -1556,6 +1556,10 @@ func (a *API) handleAdminSbResync(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "无效的服务器 ID")
 		return
 	}
+	if *req.ServerID == 0 && !a.st.LocalSingboxManaged() {
+		fail(w, 409, sbctl.ErrLocalUnmanaged.Error())
+		return
+	}
 	a.sbctl.ScheduleRebuildServer(*req.ServerID)
 	ok(w, J{"queued": *req.ServerID})
 }
@@ -2008,6 +2012,14 @@ func (a *API) runSingboxConfigCheck(ctx context.Context, serverID int64) J {
 		return J{"ok": false, "stage": "generate", "output": "生成配置失败：" + err.Error()}
 	}
 
+	if !a.st.LocalSingboxManaged() {
+		result := checkPreview(ctx, serverID, cfg, "")
+		if result["stage"] == "no-binary" {
+			result["stage"] = "unmanaged"
+			result["output"] = "本机未托管，仅检查配置结构，未执行 sing-box check。"
+		}
+		return result
+	}
 	return checkPreview(ctx, serverID, cfg, sbproc.FindSingBoxBin())
 }
 
