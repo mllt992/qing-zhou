@@ -1,3 +1,4 @@
+import { changedFields } from '@/utils/changedFields'
 import { CustomMachineTrafficHistory, MachineProbeHistory } from './MachineProbeHistory'
 import { AdminPortCheck } from '@/components/shared/AdminPortCheck'
 import { chartDateLabel, HeatTimeAxis, TimeChart } from '@/components/shared/ChartAxes'
@@ -167,6 +168,15 @@ const displayBytes = (n?: number) => typeof n === 'number' && Number.isFinite(n)
 const displayRate = (n?: number) => typeof n === 'number' && Number.isFinite(n) ? fmtBytes(n) + '/s' : '—'
 const displayUptime = (n?: number) => typeof n !== 'number' ? '—' : `${Math.floor(n / 86400)} 天 ${Math.floor(n % 86400 / 3600)} 小时`
 
+function serverExtra(s: ServerItem) {
+  return {
+    enabled: s.enabled !== false, use_sudo: s.use_sudo ?? false,
+    host_v6: s.host_v6 || '', domain: s.domain || '', domain_v6: s.domain_v6 || '',
+    ssh_key_path: s.ssh_key_path || '', config_path: s.config_path || '', systemd_unit: s.systemd_unit || '',
+    sing_box_bin: s.sing_box_bin || '', v2ray_listen: s.v2ray_listen || '',
+  }
+}
+
 export function AdminServers() {
   const location = useLocation()
   const navigate = useNavigate()
@@ -184,7 +194,7 @@ export function AdminServers() {
   const [monitorError, setMonitorError] = useState('')
   const [chartError, setChartError] = useState('')
   const [history, setHistory] = useState<TrafficStatus>()
-  const [assets, setAssets] = useState<{ id: number; name: string; local?: boolean; form: AssetsDraft } | null>(null)
+  const [assets, setAssets] = useState<{ id: number; name: string; local?: boolean; original: AssetsDraft; form: AssetsDraft } | null>(null)
   const [assetsSaving, setAssetsSaving] = useState(false)
   const [cycleTarget, setCycleTarget] = useState<{id: number; name: string} | null>(null)
   const [calibration, setCalibration] = useState('')
@@ -452,8 +462,7 @@ export function AdminServers() {
     setFormUser(s.ssh_user || 'root')
     setFormPass('')
     setFormLoc(s.location || '')
-    setFormExtra({ enabled: s.enabled !== false, use_sudo: s.use_sudo ?? false, host_v6: s.host_v6 || '', domain: s.domain || '', domain_v6: s.domain_v6 || '',
-      ssh_key_path: s.ssh_key_path || '', config_path: s.config_path || '', systemd_unit: s.systemd_unit || '', sing_box_bin: s.sing_box_bin || '', v2ray_listen: s.v2ray_listen || '' })
+    setFormExtra(serverExtra(s))
     setDrawerOpen(true)
   }
 
@@ -476,7 +485,15 @@ export function AdminServers() {
       for (const key of ['ssh_key', 'ssh_key_pass', 'sudo_password']) { if (!payload[key]) delete payload[key] }
       if (formPass) payload.ssh_password = formPass
       if (editing) {
-        await apiPut(`/api/admin/servers/${editing.id}`, payload)
+        // Compare normalized inputs with the row captured on open. A background
+        // refresh may have replaced the live list while the drawer was open.
+        const patch = changedFields(payload, {
+          name: editing.name.trim(), host: editing.host.trim(), port: editing.port || 22,
+          ssh_user: editing.ssh_user?.trim() || 'root', location: editing.location?.trim() || '',
+          ...serverExtra(editing),
+        })
+        if (!Object.keys(patch).length) return toast.info('没有需要保存的修改')
+        await apiPut(`/api/admin/servers/${editing.id}`, patch)
         toast.success('服务器资料已更新')
       } else {
         await apiPost('/api/admin/servers', payload)
@@ -499,7 +516,7 @@ export function AdminServers() {
   const offlineCount = summary?.offline
   const openAssets = (m: ServerItem) => {
     setCalibration('')
-    setAssets({ id: m.id, name: m.name, local: m.local, form: {
+    const form: AssetsDraft = {
       provider: m.provider || '', location: m.location || '', spec: m.spec || '', price: m.price ?? 0, notes: m.notes || '',
       expiry_date: m.expiry_date || 0, traffic_limit_bytes: m.traffic_limit_bytes || 0, public_show_traffic: m.public_show_traffic ?? true,
       public_show_price: m.public_show_price ?? true, probe_enabled: m.probe_enabled ?? false,
@@ -507,7 +524,8 @@ export function AdminServers() {
       traffic_accounting_mode: m.traffic_accounting_mode ?? 'sum', traffic_alert_percent: m.traffic_alert_percent || 80,
       expiry_notify_enabled: m.expiry_notify_enabled ?? false, expiry_notify_days: m.expiry_notify_days || 3,
       expiry_notify_mode: m.expiry_notify_mode ?? 'count', expiry_notify_count: m.expiry_notify_count || 1,
-    } })
+    }
+    setAssets({ id: m.id, name: m.name, local: m.local, form, original: form })
   }
   const applyCalibration = async () => {
     if (!assets || assetsSaving) return
@@ -529,8 +547,10 @@ export function AdminServers() {
     if (assets.form.expiry_notify_enabled && !assets.form.expiry_date) return toast.error('启用到期提醒前请先填写到期时间')
     setAssetsSaving(true)
     try {
-      const { probe_enabled, ...form } = assets.form
-      await apiPut(`/api/admin/servers/${assets.id}/monitor`, assets.local ? form : { ...form, probe_enabled })
+      const patch = changedFields(assets.form, assets.original)
+      if (assets.local) delete patch.probe_enabled
+      if (!Object.keys(patch).length) return toast.info('没有需要保存的修改')
+      await apiPut(`/api/admin/servers/${assets.id}/monitor`, patch)
       setAssets(null)
       toast.success('已保存资产')
       void load()

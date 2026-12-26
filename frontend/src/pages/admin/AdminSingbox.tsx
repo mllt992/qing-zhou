@@ -144,6 +144,7 @@ export function AdminSingbox() {
 
   const [tab, setTab] = useState<'inbounds' | 'tls' | 'topology' | 'preview'>('inbounds')
   const [inbounds, setInbounds] = useState<SbInbound[]>([])
+  const lastRepairNotice = useRef('')
   const [tlsList, setTlsList] = useState<SbTls[]>([])
   const [egresses, setEgresses] = useState<SbEgress[]>([])
   const [servers, setServers] = useState<any[]>([])
@@ -264,8 +265,15 @@ export function AdminSingbox() {
     ])
     if (revision !== loadEpoch.current) return
     const failed: string[] = []
-    if (iRes.status === 'fulfilled') setInbounds(iRes.value)
-    else failed.push('入站代理')
+    if (iRes.status === 'fulfilled') {
+      setInbounds(iRes.value)
+      const repairs = iRes.value.filter(item => !item.enabled && item.repair_note?.includes('证书路径'))
+      const key = repairs.map(item => item.id).sort((a, b) => a - b).join(',')
+      if (key && lastRepairNotice.current !== key) {
+        toast.warning(`${repairs.length} 个入站的证书路径不可用，已停用。请核对标有“需修复”的入站。`)
+      }
+      lastRepairNotice.current = key
+    } else failed.push('入站代理')
     if (tRes.status === 'fulfilled') setTlsList(tRes.value)
     else failed.push('TLS 配置')
     if (eRes.status === 'fulfilled') setEgresses(eRes.value)

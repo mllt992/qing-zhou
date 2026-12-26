@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { AdminNodes } from '@/pages/admin/AdminNodes'
 import { AdminCerts } from '@/pages/admin/AdminCerts'
 import { AdminServers } from '@/pages/admin/AdminServers'
+import { safeMachineFailure } from '@/pages/admin/machineFailure'
 
 const api = vi.hoisted(() => ({
   apiGet: vi.fn(), apiList: vi.fn(), apiPost: vi.fn(), apiPut: vi.fn(), apiDelete: vi.fn(), apiGetRaw: vi.fn(),
@@ -198,4 +199,41 @@ it('initializes the same IPv4/IPv6 draft helper from the wizard and does not syn
   expect(form.getByRole('switch',{name:'同步 Cloudflare AAAA 记录'})).not.toBeChecked()
   expect(api.apiPost).not.toHaveBeenCalled()
   expect(api.apiPut).not.toHaveBeenCalled()
+})
+
+it('saves only the changed server field without stale DNS or SSH values', async () => {
+  renderServers('/admin/servers')
+  fireEvent.click(await screen.findByRole('button', { name: '编辑' }))
+  const editor = within(await screen.findByRole('dialog'))
+  fireEvent.change(editor.getByLabelText('地区标签'), { target: { value: '新地区' } })
+  fireEvent.click(editor.getByRole('button', { name: '保存' }))
+  await waitFor(() => expect(api.apiPut).toHaveBeenCalledExactlyOnceWith('/api/admin/servers/9', { location: '新地区' }))
+})
+
+it('does not overwrite probe settings when editing a traffic cycle', async () => {
+  renderServers('/admin/monitor/9')
+  fireEvent.click(await screen.findByRole('button', { name: '编辑资产' }))
+  const editor = within(await screen.findByRole('dialog'))
+  fireEvent.change(editor.getByLabelText('每月流量重置日'), { target: { value: '15' } })
+  fireEvent.click(editor.getByRole('button', { name: '保存资产' }))
+  await waitFor(() => expect(api.apiPut).toHaveBeenCalledExactlyOnceWith('/api/admin/servers/9/monitor', { traffic_reset_day: 15 }))
+})
+
+it('renaming a node preserves group membership, publication switches and the link', async () => {
+  api.apiList.mockImplementation(async (path: string) => path.endsWith('/nodes') ? [{
+    id: 3, name: '旧名', type: 'external', group_ids: [9], enabled: true, protocol: 'trojan', share_link: 'trojan://fixture@test.invalid:443',
+  }] : [])
+  render(<AdminNodes />)
+  fireEvent.click(await screen.findByRole('button', { name: '编辑' }))
+  const editor = within(await screen.findByRole('dialog'))
+  fireEvent.change(editor.getByLabelText('名称'), { target: { value: '新名' } })
+  fireEvent.click(editor.getByRole('button', { name: '保存' }))
+  await waitFor(() => expect(api.apiPut).toHaveBeenCalledExactlyOnceWith('/api/admin/nodes/3', { name: '新名' }))
+})
+
+it('distinguishes missing units and unstable restarts without echoing remote output', () => {
+  const missing = safeMachineFailure('push', 'restart service: Unit private-name.service not found. secret')
+  expect(missing).toContain('找不到')
+  expect(missing).not.toMatch(/secret|private-name/)
+  expect(safeMachineFailure('push', 'restart service: sing-box 未在 10 秒内就绪')).toContain('10 秒')
 })

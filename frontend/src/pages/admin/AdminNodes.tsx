@@ -1,3 +1,4 @@
+import { changedFields } from '@/utils/changedFields'
 import { DisclosureSummary } from '@/components/shared/DisclosureSummary'
 import { useEffect, useState } from 'react'
 import { ArrowDown, ArrowRight, ArrowUp, DownloadCloud, Edit3, GripVertical, Plus, RefreshCw, Trash2 } from 'lucide-react'
@@ -51,6 +52,7 @@ export function AdminNodes() {
   const [reuseGroup,setReuseGroup]=useState<{id:number;name:string}|null>(null)
   const [reuseQuery,setReuseQuery]=useState('')
   const [editor, setEditor] = useState<'group'|'node'|'source'|'import'|null>(null)
+  const [openedForm, setOpenedForm] = useState<Record<string,any>>({})
   const [form, setForm] = useState<Record<string,any>>({})
   const [busy, setBusy] = useState(false)
   const [orderKind, setOrderKind] = useState<'node'|'group'>('node')
@@ -84,7 +86,9 @@ export function AdminNodes() {
   const show = (type:NonNullable<typeof editor>, data?:any) => {
     setEditor(type)
     const group_ids = selectedGroup === 'all' ? [] : [selectedGroup]
-    setForm(data ? {...data, group_ids:data.group_ids||[]} : {name:'', enabled:true, group_ids, type:'self_built',output_v4:true,output_v6:true,sort_order:0})
+    const initial = data ? { ...data, group_ids: data.group_ids || [] } : { name: '', enabled: true, group_ids, type: 'self_built', output_v4: true, output_v6: true, sort_order: 0 }
+    setOpenedForm(initial)
+    setForm(initial)
   }
   const openOrder = (kind: 'node'|'group' = 'node', groupId: number | null = null) => {
     const list = kind === 'group' ? groups : groupId === null ? nodes : nodes.filter(n => groupMatches(n, groupId))
@@ -137,12 +141,27 @@ export function AdminNodes() {
         toast.success(`已导入 ${res.imported} 个节点`)
       } else {
         const path = {group:'/api/admin/node-groups',node:'/api/admin/nodes',source:'/api/admin/node-sources'}[editor]
-        const body = editor==='group' ? {name,description:form.description||'',sort_order:Number(form.sort_order||0)}
-          : editor==='source' ? {name,url:String(form.url||'').trim(),enabled:form.enabled!==false,group_ids:form.group_ids||[]}
-          : {name,type:form.type,remark:form.remark||'',enabled:form.enabled!==false,group_ids:form.group_ids||[],source_id:form.source_id||0,
-            ...(form.type==='self_built'?{protocol:inbounds.find(i=>i.tag===form.inbound_tag)?.type||form.protocol,inbound_tag:form.inbound_tag,route_upstream_inbound_id:form.route_upstream_inbound_id||0,output_v4:form.output_v4!==false,output_v6:form.output_v6!==false}
-            :{protocol:form.protocol||'',share_link:form.share_link||''})}
-        if (form.id) await apiPut(path+'/'+form.id,body);else await apiPost(path,body)
+        const toPayload = (form: Record<string, any>) => {
+          const name = String(form.name || '').trim()
+          if (editor === 'group') return { name, description: form.description || '', sort_order: Number(form.sort_order || 0) }
+          if (editor === 'source') return { name, url: String(form.url || '').trim(), enabled: form.enabled !== false, group_ids: form.group_ids || [] }
+          return {
+            name, type: form.type, remark: form.remark || '', enabled: form.enabled !== false,
+            group_ids: form.group_ids || [], source_id: form.source_id || 0,
+            ...(form.type === 'self_built' ? {
+              protocol: inbounds.find(i => i.tag === form.inbound_tag)?.type || form.protocol,
+              inbound_tag: form.inbound_tag, route_upstream_inbound_id: form.route_upstream_inbound_id || 0,
+              output_v4: form.output_v4 !== false, output_v6: form.output_v6 !== false,
+            } : { protocol: form.protocol || '', share_link: form.share_link || '' }),
+          }
+        }
+        const body = toPayload(form)
+        if (form.id) {
+          // Group editing has a full-replacement API. Node and source PUTs merge missing fields.
+          const patch = editor === 'group' ? body : changedFields(body, toPayload(openedForm))
+          if (!Object.keys(patch).length) return toast.info('没有需要保存的修改')
+          await apiPut(path + '/' + form.id, patch)
+        } else await apiPost(path, body)
         toast.success('已保存')
       }
       setEditor(null)

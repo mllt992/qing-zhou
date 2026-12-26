@@ -64,7 +64,7 @@ func (c *Controller) unreadableCertTags(sv *store.Server, refs []singbox.PathCer
 	return checker.UnreadableCertTags(ctx, SSHConfigFor(sv), refs)
 }
 
-// certPairUnreadable reports only files that are definitely absent or empty.
+// certPairUnreadable reports paths that are absent, empty, or not files.
 // A permission error or an unparsable pair is NOT grounds to disable an
 // inbound: the panel may run as a different user than sing-box and be unable
 // to read files sing-box loads fine, and disabling would cut live users off.
@@ -82,7 +82,7 @@ func certPairUnreadable(certPath, keyPath string) bool {
 			}
 			continue
 		}
-		if st.Size() == 0 {
+		if !st.Mode().IsRegular() || st.Size() == 0 {
 			return true
 		}
 	}

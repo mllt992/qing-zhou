@@ -8,7 +8,7 @@ import { normalizeInboundOptions, relayEligible, versionAtLeast } from '@/pages/
 
 const api = vi.hoisted(() => ({
   apiGet:vi.fn(),apiGetRaw:vi.fn(),apiList:vi.fn(),apiPost:vi.fn(),apiPut:vi.fn(),apiDelete:vi.fn(),apiDownload:vi.fn(),
-  toast:{success:vi.fn(),error:vi.fn()}
+  toast:{success:vi.fn(),error:vi.fn(),warning:vi.fn()}
 }))
 vi.mock('@/api',()=>api)
 vi.mock('@/contexts/ToastContext',()=>({useToast:()=>api.toast}))
@@ -259,4 +259,12 @@ it('keeps a conflicting inbound draft open without retrying or replacing its cap
   expect(pane.getByRole('button',{name:'保存入站'})).toBeDisabled()
   expect(api.apiPut).toHaveBeenCalledTimes(1)
   expect(api.apiPut).toHaveBeenCalledWith('/api/admin/sb/inbounds/1',expect.objectContaining({revision:4,tag:'my-local-draft'}))
+})
+
+it('alerts once about inbounds disabled by a missing certificate without exposing paths', async () => {
+  const row = { ...inbound, enabled: false, repair_note: '证书路径无法加载，已停用' }
+  api.apiList.mockImplementation(async (url: string) => url.endsWith('/inbounds') ? [row] : [])
+  render(<MemoryRouter><AdminSingbox /></MemoryRouter>)
+  expect(await screen.findByText('需修复')).toBeVisible()
+  expect(api.toast.warning).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('1 个入站的证书路径不可用'))
 })

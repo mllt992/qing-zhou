@@ -925,7 +925,7 @@ func (m *RemoteManager) UnreadableCertTags(ctx context.Context, cfg *ServerConfi
 	var b strings.Builder
 	for _, ref := range refs {
 		cert, key := shellQuote(ref.CertPath), shellQuote(ref.KeyPath)
-		fmt.Fprintf(&b, "if [ -s %s ] && [ -s %s ]; then echo ok; else echo bad; fi\n", cert, key)
+		fmt.Fprintf(&b, "if [ -f %s ] && [ -s %s ] && [ -f %s ] && [ -s %s ]; then echo ok; else echo bad; fi\n", cert, cert, key, key)
 	}
 	client, err := m.dial(ctx, cfg)
 	if err != nil {
@@ -933,7 +933,7 @@ func (m *RemoteManager) UnreadableCertTags(ctx context.Context, cfg *ServerConfi
 	}
 	defer client.Close()
 	out, err := m.runElevated(ctx, client, cfg, "sh -c "+shellQuote(b.String()))
-	if err != nil && strings.TrimSpace(out) == "" {
+	if err != nil {
 		return nil, fmt.Errorf("检查证书路径失败: %w", err)
 	}
 	lines := strings.Split(strings.TrimSpace(out), "\n")
@@ -942,10 +942,17 @@ func (m *RemoteManager) UnreadableCertTags(ctx context.Context, cfg *ServerConfi
 	}
 	var bad []string
 	for i, line := range lines {
-		if strings.TrimSpace(line) == "ok" || refs[i].Tag == "" {
-			continue
+		switch strings.TrimSpace(line) {
+		case "ok":
+		case "bad":
+			if refs[i].Tag != "" {
+				bad = append(bad, refs[i].Tag)
+			}
+		default:
+			// A login banner or a diagnostic is not evidence of a bad
+			// certificate. Never quarantine on an indeterminate response.
+			return nil, fmt.Errorf("检查证书路径失败: 第 %d 条结果无效", i+1)
 		}
-		bad = append(bad, refs[i].Tag)
 	}
 	return bad, nil
 }
