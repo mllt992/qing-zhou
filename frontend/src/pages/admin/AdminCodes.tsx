@@ -13,6 +13,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Sheet, SheetBody, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { Pagination } from '@/components/shared/Pagination'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
@@ -40,8 +41,8 @@ interface RegCode {
   note?: string
   created_at: number
   group_ids?: number[]
-  uses?: Array<{ user_id: number; username: string; email: string; used_at: number }>
 }
+interface RegCodeUse { user_id: number; username: string; email: string; used_at: number }
 interface CodeGroup { id: number; name: string }
 type RegStatus = 'all' | 'available' | 'exhausted' | 'disabled'
 const regStatusOf = (r: RegCode): Exclude<RegStatus, 'all'> => r.enabled === false ? 'disabled' : (r.max_uses ?? 0) > 0 && (r.used ?? 0) >= r.max_uses! ? 'exhausted' : 'available'
@@ -60,6 +61,53 @@ async function getCodeList<T>(path: string, signal?: AbortSignal) {
   return data
 }
 
+
+interface CodePage<T> { items: T[]; total: number }
+
+function useCodePage<T>(path: string, debounce = false) {
+  const [revision, setRevision] = useState(0)
+  const [result, setResult] = useState<{ key: string; page?: CodePage<T>; error?: string }>()
+  const key = [path, revision].join('#')
+  useEffect(() => {
+    if (!path) return
+    const request = new AbortController()
+    const timer = window.setTimeout(() => {
+      void apiGet<CodePage<T>>(path, { signal: request.signal }).then(page => {
+        if (request.signal.aborted) return
+        if (!Array.isArray(page?.items) || !Number.isSafeInteger(page.total) || page.total < 0) {
+          throw new Error('接口未返回有效分页数据')
+        }
+        setResult({ key, page })
+      }).catch((err: unknown) => {
+        if (!request.signal.aborted) setResult({ key, error: displayError(err, '读取注册码失败') })
+      })
+    }, debounce ? 200 : 0)
+    return () => { window.clearTimeout(timer); request.abort() }
+  }, [path, key, debounce])
+  return {
+    loading: result?.key !== key,
+    error: result?.key === key ? result.error : undefined,
+    page: result?.key === key ? result.page : undefined,
+    reload: () => setRevision(n => n + 1),
+  }
+}
+
+function RegCodeHistory({ id }: { id: number }) {
+  const [page, setPage] = useState(1)
+  const history = useCodePage<RegCodeUse>(`/api/admin/reg-codes/${id}/uses?page=${page}&page_size=20`)
+  if (history.loading) return <LoadingState text="加载核销记录…" />
+  if (history.error) return <ErrorState message={history.error} onRetry={history.reload} />
+  if (!history.page?.items.length) return <p className="text-xs text-muted-foreground">没有注册使用记录</p>
+  return <>
+    <ul className="grid gap-2 text-sm [overflow-wrap:anywhere]">
+      {history.page.items.map((use, i) => <li key={i}>
+        <strong>{use.username || '账号已删除'}</strong> {use.email}
+        <p className="text-xs text-muted-foreground">{fmtDateTime(use.used_at)}</p>
+      </li>)}
+    </ul>
+    <Pagination page={page} pageSize={20} total={history.page.total} onPageChange={setPage} />
+  </>
+}
 
 // Keep the only plaintext copy in this page. Export only generated fields.
 function exportNewCodes(rows: Array<PointCode & { code: string }>) {
@@ -93,13 +141,9 @@ export function AdminCodes() {
   const [pointRefresh, setPointRefresh] = useState(0)
   const pointHistory = useRef<AbortController | undefined>(undefined)
   const [pointPage, setPointPage] = useState(1)
-  const [regCodes, setRegCodes] = useState<RegCode[]>([])
   const [regStatus, setRegStatus] = useState<RegStatus>('all')
   const [regQuery, setRegQuery] = useState('')
   const [issuedRegs, setIssuedRegs] = useState<string[]>([])
-  const [regError, setRegError] = useState('')
-  const [regLoading, setRegLoading] = useState(true)
-  const [regRefresh, setRegRefresh] = useState(0)
   const [regPage, setRegPage] = useState(1)
   const [codeGroups, setCodeGroups] = useState<CodeGroup[]>([])
   const [groupsLoading, setGroupsLoading] = useState(true)
@@ -126,13 +170,22 @@ export function AdminCodes() {
   const generatingLock = useRef(false)
 
   const reloadPoints = () => { setPointRefresh((n) => n + 1); setSelectedPointIds([]); setPointPage(1) }
-  const reloadRegs = () => setRegRefresh((n) => n + 1)
+  const regParams = new URLSearchParams({ page: String(regPage), page_size: String(pageSize), status: regStatus, q: regQuery.trim() })
+  const { loading: regLoading, page: regResult, error: regError, reload: reloadRegs } = useCodePage<RegCode>(
+    tab === 'reg' ? `/api/admin/reg-codes?${regParams}` : '', !!regQuery.trim(),
+  )
+  const regCodes = regResult?.items ?? []
+  useEffect(() => {
+    if (regResult) setRegPage(n => Math.min(n, Math.max(1, Math.ceil(regResult.total / pageSize))))
+  }, [regResult, pageSize])
+
   const copy = async (value: string) => {
     if (await copyText(value)) toast.success('已复制')
     else toast.error('复制失败，请重试或手动选择文本')
   }
 
   useEffect(() => {
+    if (tab !== 'point') return
     const request = new AbortController()
     setPointLoading(true)
     setPointError('')
@@ -147,25 +200,7 @@ export function AdminCodes() {
       if (!request.signal.aborted) setPointError(displayError(e, '加载积分兑换码失败'))
     }).finally(() => { if (!request.signal.aborted) setPointLoading(false) })
     return () => { request.abort(); pointHistory.current?.abort(); pointHistory.current = undefined }
-  }, [pointStatus, pointRefresh])
-
-  useEffect(() => {
-    const request = new AbortController()
-    setRegLoading(true)
-    setRegError('')
-    void getCodeList<RegCode>('/api/admin/reg-codes', request.signal).then((rows) => {
-      if (request.signal.aborted) return
-      setRegCodes(rows)
-    }).catch((e: unknown) => {
-      if (!request.signal.aborted) setRegError(displayError(e, '加载注册码失败'))
-    }).finally(() => { if (!request.signal.aborted) setRegLoading(false) })
-    return () => request.abort()
-  }, [regRefresh])
-
-  const regTerm = regQuery.trim().toLowerCase()
-  const filteredRegs = regCodes.filter(r => (regStatus === 'all' || regStatusOf(r) === regStatus) &&
-    (!regTerm || [r.code, r.note, ...((r.uses || []).flatMap(u => [u.username, u.email]))].some(v => v?.toLowerCase().includes(regTerm))))
-  useEffect(() => setRegPage((n) => Math.min(n, Math.max(1, Math.ceil(filteredRegs.length / pageSize)))), [filteredRegs.length, pageSize])
+  }, [tab, pointStatus, pointRefresh])
 
   useEffect(() => {
     if (tab !== 'reg') return
@@ -291,7 +326,6 @@ export function AdminCodes() {
 
   const pointMatchesList = pointCodes.filter((row) => pointMatches(row, pointQuery))
   const pagedPoints = pointMatchesList.slice((pointPage - 1) * pageSize, pointPage * pageSize)
-  const pagedRegs = filteredRegs.slice((regPage - 1) * pageSize, regPage * pageSize)
   const pointCanNext = pointPage * pageSize < pointMatchesList.length || pointHasMore
   const pointCountLabel = pointMoreLoading
     ? `第 ${pointPage} 页 · 读取较早记录中…`
@@ -502,11 +536,11 @@ export function AdminCodes() {
             <FilterChoices label="注册码状态" value={regStatus} options={[[ 'all', '全部状态' ], ['available', '可用'], ['exhausted', '已用尽'], ['disabled', '已停用']]}
               onChange={value => { setRegStatus(value as RegStatus); setRegPage(1) }} />
             <label className="grid w-full max-w-xs gap-1.5 text-xs">搜索注册码
-              <Input type="search" placeholder="注册码、备注或核销用户" value={regQuery} onChange={e => {setRegQuery(e.target.value); setRegPage(1)}} />
+              <Input type="search" placeholder="注册码、备注、核销用户或邮箱" value={regQuery} onChange={e => {setRegQuery(e.target.value); setRegPage(1)}} />
             </label>
           </div>
-          {regLoading ? <LoadingState text="加载注册码…" /> : regError ? <ErrorState message={regError} onRetry={reloadRegs} /> : filteredRegs.length === 0 ? (
-            <EmptyState title={regCodes.length ? '没有匹配的注册码' : '暂无注册码'} />
+          {regLoading ? <LoadingState text="加载注册码…" /> : regError ? <ErrorState message={regError} onRetry={reloadRegs} /> : regCodes.length === 0 ? (
+            <EmptyState title={regQuery || regStatus !== 'all' ? '没有匹配的注册码' : '暂无注册码'} />
           ) : (
             <>
               <div className="g87-panel g87-table">
@@ -522,7 +556,7 @@ export function AdminCodes() {
                     </tr>
                   </thead>
                   <tbody>
-                    {pagedRegs.map((rc) => {
+                    {regCodes.map((rc) => {
                       const key = `r-${rc.id}`
                       const shown = Boolean(revealed[key])
                       const state = regStatusOf(rc)
@@ -590,7 +624,7 @@ export function AdminCodes() {
                   </tbody>
                 </table>
               </div>
-              <Pagination page={regPage} pageSize={pageSize} total={filteredRegs.length} onPageChange={setRegPage} onPageSizeChange={(size) => { setPageSize(size); setPointPage(1); setRegPage(1) }} />
+              <Pagination page={regPage} pageSize={pageSize} total={regResult?.total ?? 0} onPageChange={setRegPage} onPageSizeChange={(size) => { setPageSize(size); setPointPage(1); setRegPage(1) }} />
             </>
           )}
         </TabsContent>
@@ -612,19 +646,25 @@ export function AdminCodes() {
           catch (e: unknown) { toast.error(displayError(e, '删除注册码失败')) }
           finally { setDeleting(false) }
         }} />
-      {record && <section className="g87-panel space-y-2" aria-label="用码记录">
-        <div className="flex items-center justify-between gap-2"><h2 className="text-sm font-semibold">{record.mode === 'point' ? '积分兑换码' : '注册码'}使用记录</h2><Button size="sm" variant="outline" onClick={() => setRecord(undefined)}>关闭记录</Button></div>
-        {record.mode === 'point' ? (() => {
-          const item = pointCodes.find((code) => code.id === record.id)
-          return item?.redeemed_at ? <p className="text-xs">{item.redeemed_username || '账号已删除'} · {fmtDateTime(item.redeemed_at)}</p> : <p className="text-xs text-muted-foreground">没有核销记录</p>
-        })() : (() => {
-          const item = regCodes.find((code) => code.id === record.id)
-          const groups = item?.group_ids?.map((id) => codeGroups.find((group) => group.id === id)?.name ?? `#${id}`)
-          return <><p className="text-xs">绑定用户组：{groups?.join('、') || '无'}</p>{item?.uses?.length ? (
-            <ul className="grid gap-1 text-xs">{item.uses.map((use, i) => <li key={`${use.user_id}-${i}`}>{use.username || '账号已删除'} · {fmtDateTime(use.used_at)}</li>)}</ul>
-          ) : <p className="text-xs text-muted-foreground">没有注册使用记录</p>}</>
-        })()}
-      </section>}
+      {record && <Sheet open onOpenChange={open => { if (!open) setRecord(undefined) }}>
+        <SheetContent>
+          <SheetHeader>
+            <SheetTitle>{record.mode === 'point' ? '积分兑换码' : '注册码'}使用记录</SheetTitle>
+            <SheetDescription>编号 #{record.id}</SheetDescription>
+          </SheetHeader>
+          <SheetBody className="space-y-3">
+            {record.mode === 'point' ? (() => {
+              const item = pointCodes.find((code) => code.id === record.id)
+              return item?.redeemed_at ? <p className="text-xs">{item.redeemed_username || '账号已删除'} · {fmtDateTime(item.redeemed_at)}</p> : <p className="text-xs text-muted-foreground">没有核销记录</p>
+            })() : (() => {
+              const item = regCodes.find((code) => code.id === record.id)
+              const groups = item?.group_ids?.map((id) => codeGroups.find((group) => group.id === id)?.name ?? `#${id}`)
+              return <><p className="text-xs">绑定用户组：{groups?.join('、') || '无'}</p><RegCodeHistory id={record.id} /></>
+            })()}
+          </SheetBody>
+          <SheetFooter><SheetClose asChild><Button variant="outline">关闭记录</Button></SheetClose></SheetFooter>
+        </SheetContent>
+      </Sheet>}
     </div>
   )
 }

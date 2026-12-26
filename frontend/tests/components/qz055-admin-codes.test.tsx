@@ -27,7 +27,20 @@ function setup({ regError = false, cursor = false } = {}) {
       if (cursor) return json(Array.from({ length: 100 }, (_, i) => point(200 - i)))
       return json(issued ? [point(101)] : [point(1)])
     }
-    if (url.pathname === '/api/admin/reg-codes') return regError ? json(null, 403) : json([])
+    if (url.pathname === '/api/admin/reg-codes') {
+      if (regError) return json(null, 403)
+      const query = url.searchParams.get('q')
+      if (query === 'old') {
+        await new Promise(resolve => setTimeout(resolve, 650))
+        return json({ items: [{ id: 3, note: '旧结果' }], total: 1 })
+      }
+      if (query === 'new') return json({ items: [{ id: 5, note: '新结果' }], total: 1 })
+      const id = url.searchParams.get('page') === '2' ? 1 : 21
+      return json({ items: [{ id, code: 'REG-FIXTURE', note: '记录' + id }], total: 21 })
+    }
+    if (url.pathname === '/api/admin/reg-codes/1/uses') {
+      return json({ items: [{ user_id: 18, username: '核销账号' + url.searchParams.get('page') }], total: 10000 })
+    }
     if (url.pathname === '/api/admin/user-groups') return json([{ id: 18, name: '内测组' }])
     return json({})
   }))
@@ -41,6 +54,7 @@ describe('AdminCodes Go response contracts and history', () => {
     const { ui, requests } = setup({ regError: true })
     expect(await screen.findByText(/尾号1.*不可恢复/)).toBeVisible()
     expect(screen.queryByText('注册码读取失败')).not.toBeInTheDocument()
+    expect(requests.some(r => r.url.pathname === '/api/admin/reg-codes')).toBe(false)
     await ui.click(screen.getByRole('tab', { name: '注册码' }))
     expect(await screen.findByText('注册码读取失败')).toBeVisible()
     const uses = screen.getByRole('spinbutton', { name: /可用次数/ })
@@ -49,6 +63,36 @@ describe('AdminCodes Go response contracts and history', () => {
     await ui.click(await screen.findByRole('checkbox', { name: '内测组' }))
     await ui.click(screen.getByRole('button', { name: '批量签发' }))
     await waitFor(() => expect(requests.find((r) => r.url.pathname === '/api/admin/reg-codes/generate')?.body).toMatchObject({ max_uses: 0, group_ids: [18] }))
+  })
+
+  it('requests bounded registration pages and only loads usage snapshots on demand', async () => {
+    const { ui, requests } = setup()
+    await ui.click(screen.getByRole('tab', { name: '注册码' }))
+    expect(await screen.findByText('记录21')).toBeVisible()
+    await ui.click(screen.getByRole('button', { name: '下一页' }))
+    expect(await screen.findByText('记录1')).toBeVisible()
+    expect(requests.filter(r => r.url.pathname === '/api/admin/reg-codes').map(r => r.url.searchParams.get('page_size'))).toEqual(['20', '20'])
+    expect(requests.some(r => r.url.pathname.endsWith('/uses'))).toBe(false)
+    await ui.click(screen.getByRole('button', { name: '使用记录' }))
+    expect(await screen.findByText('核销账号1')).toBeVisible()
+    await ui.click(within(screen.getByRole('dialog')).getByRole('button', { name: '下一页' }))
+    expect(await screen.findByText('核销账号2')).toBeVisible()
+    await ui.keyboard('{Escape}')
+    expect(screen.getByText('记录1')).toBeVisible()
+  })
+
+  it('ignores a delayed search response even when the fetch mock ignores abort', async () => {
+    const { ui, requests } = setup()
+    await ui.click(screen.getByRole('tab', { name: '注册码' }))
+    const search = screen.getByLabelText('搜索注册码')
+    await ui.type(search, 'old')
+    await waitFor(() => expect(requests.some(r => r.url.searchParams.get('q') === 'old')).toBe(true))
+    await ui.clear(search)
+    await ui.type(search, 'new')
+    expect(await screen.findByText('新结果')).toBeVisible()
+    await new Promise(resolve => setTimeout(resolve, 700))
+    expect(screen.queryByText('旧结果')).not.toBeInTheDocument()
+    expect(screen.getByText('新结果')).toBeVisible()
   })
 
   it('uses regular next-page navigation for the cursor and never reports first 100 as total', async () => {

@@ -25,10 +25,15 @@ const makeFetch = () => {
     if (u.pathname === '/api/admin/users/42/orders') data = [refunded ? {...order, status:'refunded',refunded_points:120} : order, {...order,id:501,user_id:999,name:'其他用户私有订单'}]
     if (u.pathname.endsWith('/refund-preview')) data = {refund_points:u.searchParams.get('mode') === 'full' ? 120 : 45}
     if (u.pathname.endsWith('/refund')) {refunded=true; data={refund_points:120}}
-    if (u.pathname === '/api/admin/reg-codes') data = [
-      {id:11,code:'OLDER-FIXTURE',enabled:true,max_uses:1,used:1,note:'已使用批次',uses:[{user_id:42,username:'实际核销人'}],created_at:1789000000},
-      {id:12,code:'AVAILABLE-FIXTURE',enabled:true,max_uses:1,used:0,note:'仍可使用批次',created_at:1786000000},
-    ]
+    if (u.pathname === '/api/admin/reg-codes') {
+      const q = u.searchParams.get('q')
+      const status = u.searchParams.get('status')
+      const items = [
+        {id:11,code:'OLDER-FIXTURE',enabled:true,max_uses:1,used:1,note:'已使用批次',created_at:1789000000},
+        {id:12,code:'AVAILABLE-FIXTURE',enabled:true,max_uses:1,used:0,note:'仍可使用批次',created_at:1786000000},
+      ].filter(item => (!q || (q === '实际核销人' && item.id === 11)) && (status !== 'exhausted' || item.used === 1))
+      data = { items, total: items.length }
+    }
     if (u.pathname === '/api/admin/reg-codes/generate') data={codes:['NEW-ONE','NEW-TWO']}
     return new Response(JSON.stringify({data}), {status:200})
   })
@@ -86,9 +91,10 @@ it('注册码可按已用尽和核销人筛选，并可只复制本批新码', a
   mount(<AdminCodes />,'/admin/reg-codes')
   expect(await screen.findByText('已使用批次')).toBeVisible()
   await ui.click(within(screen.getByRole('group',{name:'注册码状态'})).getByRole('button',{name:'已用尽'}))
+  expect(await screen.findByText('已使用批次')).toBeVisible()
   expect(screen.queryByText('仍可使用批次')).not.toBeInTheDocument()
   await ui.type(screen.getByLabelText('搜索注册码'),'实际核销人')
-  expect(screen.getByText('已使用批次')).toBeVisible()
+  expect(await screen.findByText('已使用批次')).toBeVisible()
   await ui.click(screen.getByRole('button',{name:'批量签发'}))
   await ui.click(await screen.findByRole('button',{name:'复制全部新注册码'}))
   expect(copy).toHaveBeenCalledWith('NEW-ONE\nNEW-TWO')

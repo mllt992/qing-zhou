@@ -9,13 +9,41 @@ import (
 	"qingzhou/internal/store"
 )
 
-func (a *API) handleAdminListRegCodes(w http.ResponseWriter, r *http.Request) {
-	list, err := a.st.ListRegCodes()
+func regCodePagination(r *http.Request) (int64, int64) {
+	q := r.URL.Query()
+	page, size := int64(1), int64(20)
+	if q.Has("page") {
+		page = atoi(q.Get("page"))
+	}
+	if q.Has("page_size") {
+		size = atoi(q.Get("page_size"))
+	}
+	return page, size
+}
+
+func respondRegCodePage(w http.ResponseWriter, data any, err error) {
+	if errors.Is(err, store.ErrInvalidRegPage) {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "读取注册码失败")
 		return
 	}
-	ok(w, list)
+	ok(w, data)
+}
+
+func (a *API) handleAdminListRegCodes(w http.ResponseWriter, r *http.Request) {
+	page, size := regCodePagination(r)
+	q := r.URL.Query()
+	data, err := a.st.ListRegCodesPage(r.Context(), q.Get("status"), q.Get("q"), page, size)
+	respondRegCodePage(w, data, err)
+}
+
+func (a *API) handleAdminRegCodeUses(w http.ResponseWriter, r *http.Request) {
+	page, size := regCodePagination(r)
+	data, err := a.st.RegCodeUsesPage(r.Context(), atoi(chi.URLParam(r, "id")), page, size)
+	respondRegCodePage(w, data, err)
 }
 
 // POST /api/admin/reg-codes/generate {count, max_uses, note}
