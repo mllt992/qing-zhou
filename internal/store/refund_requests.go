@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -26,6 +27,49 @@ CREATE INDEX IF NOT EXISTS idx_refund_requests_status ON refund_requests(status,
 CREATE INDEX IF NOT EXISTS idx_refund_requests_order ON refund_requests(order_id);
 CREATE INDEX IF NOT EXISTS idx_refund_requests_user ON refund_requests(user_id, created_at DESC);
 `
+
+func migrateRefundOrders(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+ CREATE TABLE IF NOT EXISTS revoked_order_plans (
+   order_id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, package_id INTEGER NOT NULL,
+   traffic_limit INTEGER NOT NULL, used INTEGER NOT NULL, expiry_at INTEGER NOT NULL,
+   status TEXT NOT NULL, period_days INTEGER NOT NULL, revoked_at INTEGER NOT NULL
+ );
+ UPDATE refund_requests AS r
+ SET status='approved',refund_points=o.refunded_points,refund_ratio=o.refund_ratio,
+     admin_note=CASE WHEN r.status='pending' THEN '订单已直接退款' ELSE r.admin_note END,
+     resolved_at=CASE WHEN r.status='pending' THEN o.refunded_at ELSE r.resolved_at END,
+     resolved_by=CASE WHEN r.status='pending' THEN COALESCE((
+       SELECT operator_id FROM point_transactions WHERE type='refund' AND ref_id=o.id AND user_id=o.user_id ORDER BY id DESC LIMIT 1
+     ),0) ELSE r.resolved_by END
+ FROM orders AS o WHERE r.user_id=o.user_id AND r.order_id=o.id AND o.status='refunded'
+   AND r.status IN ('pending','approved')
+   AND (r.status='pending' OR r.refund_points<>o.refunded_points OR r.refund_ratio<>o.refund_ratio);
+ `)
+	return err
+}
+
+// A direct refund (including bulk actions) and a request approval both pass
+// through this transaction. Even duplicate historical requests notify once.
+func settleRefundRequests(tx *sql.Tx, orderID, userID, operatorID int64, note string, quote *RefundQuote, now int64) error {
+	var id int64
+	err := tx.QueryRow(`SELECT id FROM refund_requests WHERE order_id=? AND user_id=? AND status='pending' ORDER BY id DESC LIMIT 1`, orderID, userID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE refund_requests SET status='approved',admin_note=?,resolved_by=?,resolved_at=?,refund_points=?,refund_ratio=?
+ WHERE order_id=? AND user_id=? AND status='pending'`, note, operatorID, now, quote.RefundPoints, quote.Ratio, orderID, userID); err != nil {
+		return err
+	}
+	content := fmt.Sprintf("退回积分：%d", quote.RefundPoints)
+	if note != "" {
+		content += "\n备注：" + note
+	}
+	return createInAppNotification(tx, userID, fmt.Sprintf("退款申请已批准（订单 #%d）", orderID), content, "refund", id)
+}
 
 var (
 	ErrRefundRequestNotFound  = errors.New("refund request not found")
@@ -62,10 +106,15 @@ func (s *Store) CreateRefundRequest(orderID, userID int64, reason string) (*Refu
 		return nil, errors.New("退款原因最多 500 字")
 	}
 
-	var ownerID, price int64
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var ownerID, price, pkgID int64
 	var status, snapStr string
-	err := s.db.QueryRow(`SELECT user_id, price_points, status, package_snapshot FROM orders WHERE id=?`, orderID).
-		Scan(&ownerID, &price, &status, &snapStr)
+	err = tx.QueryRow(`SELECT user_id,price_points,status,package_snapshot,package_id FROM orders WHERE id=?`, orderID).
+		Scan(&ownerID, &price, &status, &snapStr, &pkgID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrOrderNotFound
 	}
@@ -79,26 +128,35 @@ func (s *Store) CreateRefundRequest(orderID, userID int64, reason string) (*Refu
 		return nil, ErrAlreadyRefunded
 	}
 	var existing int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM refund_requests WHERE order_id=? AND status='pending'`, orderID).Scan(&existing); err != nil {
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM refund_requests WHERE order_id=? AND status='pending'`, orderID).Scan(&existing); err != nil {
 		return nil, err
 	}
 	if existing > 0 {
 		return nil, ErrRefundRequestPending
 	}
-	estPoints := int64(0)
-	estRatio := float64(0)
-	if q, qerr := s.RefundPreview(orderID, ""); qerr == nil && q != nil {
-		estPoints = q.RefundPoints
-		estRatio = q.Ratio
+	var snapshot orderSnapshot
+	if err := json.Unmarshal([]byte(snapStr), &snapshot); err != nil {
+		return nil, err
 	}
 	now := time.Now().Unix()
-	res, err := s.db.Exec(`INSERT INTO refund_requests (order_id, user_id, reason, status, refund_points, refund_ratio, created_at)
-		VALUES (?, ?, ?, 'pending', ?, ?, ?)`, orderID, userID, reason, estPoints, estRatio, now)
+	pol, err := refundPolicy(tx)
+	if err != nil {
+		return nil, err
+	}
+	quote, err := computeRefundQuote(tx, orderID, userID, pkgID, snapshot, price, pol, now)
+	if err != nil {
+		return nil, err
+	}
+	res, err := tx.Exec(`INSERT INTO refund_requests (order_id, user_id, reason, status, refund_points, refund_ratio, created_at)
+		VALUES (?, ?, ?, 'pending', ?, ?, ?)`, orderID, userID, reason, quote.RefundPoints, quote.Ratio, now)
 	if err != nil {
 		return nil, err
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return s.GetRefundRequest(id)
@@ -190,23 +248,28 @@ func (s *Store) RefundRequestCounts() (map[string]int64, error) {
 	return counts, rows.Err()
 }
 
-func (s *Store) MarkRefundRequestResolved(id, resolvedBy int64, status, adminNote string, refundPoints int64, refundRatio float64) error {
-	if status != "approved" && status != "rejected" {
-		return errors.New("invalid status")
-	}
-	res, err := s.db.Exec(`UPDATE refund_requests
-		SET status=?, admin_note=?, resolved_by=?, resolved_at=?, refund_points=?, refund_ratio=?
-		WHERE id=? AND status='pending'`,
-		status, strings.TrimSpace(adminNote), resolvedBy, time.Now().Unix(), refundPoints, refundRatio, id)
+func (s *Store) RejectRefundRequest(id, operatorID int64, note string) error {
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		existing, _ := s.GetRefundRequest(id)
-		if existing == nil {
-			return ErrRefundRequestNotFound
-		}
+	defer tx.Rollback()
+	var userID, orderID int64
+	note = strings.TrimSpace(note)
+	err = tx.QueryRow(`UPDATE refund_requests SET status='rejected',admin_note=?,resolved_by=?,resolved_at=?,refund_points=0,refund_ratio=0
+ WHERE id=? AND status='pending' RETURNING user_id,order_id`, note, operatorID, time.Now().Unix(), id).Scan(&userID, &orderID)
+	if errors.Is(err, sql.ErrNoRows) {
 		return ErrRefundRequestProcessed
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+	content := "管理员已驳回此次退款申请，如有疑问请提交工单。"
+	if note != "" {
+		content = "原因：" + note
+	}
+	if err := createInAppNotification(tx, userID, fmt.Sprintf("退款申请已驳回（订单 #%d）", orderID), content, "refund", id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

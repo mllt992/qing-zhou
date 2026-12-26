@@ -754,7 +754,9 @@ type planView struct {
 	// AutoRenew is shared by every live segment in the same renewal line.
 	// It is deliberately explicit instead of inferred in the frontend so the
 	// control stays correct across queued purchases and server restarts.
-	AutoRenew bool `json:"auto_renew"`
+	AutoRenew          bool `json:"auto_renew"`
+	CanManageAutoRenew bool `json:"can_manage_auto_renew"`
+	AutoRenewRetry     bool `json:"auto_renew_retry"`
 	// StartedAt is when this份 began counting down, so the UI can draw a real
 	// period (起 → 止) instead of only an end date. Derived, not stored: promotion
 	// sets expiry = activation + duration, so the difference IS the activation
@@ -960,6 +962,25 @@ func buildPlanViews(buckets []*store.Bucket, pkgNames map[int64]string) []planVi
 	now := time.Now().Unix()
 	acts := queueActivations(buckets, now)
 	ends := store.LineEnds(buckets, now)
+	// Renewal authorization belongs to a line, even when the active bucket's
+	// traffic is exhausted or its expiry has passed while payment is retried.
+	heads := map[string]int64{}
+	queued := map[string]bool{}
+	for _, b := range buckets {
+		if b.Kind != "plan" || b.PackageID <= 0 {
+			continue
+		}
+		key := b.QueueKey
+		if key == "" {
+			key = fmt.Sprintf("pkg:%d", b.PackageID)
+		}
+		if b.Status == "queued" {
+			queued[key] = true
+		}
+		if b.Status == "active" && b.ExpiryAt > 0 && b.ID > heads[key] {
+			heads[key] = b.ID
+		}
+	}
 	out := []planView{}
 	for _, b := range buckets {
 		if b.Kind == store.KindFree {
@@ -983,6 +1004,8 @@ func buildPlanViews(buckets []*store.Bucket, pkgNames map[int64]string) []planVi
 			if key == "" {
 				key = fmt.Sprintf("pkg:%d", b.PackageID)
 			}
+			pv.CanManageAutoRenew = b.ID > 0 && heads[key] == b.ID
+			pv.AutoRenewRetry = pv.CanManageAutoRenew && b.AutoRenew && b.ExpiryAt <= now && !queued[key]
 			if e := ends[key]; e != nil && !e.Never {
 				pv.LineEndAt, pv.LineQueued = e.EndAt, e.Queued
 			}
