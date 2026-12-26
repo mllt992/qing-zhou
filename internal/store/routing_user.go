@@ -175,6 +175,10 @@ type UserEffectiveItem struct {
 	Tier     string `json:"tier"`
 	Status   string `json:"status"`
 	Reason   string `json:"reason"`
+
+	// Priority entries identify their exact match, even in mixed policies.
+	BeforeBlock bool   `json:"before_block,omitempty"`
+	Match       string `json:"match,omitempty"`
 }
 
 // UserEffective is the ordered result for one subscription profile.
@@ -678,11 +682,23 @@ func (s *Store) UserRoutingEffective(userID int64, profile string, hasAI bool) (
 			} else if noAI && len(doc.AdminEntries) == 0 {
 				item.reason = "用户无 AI 节点"
 			} else {
-				skippedAI := false
+				skippedAI, hasPriority := false, false
 				if len(doc.AdminEntries) == len(doc.Rules) && len(doc.AdminEntries) != 0 {
 					for i, entry := range doc.AdminEntries {
 						if noAI && entry.Action == "" {
 							skippedAI = true
+							continue
+						}
+						if tier == "admin_locked" && entry.BeforeBlock && (entry.Action == "direct" || entry.Action == "proxy") {
+							hasPriority = true
+							early := item
+							early.item.Action, early.item.BeforeBlock = entry.Action, true
+							early.item.Match = entry.Type + " " + entry.Value
+							early.apply, early.keys = true, nil
+							for _, sample := range routing.Flatten(routing.Document{Rules: []routing.Rule{doc.Rules[i]}}) {
+								early.keys = append(early.keys, sample.Type+"\x00"+strings.ToLower(sample.Value))
+							}
+							picked = append(picked, early)
 							continue
 						}
 						for _, sample := range routing.Flatten(routing.Document{Rules: []routing.Rule{doc.Rules[i]}}) {
@@ -695,6 +711,9 @@ func (s *Store) UserRoutingEffective(userID int64, profile string, hasAI bool) (
 					}
 				}
 				if len(item.keys) == 0 {
+					if hasPriority {
+						continue
+					}
 					if skippedAI {
 						item.reason = "用户无 AI 节点"
 					} else {
@@ -712,6 +731,9 @@ func (s *Store) UserRoutingEffective(userID int64, profile string, hasAI bool) (
 		return out, err
 	}
 	sort.SliceStable(picked, func(i, j int) bool {
+		if picked[i].item.BeforeBlock != picked[j].item.BeforeBlock {
+			return picked[i].item.BeforeBlock
+		}
 		if tierRank(picked[i].tier) != tierRank(picked[j].tier) {
 			return tierRank(picked[i].tier) < tierRank(picked[j].tier)
 		}

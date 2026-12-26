@@ -125,7 +125,7 @@ func singboxWithProfile(proxies []*Proxy, template string, profile RoutingProfil
 	all = append(all, map[string]any{"type": "direct", "tag": "direct"})
 	doc["outbounds"] = all
 	if opt.Overlay != nil && profile != ProfileProxyAll {
-		applySingboxOverlay(doc, opt.Overlay, len(sg.ai) > 0)
+		applySingboxOverlay(doc, opt.Overlay, len(sg.ai) > 0, nil)
 	}
 	if profile != ProfileLegacy {
 		applySingboxRoutingProfile(doc, profile)
