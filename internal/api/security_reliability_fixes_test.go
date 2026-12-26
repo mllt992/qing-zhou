@@ -291,9 +291,19 @@ func TestPurchaseEntitlementStatusAndOrdersSummaryOver100(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	plan, err := st.GetPackage(planPkgID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	traffic, err := st.GetPackage(trafficPkgID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planQuote := plan.Offer().QuoteVersions[plan.DurationDays]
+
 	// First plan purchase -> active.
 	p1 := doAuthedJSON(t, h, http.MethodPost, "/api/user/purchase", userTok, map[string]any{
-		"package_id": planPkgID, "idempotency_key": "k-first",
+		"package_id": planPkgID, "idempotency_key": "k-first", "quote_version": planQuote,
 	})
 	if p1.Code != http.StatusOK {
 		t.Fatalf("purchase 1 failed: %d %s", p1.Code, p1.Body.String())
@@ -311,7 +321,7 @@ func TestPurchaseEntitlementStatusAndOrdersSummaryOver100(t *testing.T) {
 
 	// Repeat purchase of same plan -> queued.
 	p2 := doAuthedJSON(t, h, http.MethodPost, "/api/user/purchase", userTok, map[string]any{
-		"package_id": planPkgID, "idempotency_key": "k-second",
+		"package_id": planPkgID, "idempotency_key": "k-second", "quote_version": planQuote,
 	})
 	var r2 struct {
 		Data struct {
@@ -340,7 +350,7 @@ func TestPurchaseEntitlementStatusAndOrdersSummaryOver100(t *testing.T) {
 
 	// Traffic purchase -> pool.
 	p3 := doAuthedJSON(t, h, http.MethodPost, "/api/user/purchase", userTok, map[string]any{
-		"package_id": trafficPkgID, "idempotency_key": "k-pool",
+		"package_id": trafficPkgID, "idempotency_key": "k-pool", "quote_version": traffic.Offer().QuoteVersions[0],
 	})
 	var r3 struct {
 		Data struct {

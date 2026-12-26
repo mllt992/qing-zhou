@@ -125,6 +125,15 @@ export function AdminRefunds() {
       setReviewing(null)
       load()
     } catch (e: any) {
+      if (e?.status === 409) {
+        clearQuote()
+        setReviewing(null)
+        await load()
+        if (e.data?.status === 'approved' && Number.isFinite(e.data.refund_points)) {
+          toast.error(`该订单已退款，实际退回 ${e.data.refund_points} 积分`)
+          return
+        }
+      }
       toast.error(e?.message || '处理失败')
     } finally {
       writeLock.current = false
