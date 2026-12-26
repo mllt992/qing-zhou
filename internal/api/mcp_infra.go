@@ -834,6 +834,9 @@ func (a *API) mcpSetupTelegram(ctx context.Context, in mcpSetupTelegramIn) (any,
 }
 
 func (a *API) mcpUpdateSettings(in map[string]string) (any, error) {
+	if err := validateOpsSettings(in); err != nil {
+		return nil, err
+	}
 	if len(in) == 0 {
 		return nil, errors.New("settings 不能为空")
 	}

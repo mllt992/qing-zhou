@@ -29,10 +29,11 @@ var brandIconPrefixes = map[string]string{
 
 // secretSettings are never returned in plaintext and cannot be cleared blindly.
 var secretSettings = map[string]bool{
-	"oauth2_config": true,
-	"jwt_secret":    true,
-	"smtp_pass":     true,
-	"cf_api_token":  true,
+	"alert_webhook_url": true,
+	"oauth2_config":     true,
+	"jwt_secret":        true,
+	"smtp_pass":         true,
+	"cf_api_token":      true,
 	// Provider credentials are managed only through /api/admin/upstreams. The
 	// generic settings endpoint must not expose even their encrypted JSON blobs.
 	"upstream_oci_config":        true,
@@ -59,6 +60,7 @@ var secretSettings = map[string]bool{
 // loads "***" for a secret that is set, so "" here can only be a deliberate
 // select-all-delete, never an omission.
 var clearableSecrets = map[string]bool{
+	"alert_webhook_url":   true,
 	"update_github_token": true,
 	// Optional: emptying the token is how the admin turns the bot off.
 	"telegram_bot_token": true,
@@ -212,6 +214,10 @@ func (a *API) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		in[telegramCustomCommandsSetting] = normalized
+	}
+	if err := validateOpsSettings(in); err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	if err := validateBrandIconSetting(in); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())

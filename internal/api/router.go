@@ -109,7 +109,8 @@ type API struct {
 	// are written to with a non-blocking send, so neither config deployment nor
 	// the watcher can ever wait on the one behind it.
 	restartCh chan restartEvent
-	opsCh     chan string
+	opsCh     chan opsAlert
+	subWatch  subscriptionWatch
 	// monitorIntervalCh resets the panel host's local sampler when an admin
 	// changes the same cadence remote probes receive. Coalesced and non-blocking.
 	monitorIntervalCh chan struct{}
@@ -229,7 +230,7 @@ func New(st *store.Store, secret []byte, mail *mailer.Mailer) *API {
 		linkCache:         make(map[int64]linkCacheEntry),
 		subRenderCache:    make(map[string]subRenderCacheEntry),
 		restartCh:         make(chan restartEvent, restartEventQueue),
-		opsCh:             make(chan string, opsMessageQueue),
+		opsCh:             make(chan opsAlert, opsMessageQueue),
 		monitorIntervalCh: make(chan struct{}, 1),
 		alertIntervalCh:   make(chan struct{}, 1),
 	}
@@ -598,6 +599,7 @@ func (a *API) Router() http.Handler {
 		ar.Post("/api/admin/monitor/servers/{id}/probe/upgrade", a.handleAdminProbeUpgrade)
 		ar.Get("/api/admin/monitor/health-timeline", a.handleHealthTimeline)
 		ar.Get("/api/admin/monitor/heatmap", a.handleMonitorHeatmap)
+		ar.Get("/api/admin/monitor/subscriptions", a.handleSubscriptionWatch)
 		ar.Get("/api/admin/monitor/alerts", a.handleMonitorAlerts)
 		ar.Post("/api/admin/monitor/alerts/{id}/read", a.handleMarkAlertRead)
 		ar.Post("/api/admin/monitor/alerts/read-all", a.handleMarkAllAlertsRead)

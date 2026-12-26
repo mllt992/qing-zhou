@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"qingzhou/internal/store"
 )
@@ -24,6 +25,9 @@ func TestSubscriptionFetchRecordsSuccessfulCanonicalResponse(t *testing.T) {
 	}
 
 	u, _ := st.UserByID(uid)
+	if d, _ := a.subWatch.snapshot(time.Now().Unix()); len(d) != 1 || d[0].Version != "1.19.0" {
+		t.Fatal("delivery missing from active clients")
+	}
 	if u.SubLastFetchedAt == 0 || u.SubLastFormat != "clash" || u.SubLastClient != "mihomo" {
 		t.Fatalf("fetch telemetry = %d/%q/%q", u.SubLastFetchedAt, u.SubLastFormat, u.SubLastClient)
 	}
@@ -45,6 +49,9 @@ func TestSubscriptionFetchDoesNotRecordRejectedRequest(t *testing.T) {
 		t.Fatalf("banned subscription status=%d", w.Code)
 	}
 	u, _ := st.UserByID(uid)
+	if d, _ := a.subWatch.snapshot(time.Now().Unix()); len(d) != 0 {
+		t.Fatal("rejected request recorded in active clients")
+	}
 	if u.SubLastFetchedAt != 0 {
 		t.Fatalf("rejected request recorded as successful: %+v", u)
 	}
@@ -67,6 +74,9 @@ func TestSubscriptionFetchRecordsBrowserInfoSeparately(t *testing.T) {
 	}
 
 	u, _ := st.UserByID(uid)
+	if d, _ := a.subWatch.snapshot(time.Now().Unix()); len(d) != 0 {
+		t.Fatal("info page counted as subscription")
+	}
 	if u.SubLastFetchedAt == 0 || u.SubLastFormat != "info" || u.SubLastClient != "browser" {
 		t.Fatalf("info telemetry = %d/%q/%q", u.SubLastFetchedAt, u.SubLastFormat, u.SubLastClient)
 	}

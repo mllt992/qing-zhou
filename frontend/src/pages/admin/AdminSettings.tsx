@@ -21,6 +21,7 @@ import { useToast } from '@/contexts/ToastContext'
 import { BrandMark } from '@/components/shared/BrandMark'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { Button } from '@/components/ui/button'
+import { OpsRoutingSettings } from './OpsRoutingSettings'
 import { Input, SecretInput } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
@@ -867,7 +868,7 @@ export function AdminSettings() {
                       else toast.success(summary)
                     })}
                   >
-                    测试运维告警
+                    测试 Telegram 告警
                   </Button>
                 </div>
                 <div className="sys87-fields">
@@ -909,6 +910,7 @@ export function AdminSettings() {
                 {numberField('alert_consecutive', '连续触发次数', '2', 1, 10)}
                 <div className="sys87-field sys87-switch"><Label htmlFor="st-restart">反复重启保护</Label><Switch id="st-restart" checked={isOn(settings.alert_restart_enabled ?? 'true')} onCheckedChange={(v) => setField('alert_restart_enabled', v ? 'true' : 'false')} /></div>
                 {isOn(settings.alert_restart_enabled ?? 'true') && <>{numberField('alert_restart_window_min', '重启统计窗口（分钟）', '30', 5, 360)}{numberField('alert_restart_count', '重启告警次数', '5', 2, 50)}</>}
+                <OpsRoutingSettings settings={settings} onChange={setField} />
                 <div className="sys87-field sys87-full"><Label htmlFor="st-extra-chats">额外告警接收 Chat ID</Label><Textarea id="st-extra-chats" rows={2} value={settings.alert_ops_extra_chats || ''} onChange={(e) => setField('alert_ops_extra_chats', e.target.value)} /><small>逗号或换行分隔；机器人需在目标会话中。</small></div>
               </div>
             </section>}

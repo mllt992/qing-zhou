@@ -1,3 +1,4 @@
+import { SubscriptionWatch } from './SubscriptionWatch'
 import { FilterChoices } from '@/components/shared/FilterChoices'
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
@@ -1290,6 +1291,8 @@ export function AdminUsers() {
           </Button>
         )}
       </div>
+
+      {tab === 'users' && <SubscriptionWatch clients={subscriptionClients} />}
 
       <Tabs value={tab} onValueChange={(v) => setTab(v as any)}>
         <TabsList>

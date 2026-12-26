@@ -1251,7 +1251,7 @@ func alertCheckInterval(st *store.Store) time.Duration {
 
 // runAlertCheckPass runs one lightweight probe/resource/restart alert sweep.
 func (a *API) runAlertCheckPass(now time.Time) {
-	if err := a.st.CheckProbeAlerts(); err != nil {
+	if err := a.st.CheckProbeAlertsWithSink(func(event store.ServerAlert) { a.queueOpsMessage(opsAlert{kind: event.Type, text: event.Message}) }); err != nil {
 		log.Printf("probe alert check: %v", err)
 	}
 	a.sweepDeviceNotifications(now)

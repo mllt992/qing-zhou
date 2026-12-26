@@ -162,7 +162,7 @@ func isMCPSecretKey(k string) bool {
 	case "queue_key", "key_type", "public_key", "ssh_key_path", "confirm":
 		return false
 	}
-	if strings.HasPrefix(lk, "upstream_") || lk == "backup_s3_config" {
+	if strings.HasPrefix(lk, "upstream_") || lk == "backup_s3_config" || lk == "alert_webhook_url" {
 		return true
 	}
 	for _, sub := range mcpSecretFieldNames {
