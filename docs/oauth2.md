@@ -53,6 +53,8 @@ services:
 ## 故障处理
 
 - “登录请求已过期或失效”：状态有效期 10 分钟且只能使用一次，请从登录入口重新发起，不要刷新或重用认证中心回调链接。每次流程独立保存浏览器校验 Cookie，同一浏览器的多个标签页可以分别完成登录或绑定，不会相互覆盖。发起登录的页面须与配置的回调地址使用相同的 HTTPS 主机名；HTTP、不同域名或浏览器禁用 Cookie 都可能导致回调无法取得校验信息，即使认证中心已完成授权也无法建立轻舟会话。
+  - 如果在同一浏览器仍能复现，管理员可临时设置 `QZ_OAUTH_DIAGNOSTICS=1`，重启后重新发起一次登录。默认关闭，排查结束后移除并重启。失败时在浏览器网络面板的回调 303 响应头查找 `X-QZ-Login-Trace`，只向管理员提供该随机编号和时间。不要分享完整请求、Cookie、回调地址或 HAR。
+  - 在服务端按编号查找 `oauth callback failed`。`missing_cookie` / `invalid_cookie` 先核对浏览器是否接收并回传 Cookie。`unmatched_or_consumed` 可能是回调重复、已过期、浏览器不匹配或实例不共享数据库。`config_changed` / `config_changed_during_exchange` 表示配置已变化或复核失败。`storage_unavailable` / `verifier_unavailable` 请检查数据库和当前实例密钥配置。`invalid_request` / `invalid_code` 请核对回调参数是否被代理截断。外部错误页面不区分原因。
 - “认证中心验证失败”：检查公开 HTTPS、Issuer、Client ID/Secret、精确回调地址、S256、系统时钟、签名密钥及 userinfo subject。错误页面不会展示令牌或原始上游错误。
 - “尚未绑定”：按本站注册模式先创建本地账号并绑定，或检查自动开户及邮箱验证条件。
 - 停用接入：关闭“启用认证中心登录”。现有轻舟会话仍按轻舟会话策略管理，不提供认证中心退出联动。
