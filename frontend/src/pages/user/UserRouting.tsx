@@ -1,3 +1,5 @@
+import { RoutingTrace } from '@/components/shared/RoutingTrace'
+import { formatEffectiveRule, audienceLabel, type RoutingAudience } from '@/lib/routingPreview'
 import { useScopedRowDrag } from '@/components/shared/useScopedRowDrag'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Copy, Eye, Lock, Plus, RefreshCw, Trash2 } from 'lucide-react'
@@ -27,6 +29,7 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyS
 
 /** 对齐 internal/store/routing_user.go UserRoutingView */
 interface UserAdminRule {
+  audience?: RoutingAudience
   policy_id?: number
   id?: number
   name: string
@@ -353,10 +356,10 @@ export function UserRouting() {
     const seq=++sampleSeq.current
     setRuleSample({name:rule.name,body:'正在加载匹配项…'})
     try {
-      const res = await apiGet<{items?:{type:string;value:string;action?:string}[];total:number;opaque?:boolean}>(`/api/user/routing/rule-sets/${rule.rule_set_id}/entries?offset=0&limit=20`)
+      const res = await apiGet<{items?:{type:string;value:string;action?:string;before_block?:boolean}[];total:number;opaque?:boolean}>(`/api/user/routing/rule-sets/${rule.rule_set_id}/entries?offset=0&limit=20`)
       const entries = (res?.items ?? []).map((entry, index) => {
         const action = entry.action && entry.action !== 'inherit' ? entry.action : rule.action
-        return `${index + 1}. ${ENTRY_LABELS[entry.type] || entry.type} · ${entry.value} → ${ACTION_LABELS[action] || action}`
+        return `${index + 1}. ${ENTRY_LABELS[entry.type] || entry.type} · ${entry.value} → ${ACTION_LABELS[action] || action}${entry.before_block ? ' · 模板拦截前放行' : ''}`
       }).join('\n')
       if(seq===sampleSeq.current)setRuleSample({name:rule.name,body:res?.opaque?'此规则集为客户端原生格式，不提供条目预览。':`共 ${res?.total??0} 项，展示前 20 项\n`+entries})
     } catch(e:any){if(seq===sampleSeq.current)setRuleSample({name:rule.name,body:e?.message||'无法读取规则条目'})}
@@ -368,7 +371,12 @@ export function UserRouting() {
     setEffectiveText('加载中…')
     try {
       const res = await apiGet<any>(`/api/user/routing/effective?profile=${profile}`)
-      setEffectiveText(typeof res === 'string' ? res : JSON.stringify(res, null, 2))
+      if (Array.isArray(res?.items)) {
+        const lines = res.items.map(formatEffectiveRule)
+        setEffectiveText([res.note, ...lines].filter(Boolean).join('\n') || '当前配置不应用分流规则')
+      } else {
+        setEffectiveText(typeof res === 'string' ? res : JSON.stringify(res, null, 2))
+      }
     } catch (e: any) {
       setEffectiveText(e?.message || '加载预览失败')
     }
@@ -387,9 +395,10 @@ export function UserRouting() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">分流规则</h1>
-          <p className="text-xs text-muted-foreground">合并管理自定义规则、可关闭系统规则与强制系统规则</p>
+          <p className="text-xs text-muted-foreground">先筛选适用范围，再按强制系统规则、个人规则、可关闭系统规则的顺序匹配。同一层内按列表顺序匹配。</p>
         </div>
         <div className="net87-actions">
+          <RoutingTrace />
           <Button variant="outline" size="sm" onClick={() => void loadEffective()}>
             <Eye className="h-3.5 w-3.5" /> 生效预览
           </Button>
@@ -474,6 +483,7 @@ export function UserRouting() {
                     <b>{p.name}</b>
                     <Badge variant="outline">默认：{ACTION_LABELS[p.action] || p.action}</Badge>
                   </div>
+                  <small className="break-all">适用范围 · {audienceLabel(p.audience)}</small>
                   {p.description && <small>{p.description}</small>}
                 </div>
                 <div className="net87-actions !flex-nowrap justify-end">
@@ -508,6 +518,7 @@ export function UserRouting() {
                     <b>{p.name}</b>
                     <Badge variant="default">默认：{ACTION_LABELS[p.action] || p.action}</Badge>
                   </div>
+                  <small className="break-all">适用范围 · {audienceLabel(p.audience)}</small>
                   {p.description && <small>{p.description}</small>}
                 </div>
                 <div className="net87-actions !flex-nowrap justify-end">

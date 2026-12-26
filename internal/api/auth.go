@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"qingzhou/internal/auth"
 	"qingzhou/internal/idgen"
 	"qingzhou/internal/store"
@@ -200,7 +201,7 @@ func (a *API) handleLogin(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "签发令牌失败")
 		return
 	}
-	ok(w, J{"token": tok, "user": userView(u)})
+	ok(w, J{"token": tok, "user": a.userView(u)})
 }
 
 func (a *API) handleMe(w http.ResponseWriter, r *http.Request) {
@@ -214,7 +215,7 @@ func (a *API) handleMe(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "用户不存在")
 		return
 	}
-	ok(w, userView(u))
+	ok(w, a.userView(u))
 }
 
 func (a *API) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -273,7 +274,7 @@ func (a *API) authMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		// Session must still exist (supports remote logout / revocation).
-		if claims.ID == "" || !a.st.SessionValid(claims.ID) {
+		if owner, valid := a.st.SessionOwner(claims.ID); !valid || owner != claims.UserID {
 			fail(w, http.StatusUnauthorized, "登录已失效，请重新登录")
 			return
 		}
@@ -289,7 +290,7 @@ func (a *API) authMiddleware(next http.Handler) http.Handler {
 func (a *API) requireAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		role, _ := r.Context().Value(ctxRole).(string)
-		if role != "admin" {
+		if !adminRouteAllowed(role, r.Method, chi.RouteContext(r.Context()).RoutePattern()) {
 			fail(w, http.StatusForbidden, "需要管理员权限")
 			return
 		}
@@ -307,7 +308,11 @@ func bearerOrCookie(r *http.Request) string {
 	return ""
 }
 
-func userView(u *store.User) J {
+func (a *API) userView(u *store.User) J {
+	staffRole := ""
+	if u.Role == "user" && u.Status == "active" {
+		staffRole = a.st.StaffRole(u.ID)
+	}
 	email := ""
 	if u.Email.Valid {
 		email = u.Email.String
@@ -321,6 +326,7 @@ func userView(u *store.User) J {
 		"email_change_via_oidc": u.PasswordHash == "!oauth2",
 		"role":                  u.Role,
 		"is_admin":              u.Role == "admin",
+		"staff_role":            staffRole,
 		"status":                u.Status,
 		"points":                u.Points,
 	}

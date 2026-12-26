@@ -40,13 +40,17 @@ type InAppNotification struct {
 }
 
 func (s *Store) CreateInAppNotification(userID int64, title, content, category string, sourceID int64) error {
+	return createInAppNotification(s.db, userID, title, content, category, sourceID)
+}
+
+func createInAppNotification(q execer, userID int64, title, content, category string, sourceID int64) error {
 	if userID <= 0 || strings.TrimSpace(title) == "" {
 		return nil
 	}
 	if strings.TrimSpace(category) == "" {
 		category = "notice"
 	}
-	_, err := s.db.Exec(`INSERT INTO in_app_notifications (user_id, title, content, category, source_id, read_at, created_at)
+	_, err := q.Exec(`INSERT INTO in_app_notifications (user_id, title, content, category, source_id, read_at, created_at)
 		VALUES (?, ?, ?, ?, ?, 0, ?)`, userID, strings.TrimSpace(title), strings.TrimSpace(content), category, sourceID, time.Now().Unix())
 	return err
 }

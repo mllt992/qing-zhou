@@ -28,7 +28,7 @@ func (s *Store) SetPlanAutoRenew(userID, bucketID int64, enabled bool) error {
 
 	var kind, queueKey string
 	var packageID int64
-	if err := tx.QueryRow(`SELECT kind, package_id, queue_key FROM user_plans WHERE id=? AND user_id=?`, bucketID, userID).
+	if err := tx.QueryRow(`SELECT kind, package_id, queue_key FROM user_plans WHERE id=? AND user_id=? AND status<>'retired'`, bucketID, userID).
 		Scan(&kind, &packageID, &queueKey); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrBucketNotFound

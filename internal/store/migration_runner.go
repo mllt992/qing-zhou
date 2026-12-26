@@ -163,6 +163,9 @@ END;`)
 			return err
 		}},
 		{35, "code_batches", migrateCodeBatches},
+		{36, "refund_order_consistency", migrateRefundOrders},
+		{37, "routing_audience", migrateRoutingAudience},
+		{38, "admin_access_and_write_audit", migrateAdminAccess},
 		{39, "server_alert_archive", migrateServerAlertArchive},
 	}
 }

@@ -113,17 +113,22 @@ function composedText(kind, raw){
     return value ? spec[2] + ',' + value : '';
   }).filter(Boolean).join('\n');
 }
+function audienceLabel(a){
+ if (!a || a.kind === 'all') return '全体用户';
+ return (a.kind === 'user_group' ? '用户组 · ' : '套餐 · ') + (a.name || '已删除 #' + a.id);
+}
 function renderUser(data){
   clear(app);
   if (!data.enabled) app.appendChild(el('p','管理员已停用叠加规则。','warn'));
   if (!data.permissions.user_rules) app.appendChild(el('p','管理员已关闭自建规则，你已有的规则暂停生效。','warn'));
   const adminCard = el('div','');
   adminCard.appendChild(el('h2','管理员规则'));
+  adminCard.appendChild(el('p','按适用范围筛选，再按管理员强制、个人规则、系统可选的顺序匹配。','muted'));
   (data.admin_rules || []).forEach(item => {
     const row = el('div','','row');
     const text = el('div','');
     text.appendChild(el('b', (item.control === 'locked' ? '锁定 · ' : '') + item.name));
-    text.appendChild(el('span', actionName(item.action) + ' · ' + item.entry_count + ' 条', 'muted'));
+    text.appendChild(el('span', actionName(item.action) + ' · ' + audienceLabel(item.audience) + ' · ' + item.entry_count + ' 条', 'muted'));
     row.appendChild(text);
     if (item.control === 'optional') {
       const btn = el('button', item.enabled ? '已开启' : '已关闭');
@@ -179,7 +184,7 @@ function renderUser(data){
   const profile = el('select');
   [['cn-direct','智能分流'],['legacy','旧链接'],['proxy-all','全部代理']].forEach(pair => { const o = el('option', pair[1]); o.value = pair[0]; profile.appendChild(o) });
   const box = el('div','');
-  async function showEff(){ clear(box); const list = await api('/api/user/routing/effective?profile=' + encodeURIComponent(profile.value)); if (list.note) box.appendChild(el('p', list.note, 'warn')); (list.items || []).forEach(item => box.appendChild(el('p', item.name + ' · ' + actionName(item.action) + ' · ' + (item.status === 'applied' ? '已生效' : '已跳过 ' + (item.reason || ''))))); }
+  async function showEff(){ clear(box); const list = await api('/api/user/routing/effective?profile=' + encodeURIComponent(profile.value)); if (list.note) box.appendChild(el('p', list.note, 'warn')); (list.items || []).forEach(item => box.appendChild(el('p', item.name + ' · ' + (item.tier === 'user' ? '个人规则' : audienceLabel(item.audience)) + ' · ' + actionName(item.action) + ' · ' + (item.status === 'applied' ? '已生效' : '已跳过 ' + (item.reason || ''))))); }
   profile.onchange = () => showEff().catch(e => alert(e.message));
   eff.appendChild(profile); eff.appendChild(box); app.appendChild(eff); showEff().catch(e => alert(e.message));
 }
@@ -190,7 +195,7 @@ function renderAdmin(policies, settings){
   app.appendChild(sw);
   (policies.items || []).forEach(item => {
     const row = el('div','','row');
-    const text = el('div',''); text.appendChild(el('b', item.name)); text.appendChild(el('span', actionName(item.action) + ' · ' + item.user_control + ' · ' + item.entry_count + ' 条', 'muted'));
+    const text = el('div',''); text.appendChild(el('b', item.name)); text.appendChild(el('span', actionName(item.action) + ' · ' + audienceLabel(item.audience) + ' · ' + item.user_control + ' · ' + item.entry_count + ' 条', 'muted'));
     row.appendChild(text); app.appendChild(row);
   });
   const preview = el('div','');

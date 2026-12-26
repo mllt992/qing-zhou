@@ -6,7 +6,7 @@ import { AdminRouting } from '@/pages/admin/AdminRouting'
 
 function setup() {
   const policies = [
-    { id: 1, creator_name: 'ops（ops@example.invalid）', name: '锁定', action: 'block', tier: 'admin_locked', user_control: 'locked_on', enabled: true },
+    { id: 1, audience: { kind: 'user_group', id: 12, name: '办公组' }, creator_name: 'ops（ops@example.invalid）', name: '锁定', action: 'block', tier: 'admin_locked', user_control: 'locked_on', enabled: true },
     { id: 2, creator_name: '系统', name: '规则甲', rule_set_id: 32, action: 'ai', tier: 'admin_optional', user_control: 'optional_off', enabled: true },
     { id: 3, name: '规则乙', action: 'proxy', tier: 'admin_optional', user_control: 'optional_on', enabled: true },
   ]
@@ -15,13 +15,13 @@ function setup() {
   const settings = { version: 42, overlay_enabled: true, user_rules_enabled: true, user_import_enabled: false, user_url_import_enabled: false, limits: { user: quota, admin: quota } }
   const mock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input).replace('/api/admin/routing', '')
-    if (!init?.method && path === '/policies') return json({ items: policies, version: 42 })
+    if (!init?.method && path === '/policies') return json({ items: policies, version: 42, audience_options: [{ kind: 'user_group', id: 12, name: '办公组' }, { kind: 'package', id: 4, name: '流媒体套餐' }] })
     if (!init?.method && path === '/presets') return json({ items: [preset], note: '内置直连说明' })
     if (!init?.method && path === '/settings') return json(settings)
     if (!init?.method && path === '/rule-sets/32/entries?offset=0&limit=50') return json({ items: [{ type: 'domain', value: 'example.test' }], total: 1 })
     if (!init?.method && path === '/rule-sets/32') return json({ id:32, ref_count:1, source_kind:'text', text:'DOMAIN,example.test' })
     if (path === '/parse') return json({ stats: {accepted: 1, skipped: 1}, issues: [{line:2,message:'格式无效'}] })
-    if (path === '/preview') return json({ effective: [], snippet: '编译结果', applies: true, truncated: false })
+    if (path === '/preview') return json({ effective: [{policy_id:1, name:'放行列表', tier:'admin_locked', action:'direct', match:'domain login.example', before_block:true, status:'applied'}], snippet: '编译结果', applies: true, truncated: false })
     if (path === '/rule-sets/import' && JSON.parse(String(init?.body)).dry_run)
       return json({ preview_id: 'p-1', rejected: false, sample: [{ type: 'domain', value: 'custom.test' }], stats: { accepted: 1 } })
     return json({ version: 43 })
@@ -48,7 +48,7 @@ describe('AdminRouting matches versioned Go API contracts', () => {
     const preview = screen.getByRole('dialog')
     await user.type(within(preview).getByLabelText('用户编号'), '7')
     await user.click(within(preview).getByRole('button', { name: '生成预览' }))
-    await within(preview).findByText('编译结果')
+    expect(await within(preview).findByText(/编译结果/, {selector:'pre'})).toHaveTextContent(/管理员强制.*模板拦截前放行.*完整域名 login.example.*直连.*生效/)
     expect(JSON.parse(String(sent('/preview', 'POST')?.body))).toEqual({ user_id: 7, format: 'singbox', profile: 'cn-direct' })
     await user.keyboard('{Escape}')
     await user.click(screen.getAllByRole('button', { name: '查看条目' })[1])
@@ -66,6 +66,19 @@ describe('AdminRouting matches versioned Go API contracts', () => {
     expect(sent('/policies/2?version=42', 'DELETE')).toBeUndefined()
     await user.click(screen.getByRole('button', { name: '确认删除' }))
     await waitFor(() => expect(sent('/policies/2?version=42', 'DELETE')).toBeDefined())
+  })
+
+  it('labels group targets and sends a plan audience without trusting client-side names', async () => {
+    const { user, sent } = setup()
+    expect(await screen.findByText('适用范围 · 用户组 · 办公组 (#12)')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: '新建策略' }))
+    const editor = within(screen.getByRole('dialog'))
+    await user.type(editor.getByLabelText('策略名称'), '定向代理')
+    await user.selectOptions(editor.getByLabelText('适用范围'), 'package:4')
+    await user.click(editor.getByRole('button', { name: '批量粘贴' }))
+    await user.type(editor.getByLabelText(/规则条目/), 'video.example')
+    await user.click(editor.getByRole('button', { name: '保存策略' }))
+    await waitFor(() => expect(JSON.parse(String(sent('/policies', 'POST')?.body)).audience).toEqual({ kind: 'package', id: 4 }))
   })
 
   it('shows presets, sends policy enum values, and forwards version and quotas', async () => {
@@ -125,6 +138,31 @@ describe('AdminRouting matches versioned Go API contracts', () => {
     ]}))
     expect(JSON.parse(String(sent('/policies','POST')?.body))).not.toHaveProperty('text')
   })
+
+  it('只给强制策略中的直连和代理条目提供模板拦截前放行', async () => {
+    const {user,sent}=setup()
+    await user.click(await screen.findByRole('button',{name:'新建策略'}))
+    const editor=within(screen.getByRole('dialog'))
+    await user.type(editor.getByLabelText('策略名称'),'放行列表')
+    await user.click(editor.getByLabelText('规则 1 匹配值'))
+    await user.paste('pass.example')
+    const findSwitch = () => editor.queryByRole('switch',{name:'规则 1 模板拦截前放行'})
+    expect(findSwitch()).toBeNull()
+    await user.selectOptions(editor.getByLabelText('规则 1 动作'),'direct')
+    expect(findSwitch()).toBeDisabled()
+    await user.selectOptions(editor.getByLabelText('用户控制'),'locked_on')
+    await user.click(findSwitch()!)
+    expect(findSwitch()).toBeChecked()
+    await user.selectOptions(editor.getByLabelText('规则 1 动作'),'block')
+    expect(findSwitch()).toBeNull()
+    await user.selectOptions(editor.getByLabelText('规则 1 动作'),'proxy')
+    expect(findSwitch()).not.toBeChecked()
+    await user.click(findSwitch()!)
+    await user.click(editor.getByRole('button',{name:'保存策略'}))
+    await waitFor(() => expect(JSON.parse(String(sent('/policies','POST')?.body))).toMatchObject({
+      user_control:'locked_on', entries:[{type:'domain', value:'pass.example', action:'proxy', before_block:true}]
+    }))
+  }, 30000)
 
   it('requires a server-parsed preview before saving an import', async () => {
     const { user, sent } = setup()

@@ -44,6 +44,44 @@ describe('用户页 V8.8.1 API 兼容',()=>{
     expect(distinct[1].duration_days).toBe(30)
     expect(distinct[1].idempotency_key).not.toBe(first[1].idempotency_key)
   },15000)
+  it.each([true, false])('报价变更必须再次确认，允许直接取消（重新确认 %s）', async confirm => {
+    const original = { id: 4, name: '测试套餐', type: 'plan', duration_days: 30, price_points: 100, traffic_bytes: 10 * 1024 ** 3, quote_versions: {30:'old'} }
+    const offer = { ...original, price_points: 250, traffic_bytes: 2 * 1024 ** 3, quote_versions: {30:'new'} }
+    mock.apiGet.mockImplementation(async (url:string) => url === '/api/user/packages' ? [original] : [])
+    mock.apiPost.mockRejectedValueOnce(Object.assign(new Error('报价变化'), {status:409, data:{offer}})).mockResolvedValueOnce({order_id:61,points:749})
+    render(<MemoryRouter><UserShop/></MemoryRouter>)
+    fireEvent.click(await screen.findByRole('button', {name:'测试套餐 购买'}))
+    const dialog = within(await screen.findByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', {name:'确认支付'}))
+    expect(await dialog.findByRole('alert')).toHaveTextContent(/原报价.*10(\.0+)? GB.*100 积分/)
+    expect(dialog.getByText(/30 天 · 2(\.0+)? GB/)).toBeVisible()
+    expect(dialog.getByText('250 积分')).toBeVisible()
+    expect(mock.apiPost).toHaveBeenCalledTimes(1)
+    const first = mock.apiPost.mock.calls[0][1]
+    expect(first.quote_version).toBe('old')
+    fireEvent.click(dialog.getByRole('button', {name:confirm ? '按新报价确认支付' : '取消'}))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(mock.apiPost).toHaveBeenCalledTimes(confirm ? 2 : 1)
+    if (confirm) expect(mock.apiPost.mock.calls[1][1]).toEqual({...first,quote_version:'new'})
+  })
+  it('续费组用尽和到期待重试仍可关停，排队与历史不重复显示开关',async()=>{
+    const plan={name:'用尽套餐',status:'exhausted',kind:'plan',used:20,traffic_limit:20,expiry_at:2000000000,auto_renew:true,can_manage_auto_renew:true}
+    mock.apiGet.mockImplementation(async (url:string) => url==='/api/user/plans' ? [
+      {...plan,id:1},
+      {...plan,id:2,name:'重试套餐',status:'expired',expiry_at:1,auto_renew_retry:true,auto_renew:mock.apiPut.mock.calls.length===0},
+      {...plan,id:3,name:'排队套餐',status:'queued',can_manage_auto_renew:false},
+      {...plan,id:4,name:'历史套餐',status:'expired',expiry_at:1,can_manage_auto_renew:false},
+    ] : [])
+    mock.apiPut.mockResolvedValue({id:2,auto_renew:false})
+    sub()
+    expect(await screen.findByRole('switch',{name:'用尽套餐 自动续费'})).toBeChecked()
+    const retry=screen.getByRole('switch',{name:'重试套餐 自动续费'})
+    expect(retry).toHaveAccessibleDescription(/等待重试.*补足积分/)
+    expect(screen.getAllByRole('switch',{name:/自动续费/})).toHaveLength(2)
+    fireEvent.click(retry)
+    await waitFor(()=>expect(mock.apiPut).toHaveBeenCalledWith('/api/user/plans/2/auto-renew',{enabled:false}))
+    await waitFor(()=>expect(retry).not.toBeChecked())
+  })
   it('自动续订采用 enabled，并且节点暂不可读时显示真实原因',async()=>{
     const plan={id:17,name:'测试套餐',status:'active',kind:'plan',used:1,traffic_limit:20,expiry_at:2000000000,auto_renew:false}
     mock.apiGet.mockImplementation(async (url:string) => {

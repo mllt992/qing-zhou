@@ -380,6 +380,12 @@ export function WorkspaceShell({ mode, children }: WorkspaceShellProps) {
 
   const renderFooter = (onAction?: () => void) => (
     <footer className="sidebar-role85">
+      {mode === 'user' && user?.staff_role && (
+        <Button size="sm" variant="ghost" className="role-switch86 w-full justify-start gap-2"
+          onClick={() => { onAction?.(); navigate('/operations') }}>
+          <Shield size={15} />{user.staff_role === 'auditor' ? '只读审计' : '节点运维'}
+        </Button>
+      )}
       {(mode === 'admin' || isAdmin) && (
         <Button
           size="sm"

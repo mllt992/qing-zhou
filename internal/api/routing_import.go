@@ -142,14 +142,15 @@ func (a *API) handleRoutingImportURL(w http.ResponseWriter, r *http.Request, adm
 		return
 	}
 	var req struct {
-		URL      string `json:"url"`
-		Format   string `json:"format"`
-		DryRun   bool   `json:"dry_run"`
-		Preview  string `json:"preview_id"`
-		Name     string `json:"name"`
-		Action   string `json:"action"`
-		Version  int64  `json:"version"`
-		Interval int    `json:"refresh_interval"`
+		Audience json.RawMessage `json:"audience"`
+		URL      string          `json:"url"`
+		Format   string          `json:"format"`
+		DryRun   bool            `json:"dry_run"`
+		Preview  string          `json:"preview_id"`
+		Name     string          `json:"name"`
+		Action   string          `json:"action"`
+		Version  int64           `json:"version"`
+		Interval int             `json:"refresh_interval"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, "请求格式错误")
@@ -172,7 +173,7 @@ func (a *API) handleRoutingImportURL(w http.ResponseWriter, r *http.Request, adm
 	}
 	if req.Preview != "" && !req.DryRun && r.URL.Query().Get("dry_run") != "1" {
 		fields := map[string]string{
-			"preview_id": req.Preview, "name": req.Name, "action": req.Action,
+			"audience": string(req.Audience), "preview_id": req.Preview, "name": req.Name, "action": req.Action,
 			"version":          strconv.FormatInt(req.Version, 10),
 			"refresh_interval": strconv.Itoa(req.Interval),
 		}
@@ -254,6 +255,14 @@ func (a *API) confirmImport(w http.ResponseWriter, r *http.Request, uid int64, a
 		SourceKind: importKind(item.SourceURL, fields), SourceURL: item.SourceURL,
 		RefreshInterval: interval, Document: item.Doc, Opaque: item.Opaque, Raw: item.Raw,
 		AllowDuplicate: fields["allow_duplicate"] == "1" || fields["allow_duplicate"] == "true",
+	}
+	if admin && fields["audience"] != "" {
+		var target routing.Audience
+		if err := json.Unmarshal([]byte(fields["audience"]), &target); err != nil {
+			fail(w, http.StatusBadRequest, "策略适用范围无效")
+			return
+		}
+		in.Audience = &target
 	}
 	if fields["user_can_toggle"] != "" {
 		v := fields["user_can_toggle"] == "1" || fields["user_can_toggle"] == "true"
@@ -454,19 +463,20 @@ func readImportBody(r *http.Request) ([]byte, string, map[string]string, string)
 		return body, format, fields, ""
 	}
 	var req struct {
-		Text            string `json:"text"`
-		Format          string `json:"format"`
-		DryRun          bool   `json:"dry_run"`
-		PreviewID       string `json:"preview_id"`
-		Name            string `json:"name"`
-		Action          string `json:"action"`
-		Version         int64  `json:"version"`
-		Description     string `json:"description"`
-		UserControl     string `json:"user_control"`
-		AllowDuplicate  bool   `json:"allow_duplicate"`
-		RefreshInterval int    `json:"refresh_interval"`
-		UserCanToggle   *bool  `json:"user_can_toggle"`
-		DefaultOn       *bool  `json:"default_on"`
+		Text            string          `json:"text"`
+		Format          string          `json:"format"`
+		DryRun          bool            `json:"dry_run"`
+		Audience        json.RawMessage `json:"audience"`
+		PreviewID       string          `json:"preview_id"`
+		Name            string          `json:"name"`
+		Action          string          `json:"action"`
+		Version         int64           `json:"version"`
+		Description     string          `json:"description"`
+		UserControl     string          `json:"user_control"`
+		AllowDuplicate  bool            `json:"allow_duplicate"`
+		RefreshInterval int             `json:"refresh_interval"`
+		UserCanToggle   *bool           `json:"user_can_toggle"`
+		DefaultOn       *bool           `json:"default_on"`
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, (8<<20)+1))
 	if err != nil {
@@ -481,6 +491,7 @@ func readImportBody(r *http.Request) ([]byte, string, map[string]string, string)
 	fields["version"] = strconv.FormatInt(req.Version, 10)
 	fields["description"] = req.Description
 	fields["user_control"] = req.UserControl
+	fields["audience"] = string(req.Audience)
 	fields["refresh_interval"] = strconv.Itoa(req.RefreshInterval)
 	if req.DryRun {
 		fields["dry_run"] = "1"
