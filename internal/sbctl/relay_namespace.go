@@ -152,13 +152,27 @@ func (c *Controller) inspectRelayNamespace(ctx context.Context, sv *store.Server
 }
 
 func (c *Controller) applyRemoteConfig(ctx context.Context, sv *store.Server, raw []byte) (bool, error) {
+	return c.applyRemoteChecked(ctx, sv, raw, false)
+}
+
+func (c *Controller) applyRemoteChecked(ctx context.Context, sv *store.Server, raw []byte, canary bool) (bool, error) {
 	cfg := SSHConfigFor(sv)
 	if st, ok := c.st.(registeredInbounds); ok {
-		listeners, err := registeredListeners(st, sv.ID, raw)
+		listeners, err := registeredListenersFor(st, sv.ID, raw, 0, canary)
 		if err != nil {
 			return false, fmt.Errorf("准备远端业务验收失败: %w", err)
 		}
 		cfg.BusinessListeners = listeners
+	}
+	if canary {
+		if len(cfg.BusinessListeners) == 0 {
+			return false, fmt.Errorf("灰度服务器没有可验收的登记入站，未下发")
+		}
+		for _, listener := range cfg.BusinessListeners {
+			if !listener.HasHandshake() {
+				return false, fmt.Errorf("灰度入站 %d 仅支持监听检查，无法确认协议握手，未下发", listener.ID)
+			}
+		}
 	}
 	return c.applyWithRelayNamespace(ctx, sv.ID, sv, raw, func(force bool) (bool, error) {
 		if manager, ok := c.remoteMgr.(interface {

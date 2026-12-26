@@ -146,6 +146,8 @@ func (c *Controller) drain() {
 	for {
 		c.schedMu.Lock()
 		all := c.pendingAll
+		canary := c.pendingCanary
+		c.pendingCanary = 0
 		requestRevision := c.pendingAllRevision
 		c.pendingAll = false
 		c.pendingAllRevision = 0
@@ -171,7 +173,9 @@ func (c *Controller) drain() {
 			// would replace "SSH 下发失败: ..." on the machine that actually failed
 			// with the same generic line on every machine.
 			before := c.statusSeqs(servers)
-			c.runTrackedRebuild(requestRevision, c.Rebuild)
+			c.runTrackedRebuild(requestRevision, func() error {
+				return c.rebuildUntilStableWithCanary(false, true, canary)
+			})
 			st := c.status(AllTarget)
 			for _, id := range servers {
 				c.setStatusFromIfUntouched(id, st, before[id])

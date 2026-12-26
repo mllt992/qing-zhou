@@ -205,6 +205,26 @@ it('只在二次确认后重新下发指定机器，不触发全量重建', asyn
   await waitFor(()=>expect(api.apiPost).toHaveBeenCalledExactlyOnceWith('/api/admin/sb/resync',{server_id:2}))
 })
 
+it('自检只传登记编号，灰度确认披露全量范围并支持取消',async()=>{
+  api.apiPost.mockImplementation(async (url:string)=>url.endsWith('/listener-check')
+    ? {server_id:2,checks:[{inbound_id:1,status:'unknown',message:'无可验证的回环 TCP 监听'}]}
+    : {canary_id:2,queued:'all',revision:1})
+  render(<MemoryRouter><AdminSingbox/></MemoryRouter>)
+  fireEvent.mouseDown(await screen.findByRole('tab',{name:/出口链路拓扑/}),{button:0,ctrlKey:false})
+  fireEvent.click(await screen.findByRole('button',{name:'自检入站 测试入站'}))
+  expect(await screen.findByText('无可验证的回环 TCP 监听')).toBeVisible()
+  expect(api.apiPost).toHaveBeenCalledExactlyOnceWith('/api/admin/sb/listener-check',{server_id:2,inbound_id:1})
+  const launch=screen.getByRole('button',{name:'以 甲服务器 灰度下发'})
+  fireEvent.click(launch)
+  const pane=within(await screen.findByRole('dialog'))
+  expect(pane.getByText(/自动下发全部托管机器/)).toBeVisible()
+  fireEvent.click(pane.getByRole('button',{name:'取消'}))
+  expect(api.apiPost).toHaveBeenCalledTimes(1)
+  fireEvent.click(launch)
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button',{name:'确认灰度并全量下发'}))
+  await waitFor(()=>expect(api.apiPost).toHaveBeenLastCalledWith('/api/admin/sb/canary',{server_id:2}))
+})
+
 it('restores single egress paste as a parse-only operation and writes only after save',async()=>{
   render(<MemoryRouter><AdminSingbox/></MemoryRouter>)
   fireEvent.mouseDown(await screen.findByRole('tab',{name:/出口链路拓扑/}),{button:0,ctrlKey:false})

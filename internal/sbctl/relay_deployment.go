@@ -61,7 +61,7 @@ func deploymentDependencies(st ConfigStore) (map[int64][]int64, error) {
 // A wave has no internal dependencies. The caller waits for every apply and
 // verification to finish before invoking the next wave. Keep manual server
 // order within each wave. Independent components still run when one fails.
-func (c *Controller) deployInOrder(servers []*store.Server, needs map[int64][]int64,
+func (c *Controller) deployInOrder(servers []*store.Server, needs map[int64][]int64, canary int64,
 	applyPanel func(), applyServers func([]*store.Server), reject func(int64, error)) {
 	var pending []int64
 	byID := map[int64]*store.Server{}
@@ -74,9 +74,29 @@ func (c *Controller) deployInOrder(servers []*store.Server, needs map[int64][]in
 			byID[sv.ID] = sv
 		}
 	}
+	if canary != 0 {
+		sv := byID[canary]
+		if sv == nil || isLocalHost(sv.Host) || len(needs[canary]) > 0 {
+			reject(canary, fmt.Errorf("灰度服务器 %d 须是已启用且无下游依赖的远端服务器，未下发", canary))
+			return
+		}
+		applyServers([]*store.Server{sv})
+		if c.status(canary).State != "ok" {
+			reason := fmt.Errorf("灰度服务器 %d 验收未通过，已停止全量下发", canary)
+			for _, id := range pending {
+				if id != canary {
+					reject(id, reason)
+				}
+			}
+			return
+		}
+	}
 	c.deploymentWaves(pending, needs, true, func(ready []int64) {
 		var wave []*store.Server
 		for _, id := range ready {
+			if id == canary && canary != 0 {
+				continue
+			}
 			if id == store.LocalNodeID {
 				applyPanel()
 			} else {

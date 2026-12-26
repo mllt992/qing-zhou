@@ -80,6 +80,10 @@ func (r renderedListener) certificate() (*x509.Certificate, error) {
 // candidate. Discard quarantined listeners and never target addresses provided
 // solely by a base config, protocol options or a request parameter.
 func registeredListeners(st registeredInbounds, serverID int64, raw []byte) ([]sshctl.ManagedListener, error) {
+	return registeredListenersFor(st, serverID, raw, 0, false)
+}
+
+func registeredListenersFor(st registeredInbounds, serverID int64, raw []byte, inboundID int64, requireAll bool) ([]sshctl.ManagedListener, error) {
 	var config struct {
 		Inbounds []renderedListener `json:"inbounds"`
 	}
@@ -92,7 +96,7 @@ func registeredListeners(st registeredInbounds, serverID int64, raw []byte) ([]s
 	}
 	byTag := make(map[string]*store.SbInbound)
 	for _, ib := range registered {
-		if ib.Enabled && ib.ServerID == serverID {
+		if ib.Enabled && ib.ServerID == serverID && (inboundID == 0 || ib.ID == inboundID) {
 			byTag[ib.Tag] = ib
 		}
 	}
@@ -141,6 +145,10 @@ func registeredListeners(st registeredInbounds, serverID int64, raw []byte) ([]s
 			}
 		}
 		out = append(out, target)
+		delete(byTag, r.Tag)
+	}
+	if requireAll && len(byTag) != 0 {
+		return nil, errors.New("部分已启用入站无法进行回环协议验收，请选择其他灰度服务器")
 	}
 	return out, nil
 }
