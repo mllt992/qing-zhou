@@ -163,6 +163,7 @@ END;`)
 			return err
 		}},
 		{35, "code_batches", migrateCodeBatches},
+		{38, "admin_access_and_write_audit", migrateAdminAccess},
 	}
 }
 

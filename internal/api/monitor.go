@@ -460,6 +460,13 @@ func (a *API) handleMonitorAlerts(w http.ResponseWriter, r *http.Request) {
 	if alerts == nil {
 		alerts = []*store.ServerAlert{}
 	}
+	role := r.Context().Value(ctxRole)
+	if role == store.RoleOperator || role == store.RoleAuditor {
+		// Free-form alert messages may carry private host or process details.
+		for _, alert := range alerts {
+			alert.Message = ""
+		}
+	}
 	ok(w, alerts)
 }
 

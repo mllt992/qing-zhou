@@ -25,6 +25,15 @@ func (a *API) handleAdminListNodes(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "读取节点失败")
 		return
 	}
+	role := r.Context().Value(ctxRole)
+	if role == store.RoleOperator || role == store.RoleAuditor {
+		public := make([]J, 0, len(nodes))
+		for _, n := range nodes {
+			public = append(public, J{"id": n.ID, "name": n.Name, "type": n.Type, "protocol": n.Protocol, "enabled": n.Enabled})
+		}
+		ok(w, public)
+		return
+	}
 	ok(w, nodes)
 }
 

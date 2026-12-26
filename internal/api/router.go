@@ -420,8 +420,13 @@ func (a *API) Router() http.Handler {
 	// Admin only
 	r.Group(func(ar chi.Router) {
 		ar.Use(a.authMiddleware)
+		ar.Use(a.resolveAdminSession)
+		ar.Use(a.auditAdminWrites)
 		ar.Use(a.requireAdmin)
 		ar.Use(a.enforceAPITokenScope)
+		ar.Get("/api/admin/staff", a.handleStaffAccounts)
+		ar.Put("/api/admin/staff/{id}", a.handleSetStaffRole)
+		ar.Put("/api/admin/nodes/{id}/enabled", a.handleNodeEnabled)
 		ar.Get("/api/admin/tokens", a.handleAdminListAPITokens)
 		ar.Post("/api/admin/tokens", a.handleAdminCreateAPIToken)
 		ar.Put("/api/admin/tokens/{id}/mcp-scopes", a.handleAdminUpdateMCPTokenScopes)

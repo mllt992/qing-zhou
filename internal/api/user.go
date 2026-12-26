@@ -191,7 +191,7 @@ func (a *API) handleRegister(w http.ResponseWriter, r *http.Request) {
 
 	u, _ = a.st.UserByID(id)
 	tok, _ := a.issueLogin(w, r, u)
-	ok(w, J{"token": tok, "user": userView(u)})
+	ok(w, J{"token": tok, "user": a.userView(u)})
 }
 
 // provisionClient creates the user's proxy identity: it mints and stores
