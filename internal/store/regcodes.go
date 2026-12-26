@@ -2,11 +2,16 @@ package store
 
 import (
 	"crypto/rand"
+	"database/sql"
+	"errors"
 	"strings"
 	"time"
 )
 
+var ErrRegCodeGroupMissing = errors.New("所选用户组已不存在，请刷新后重新选择")
+
 type RegCode struct {
+	BatchID   int64        `json:"batch_id"`
 	ID        int64        `json:"id"`
 	Code      string       `json:"code"`
 	MaxUses   int64        `json:"max_uses"` // 0 = unlimited
@@ -41,7 +46,25 @@ func genRegCode(n int) string {
 }
 
 func (s *Store) ListRegCodes() ([]*RegCode, error) {
-	rows, err := s.db.Query(`SELECT id, code, max_uses, used, enabled, note, created_at FROM reg_codes ORDER BY id DESC`)
+	return s.listRegCodes(0)
+}
+
+// RegCodeBatch omits the individual registration records and group grants.
+func (s *Store) RegCodeBatch(id int64) ([]*RegCode, error) {
+	if id < 1 {
+		return nil, errInvalidBatch
+	}
+	return s.listRegCodes(id)
+}
+
+func (s *Store) listRegCodes(batchID int64) ([]*RegCode, error) {
+	query := `SELECT id, batch_id, code, max_uses, used, enabled, note, created_at FROM reg_codes`
+	var args []any
+	if batchID > 0 {
+		query += " WHERE batch_id=?"
+		args = append(args, batchID)
+	}
+	rows, err := s.db.Query(query+" ORDER BY id DESC", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +73,7 @@ func (s *Store) ListRegCodes() ([]*RegCode, error) {
 	byID := map[int64]*RegCode{}
 	for rows.Next() {
 		var c RegCode
-		if err := rows.Scan(&c.ID, &c.Code, &c.MaxUses, &c.Used, &c.Enabled, &c.Note, &c.CreatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.BatchID, &c.Code, &c.MaxUses, &c.Used, &c.Enabled, &c.Note, &c.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, &c)
@@ -58,6 +81,9 @@ func (s *Store) ListRegCodes() ([]*RegCode, error) {
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if batchID > 0 {
+		return out, nil
 	}
 	// attach consumption records
 	urows, err := s.db.Query(`SELECT code_id, user_id, username, email, used_at FROM reg_code_uses ORDER BY used_at`)
@@ -135,29 +161,52 @@ func (s *Store) GenerateRegCodes(count int, maxUses int64, note string, groupIDs
 	if count > 200 {
 		count = 200
 	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var batchID int64
+	// The selector can be stale. Check once inside the write transaction so
+	// no invite is handed out without all the grants the issuer selected.
+	for _, gid := range groupIDs {
+		var found int
+		err := tx.QueryRow("SELECT 1 FROM user_groups WHERE id=?", gid).Scan(&found)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrRegCodeGroupMissing
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 	now := time.Now().Unix()
 	codes := make([]string, 0, count)
 	for i := 0; i < count; i++ {
 		code := genRegCode(8)
-		res, err := s.db.Exec(`INSERT INTO reg_codes (code, max_uses, used, enabled, note, created_at)
-			VALUES (?,?,0,1,?,?)`, code, maxUses, note, now)
+		res, err := tx.Exec(`INSERT INTO reg_codes (batch_id, code, max_uses, used, enabled, note, created_at)
+            VALUES (?,?,?,0,1,?,?)`, batchID, code, maxUses, note, now)
 		if err != nil {
-			continue // collision (rare) — skip
+			return nil, err
 		}
-		// A code that was asked to grant groups but doesn't is worse than no
-		// code: the admin hands it out believing it unlocks their packages, and
-		// the redeemer silently gets nothing. Drop the code and report instead.
-		if len(groupIDs) > 0 {
-			id, err := res.LastInsertId()
-			if err != nil {
-				return codes, err
+		id, err := res.LastInsertId()
+		if err != nil {
+			return nil, err
+		}
+		if i == 0 {
+			batchID = id
+			if _, err := tx.Exec(`UPDATE reg_codes SET batch_id=id WHERE id=?`, id); err != nil {
+				return nil, err
 			}
-			if err := s.SetRegCodeUserGroups(id, groupIDs); err != nil {
-				_, _ = s.db.Exec(`DELETE FROM reg_codes WHERE id=?`, id)
-				return codes, err
+		}
+		if len(groupIDs) > 0 {
+			if err := setRegCodeUserGroups(tx, id, groupIDs); err != nil {
+				return nil, err
 			}
 		}
 		codes = append(codes, code)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 	return codes, nil
 }

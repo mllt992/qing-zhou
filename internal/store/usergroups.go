@@ -29,7 +29,7 @@ func (s *Store) ListUserGroups() ([]*UserGroup, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []*UserGroup
+	out := []*UserGroup{}
 	for rows.Next() {
 		var g UserGroup
 		if err := rows.Scan(&g.ID, &g.Name, &g.Description, &g.SortOrder, &g.CreatedAt); err != nil {
@@ -447,6 +447,13 @@ func (s *Store) SetRegCodeUserGroups(codeID int64, groupIDs []int64) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := setRegCodeUserGroups(tx, codeID, groupIDs); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func setRegCodeUserGroups(tx *sql.Tx, codeID int64, groupIDs []int64) error {
 	if _, err := tx.Exec(`DELETE FROM reg_code_user_groups WHERE code_id=?`, codeID); err != nil {
 		return err
 	}
@@ -456,7 +463,7 @@ func (s *Store) SetRegCodeUserGroups(codeID int64, groupIDs []int64) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (s *Store) RegCodeUserGroupIDs(codeID int64) ([]int64, error) {

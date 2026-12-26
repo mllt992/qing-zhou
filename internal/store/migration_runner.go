@@ -162,6 +162,7 @@ END;`)
                 ) THEN '1' ELSE '0' END`)
 			return err
 		}},
+		{35, "code_batches", migrateCodeBatches},
 	}
 }
 

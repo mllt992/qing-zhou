@@ -1,8 +1,8 @@
 import { FilterChoices } from '@/components/shared/FilterChoices'
 import React, { useEffect, useRef, useState } from 'react'
 import { UserLedgerSummary56 } from './UserLedgerSummary56'
-import { RefreshCw, Undo2 } from 'lucide-react'
-import { apiGet, apiPost } from '@/api'
+import { Download, RefreshCw, Undo2 } from 'lucide-react'
+import { apiDownload, apiGet, apiPost } from '@/api'
 import { formatDateTime } from '@/utils/format'
 import { useToast } from '@/contexts/ToastContext'
 import { Card } from '@/components/ui/card'
@@ -117,6 +117,24 @@ export function UserOrders({ embedded = false }: { embedded?: boolean } = {}) {
   const [reason, setReason] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
+  const [exporting, setExporting] = useState(false)
+  function orderFilters(params = new URLSearchParams()) {
+    if (statusFilter) params.set('status', statusFilter)
+    if (typeFilter) params.set('type', typeFilter)
+    if (query.trim()) params.set('q', query.trim())
+    return params
+  }
+  const exportOrders = async () => {
+    setExporting(true)
+    try {
+      await apiDownload(`/api/user/orders/export?${orderFilters()}`, 'orders.csv')
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : '订单导出失败')
+    } finally {
+      setExporting(false)
+    }
+  }
+
   const load = async (targetPage = page, targetPageSize = pageSize) => {
     const seq = ++loadSeq.current
     setLoading(true)
@@ -128,9 +146,7 @@ export function UserOrders({ embedded = false }: { embedded?: boolean } = {}) {
         page: String(targetPage),
         page_size: String(targetPageSize),
       })
-      if (statusFilter) params.set('status', statusFilter)
-      if (typeFilter) params.set('type', typeFilter)
-      if (query.trim()) params.set('q', query.trim())
+      orderFilters(params)
       const [oRes, rRes] = await Promise.allSettled([
         apiGet<UserOrder[] | UserOrdersPageResponse>(`/api/user/orders?${params.toString()}`),
         apiGet<RefundRequest[]>('/api/user/refund-requests'),
@@ -275,8 +291,11 @@ export function UserOrders({ embedded = false }: { embedded?: boolean } = {}) {
         <div className="flex min-w-0 flex-wrap items-end gap-2">
           <FilterChoices showLabel label="订单状态" value={statusFilter} onChange={value=>{setStatusFilter(value);setPage(1)}} options={[["", "全部"], ["success", "已完成"], ["refunded", "已退款"]]} />
           <FilterChoices showLabel label="商品类型" value={typeFilter} onChange={value=>{setTypeFilter(value);setPage(1)}} options={[["", "全部"], ["plan", "订阅套餐"], ["traffic", "流量包"]]} />
-          <label className="grid min-w-44 flex-1 basis-52 gap-1 text-xs sm:flex-none">搜索套餐或订单号<Input type="search" value={query} onChange={e=>{setQuery(e.target.value);setPage(1)}} /></label>
+          <label className="grid min-w-44 flex-1 basis-52 gap-1.5 text-xs sm:flex-none">搜索套餐或订单号<Input type="search" value={query} onChange={e=>{setQuery(e.target.value);setPage(1)}} /></label>
           <Button variant="ghost" onClick={()=>{setQuery('');setTypeFilter('');setStatusFilter('');setPage(1)}}>重置筛选</Button>
+          <Button variant="outline" disabled={loading || exporting || !totalFiltered} onClick={exportOrders}>
+            <Download size={16} />{exporting ? '正在导出' : '导出筛选结果 CSV'}
+          </Button>
         </div>
       </>}
       {tab === 'orders' && (

@@ -44,6 +44,7 @@ var (
 )
 
 type PointCode struct {
+	BatchID          int64  `json:"batch_id"`
 	ID               int64  `json:"id"`
 	Hint             string `json:"hint"`
 	Points           int64  `json:"points"`
@@ -85,6 +86,7 @@ func (s *Store) GeneratePointCodes(operator, points int64, count, days int, note
 	}
 	defer tx.Rollback()
 	now := time.Now().Unix()
+	var batchID int64
 	out := make([]GeneratedPointCode, 0, count)
 	for i := 0; i < count; i++ {
 		random := make([]byte, 16)
@@ -94,7 +96,7 @@ func (s *Store) GeneratePointCodes(operator, points int64, count, days int, note
 		raw := strings.ToUpper(hex.EncodeToString(random))
 		code := "QZ-" + raw[:8] + "-" + raw[8:16] + "-" + raw[16:24] + "-" + raw[24:]
 		hint := "QZ-••••-" + raw[24:]
-		res, err := tx.Exec(`INSERT INTO point_codes(code_hash,code_hint,points,note,expires_at,created_by,created_at) VALUES(?,?,?,?,?,?,?)`, pointCodeHash(code), hint, points, strings.TrimSpace(note), now+int64(days)*86400, operator, now)
+		res, err := tx.Exec(`INSERT INTO point_codes(batch_id,code_hash,code_hint,points,note,expires_at,created_by,created_at) VALUES(?,?,?,?,?,?,?,?)`, batchID, pointCodeHash(code), hint, points, strings.TrimSpace(note), now+int64(days)*86400, operator, now)
 		if err != nil {
 			return nil, err
 		}
@@ -102,7 +104,13 @@ func (s *Store) GeneratePointCodes(operator, points int64, count, days int, note
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, GeneratedPointCode{PointCode: PointCode{ID: id, Hint: hint, Points: points, Note: strings.TrimSpace(note), ExpiresAt: now + int64(days)*86400, CreatedBy: operator, CreatedAt: now, Status: "unused"}, Code: code})
+		if i == 0 {
+			batchID = id
+			if _, err := tx.Exec(`UPDATE point_codes SET batch_id=id WHERE id=?`, id); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, GeneratedPointCode{PointCode: PointCode{ID: id, BatchID: batchID, Hint: hint, Points: points, Note: strings.TrimSpace(note), ExpiresAt: now + int64(days)*86400, CreatedBy: operator, CreatedAt: now, Status: "unused"}, Code: code})
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -111,6 +119,17 @@ func (s *Store) GeneratePointCodes(operator, points int64, count, days int, note
 }
 
 func (s *Store) ListPointCodes(status string, before int64, limit int) ([]PointCode, error) {
+	return s.listPointCodes(status, before, limit, 0)
+}
+
+func (s *Store) PointCodeBatch(id int64) ([]PointCode, error) {
+	if id < 1 {
+		return nil, errInvalidBatch
+	}
+	return s.listPointCodes("", 0, 100, id)
+}
+
+func (s *Store) listPointCodes(status string, before int64, limit int, batchID int64) ([]PointCode, error) {
 	if limit < 1 || limit > 100 {
 		limit = 100
 	}
@@ -132,7 +151,12 @@ func (s *Store) ListPointCodes(status string, before int64, limit int) ([]PointC
 	if before <= 0 {
 		before = math.MaxInt64
 	}
-	rows, err := s.db.Query(`SELECT id,code_hint,points,note,expires_at,disabled_at,redeemed_by,redeemed_username,redeemed_at,created_by,created_at FROM point_codes WHERE `+where+` AND id<? ORDER BY id DESC LIMIT ?`, before, limit)
+	var args []any
+	if batchID > 0 {
+		where += " AND batch_id=?"
+		args = append(args, batchID)
+	}
+	rows, err := s.db.Query(`SELECT id,batch_id,code_hint,points,note,expires_at,disabled_at,redeemed_by,redeemed_username,redeemed_at,created_by,created_at FROM point_codes WHERE `+where+` AND id<? ORDER BY id DESC LIMIT ?`, append(args, before, limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +164,7 @@ func (s *Store) ListPointCodes(status string, before int64, limit int) ([]PointC
 	out := []PointCode{}
 	for rows.Next() {
 		var c PointCode
-		if err := rows.Scan(&c.ID, &c.Hint, &c.Points, &c.Note, &c.ExpiresAt, &c.DisabledAt, &c.RedeemedBy, &c.RedeemedUsername, &c.RedeemedAt, &c.CreatedBy, &c.CreatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.BatchID, &c.Hint, &c.Points, &c.Note, &c.ExpiresAt, &c.DisabledAt, &c.RedeemedBy, &c.RedeemedUsername, &c.RedeemedAt, &c.CreatedBy, &c.CreatedAt); err != nil {
 			return nil, err
 		}
 		switch {

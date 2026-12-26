@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -763,13 +764,11 @@ func (s *Store) ListOrders(userID int64, limit int) ([]*Order, error) {
 	}
 	var rows *sql.Rows
 	var err error
-	const cols = `id, user_id, package_id, package_snapshot, price_points, status, created_at,
-		refunded_points, refunded_at, refund_ratio, refunded_traffic`
 	if userID == 0 {
-		rows, err = s.db.Query(`SELECT `+cols+`
+		rows, err = s.db.Query(`SELECT `+userOrderColumns+`
 			FROM orders ORDER BY id DESC LIMIT ?`, limit)
 	} else {
-		rows, err = s.db.Query(`SELECT `+cols+`
+		rows, err = s.db.Query(`SELECT `+userOrderColumns+`
 			FROM orders WHERE user_id=? ORDER BY id DESC LIMIT ?`, userID, limit)
 	}
 	if err != nil {
@@ -777,23 +776,11 @@ func (s *Store) ListOrders(userID int64, limit int) ([]*Order, error) {
 	}
 	defer rows.Close()
 	var out []*Order
-	for rows.Next() {
-		var o Order
-		var snap string
-		if err := rows.Scan(&o.ID, &o.UserID, &o.PackageID, &snap, &o.PricePoints, &o.Status, &o.CreatedAt,
-			&o.RefundedPoints, &o.RefundedAt, &o.RefundRatio, &o.RefundedTraffic); err != nil {
-			return nil, err
-		}
-		var sp struct {
-			Name string `json:"name"`
-			Type string `json:"type"`
-		}
-		if json.Unmarshal([]byte(snap), &sp) == nil {
-			o.Name, o.Type = sp.Name, sp.Type
-		}
-		out = append(out, &o)
-	}
-	return out, rows.Err()
+	err = visitUserOrders(rows, func(o *Order) error {
+		out = append(out, o)
+		return nil
+	})
+	return out, err
 }
 
 func (s *Store) lookupOrderPurchaseEntitlement(userID int64, o *Order) (string, int64, int64) {
@@ -856,6 +843,28 @@ func (s *Store) ListUserOrdersPage(userID int64, status, pkgType, q string, limi
 	if offset < 0 {
 		offset = 0
 	}
+	where, args := userOrdersWhere(userID, status, pkgType, q)
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM orders`+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := s.db.Query(`SELECT `+userOrderColumns+` FROM orders`+where+` ORDER BY id DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []*Order{}
+	err = visitUserOrders(rows, func(o *Order) error {
+		out = append(out, o)
+		return nil
+	})
+	return out, total, err
+}
+
+const userOrderColumns = `id, user_id, package_id, package_snapshot, price_points, status, created_at,
+		refunded_points, refunded_at, refund_ratio, refunded_traffic`
+
+func userOrdersWhere(userID int64, status, pkgType, q string) (string, []any) {
 	where := ` WHERE user_id=?`
 	args := []any{userID}
 	switch strings.TrimSpace(status) {
@@ -878,24 +887,28 @@ func (s *Store) ListUserOrdersPage(userID int64, status, pkgType, q string, limi
 		where += ` AND (instr(lower(COALESCE(json_extract(package_snapshot, '$.name'), '')), lower(?))>0 OR instr(CAST(id AS TEXT), ?)>0)`
 		args = append(args, q, idSearch)
 	}
-	var total int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM orders`+where, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-	const cols = `id, user_id, package_id, package_snapshot, price_points, status, created_at,
-		refunded_points, refunded_at, refund_ratio, refunded_traffic`
-	rows, err := s.db.Query(`SELECT `+cols+` FROM orders`+where+` ORDER BY id DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	return where, args
+}
+
+// VisitUserOrders runs the same filters as the page in a single read snapshot.
+// The visitor must not call back into the store while the rows are open.
+func (s *Store) VisitUserOrders(ctx context.Context, userID int64, status, pkgType, q string, visit func(*Order) error) error {
+	where, args := userOrdersWhere(userID, status, pkgType, q)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+userOrderColumns+` FROM orders`+where+` ORDER BY id DESC`, args...)
 	if err != nil {
-		return nil, 0, err
+		return err
 	}
 	defer rows.Close()
-	out := []*Order{}
+	return visitUserOrders(rows, visit)
+}
+
+func visitUserOrders(rows *sql.Rows, visit func(*Order) error) error {
 	for rows.Next() {
 		var o Order
 		var snap string
 		if err := rows.Scan(&o.ID, &o.UserID, &o.PackageID, &snap, &o.PricePoints, &o.Status, &o.CreatedAt,
 			&o.RefundedPoints, &o.RefundedAt, &o.RefundRatio, &o.RefundedTraffic); err != nil {
-			return nil, 0, err
+			return err
 		}
 		var sp struct {
 			Name string `json:"name"`
@@ -904,7 +917,9 @@ func (s *Store) ListUserOrdersPage(userID int64, status, pkgType, q string, limi
 		if json.Unmarshal([]byte(snap), &sp) == nil {
 			o.Name, o.Type = sp.Name, sp.Type
 		}
-		out = append(out, &o)
+		if err := visit(&o); err != nil {
+			return err
+		}
 	}
-	return out, total, rows.Err()
+	return rows.Err()
 }

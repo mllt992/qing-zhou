@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
-import { Ban, Copy, Eye, EyeOff, Plus, RefreshCw, Trash2 } from 'lucide-react'
-import { apiDelete, apiGet, apiPost, apiPut } from '@/api'
+import { Ban, Copy, Download, Eye, EyeOff, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { BatchActions } from './CodeBatchActions'
+import { apiDelete, apiGet, apiPost, apiPut, saveBlob } from '@/api'
 import { copyText } from '@/utils/clipboard'
 import { fmtDateTime } from '@/utils/format'
 import { useToast } from '@/contexts/ToastContext'
@@ -17,6 +18,7 @@ import { Pagination } from '@/components/shared/Pagination'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
 
 interface PointCode {
+  batch_id?: number
   id: number
   hint?: string
   points: number
@@ -29,6 +31,7 @@ interface PointCode {
 }
 
 interface RegCode {
+  batch_id?: number
   id: number
   code?: string
   max_uses?: number
@@ -57,6 +60,15 @@ async function getCodeList<T>(path: string, signal?: AbortSignal) {
   return data
 }
 
+
+// Keep the only plaintext copy in this page. Export only generated fields.
+function exportNewCodes(rows: Array<PointCode & { code: string }>) {
+  const csv = [
+    ['批次', '编号', '兑换码', '积分', '到期时间 (UTC)'],
+    ...rows.map(row => [row.batch_id, row.id, row.code, row.points, row.expires_at ? new Date(row.expires_at * 1000).toISOString() : '']),
+  ].map(row => row.map(value => `"${String(value ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n')
+  saveBlob(new Blob(['\ufeff', csv, '\r\n'], { type: 'text/csv;charset=utf-8' }), `new-point-codes-${rows[0].batch_id ?? rows[0].id}.csv`)
+}
 
 function maskCode(code: string) {
   if (code.length <= 6) return '••••••'
@@ -99,6 +111,8 @@ export function AdminCodes() {
   const [regDelete, setRegDelete] = useState<RegCode>()
   const [deleting, setDeleting] = useState(false)
   const [record, setRecord] = useState<{ mode: 'point' | 'reg'; id: number }>()
+  const [pendingCodes, setPendingCodes] = useState<{ ids: number[] } | { reg: RegCode }>()
+  const [updating, setUpdating] = useState(false)
   const [selectedPointIds, setSelectedPointIds] = useState<number[]>([])
   const [pageSize, setPageSize] = useState(20)
 
@@ -226,14 +240,24 @@ export function AdminCodes() {
     }
   }
 
-  const handleDisablePoints = async (ids: number[]) => {
-    if (!ids.length) return
+  const updateCodes = async () => {
+    if (!pendingCodes || updating) return
+    setUpdating(true)
     try {
-      const res = await apiPost<{ disabled: number }>('/api/admin/point-codes/disable', { ids })
-      if (typeof res?.disabled === 'number') toast.success(`实际停用 ${res.disabled} 条积分码`)
-      else toast.success('已提交停用，请核对最新状态')
-      reloadPoints()
-    } catch (e: unknown) { toast.error(displayError(e, '停用失败')) }
+      if ('reg' in pendingCodes) {
+        const { reg } = pendingCodes
+        await apiPut(`/api/admin/reg-codes/${reg.id}`, { enabled: reg.enabled === false })
+        toast.success(reg.enabled === false ? '已启用注册码' : '已停用注册码')
+        reloadRegs()
+      } else {
+        const res = await apiPost<{ disabled: number }>('/api/admin/point-codes/disable', { ids: pendingCodes.ids })
+        if (!Number.isSafeInteger(res?.disabled)) throw new Error('未确认停用数量，请刷新核对')
+        toast.success(`实际停用 ${res.disabled} 条积分码`)
+        reloadPoints()
+      }
+      setPendingCodes(undefined)
+    } catch (e: unknown) { toast.error(displayError(e, '修改状态失败')) }
+    finally { setUpdating(false) }
   }
 
   const handleGenerateReg = async () => {
@@ -258,7 +282,6 @@ export function AdminCodes() {
       reloadRegs()
     } catch (e: unknown) {
       toast.error(displayError(e, '签发失败'))
-      // An interrupted batch may have created some codes; always refresh.
       reloadRegs()
     } finally {
       generatingLock.current = false
@@ -281,7 +304,7 @@ export function AdminCodes() {
       <div className="g87-title">
         <div>
           <h1>码管理</h1>
-          <p>码默认遮蔽；每条独立提供显隐与复制。历史摘要仅保留不可逆哈希，明确标注原码不可恢复。</p>
+          <p>点击批次可导出或停用整批码。旧版签发记录按单码处理。积分兑换码明文仅在签发时提供。</p>
         </div>
         <Button variant="outline" size="sm" onClick={tab === 'point' ? reloadPoints : reloadRegs}>
           <RefreshCw className="h-3.5 w-3.5" /> 刷新
@@ -316,7 +339,7 @@ export function AdminCodes() {
                 <Label htmlFor="pc-days">有效天数</Label>
                 <Input id="pc-days" type="number" value={genDays} onChange={(e) => setGenDays(e.target.value)} />
               </div>
-              <div className="g87-field min-w-[160px] flex-1">
+              <div className="g87-field grow basis-40">
                 <Label htmlFor="pc-note">备注（可选）</Label>
                 <Input id="pc-note" value={genNote} onChange={(e) => setGenNote(e.target.value)} />
               </div>
@@ -324,7 +347,7 @@ export function AdminCodes() {
                 <Plus className="h-4 w-4" /> 批量签发
               </Button>
               {selectedPointIds.length > 0 && (
-                <Button variant="destructive" onClick={() => handleDisablePoints(selectedPointIds)}>
+                <Button variant="destructive" onClick={() => setPendingCodes({ ids: selectedPointIds })}>
                   <Ban className="h-3.5 w-3.5" /> 停用所选 ({selectedPointIds.length})
                 </Button>
               )}
@@ -333,14 +356,15 @@ export function AdminCodes() {
             {issuedPlain.length > 0 && (
               <div className="g87-inset mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <strong>本次签发 {issuedPlain.length} 条，明文仅当前页面可用</strong>
-                <Button size="sm" variant="outline" onClick={() => copy(issuedPlain.map((row) => row.code).join('\n'))}>复制全部新码</Button>
+                <Button size="sm" variant="outline" onClick={() => exportNewCodes(issuedPlain)}><Download size={14} />导出本次明文 CSV</Button>
+                <Button size="sm" variant="outline" onClick={() => copy(issuedPlain.map((row) => row.code).join('\n'))}><Copy size={14} />复制全部新码</Button>
               </div>
             )}
           </div>
           <div className="g87-toolbar">
             <FilterChoices label="兑换码状态" value={pointStatus} options={[[ 'all', '全部状态' ], ['unused', pointLabels.unused], ['used', pointLabels.used], ['disabled', pointLabels.disabled], ['expired', pointLabels.expired]]}
               onChange={value => { setPointStatus(value as PointStatus); setPointPage(1); setSelectedPointIds([]) }} />
-            <label className="g87-field w-52">搜索已载入记录
+            <label className="grid w-full max-w-xs gap-1.5 text-xs">搜索已载入记录
               <Input type="search" value={pointQuery} onChange={(e) => {
                 if (pointHistory.current) { pointHistory.current.abort(); pointHistory.current = undefined; setPointMoreLoading(false) }
                 setPointQuery(e.target.value); setPointPage(1); setSelectedPointIds([])
@@ -391,6 +415,7 @@ export function AdminCodes() {
                               <Button size="icon" variant="ghost" aria-label="复制积分码" onClick={() => copy(fresh)}><Copy className="h-3.5 w-3.5" /></Button>
                             </span>
                           </div> : <span className="g88-hash-note">{c.hint || '••••'} · 原码不可恢复</span>}
+                          {!!c.batch_id && <BatchActions kind="point" id={c.batch_id} onDisabled={reloadPoints} />}
                         </td>
                         <td className="font-semibold tabular-nums">{c.points}</td>
                         <td>{c.note || '—'}</td>
@@ -416,7 +441,7 @@ export function AdminCodes() {
                               variant="outline"
                               size="sm"
                               disabled={c.status !== 'unused' && c.status !== 'active'}
-                              onClick={() => handleDisablePoints([c.id])}
+                              onClick={() => setPendingCodes({ ids: [c.id] })}
                             >
                               停用
                             </Button>
@@ -446,7 +471,7 @@ export function AdminCodes() {
                 <Label htmlFor="rc-uses">可用次数 (0=不限)</Label>
                 <Input id="rc-uses" type="number" value={genMaxUses} onChange={(e) => setGenMaxUses(e.target.value)} />
               </div>
-              <div className="g87-field min-w-[160px] flex-1">
+              <div className="g87-field grow basis-40">
                 <Label htmlFor="rc-note">备注</Label>
                 <Input id="rc-note" value={genNote} onChange={(e) => setGenNote(e.target.value)} />
               </div>
@@ -476,7 +501,9 @@ export function AdminCodes() {
           <div className="g87-toolbar">
             <FilterChoices label="注册码状态" value={regStatus} options={[[ 'all', '全部状态' ], ['available', '可用'], ['exhausted', '已用尽'], ['disabled', '已停用']]}
               onChange={value => { setRegStatus(value as RegStatus); setRegPage(1) }} />
-            <Input aria-label="搜索注册码" className="max-w-xs" placeholder="搜索注册码、备注或核销用户" value={regQuery} onChange={e => {setRegQuery(e.target.value); setRegPage(1)}} />
+            <label className="grid w-full max-w-xs gap-1.5 text-xs">搜索注册码
+              <Input type="search" placeholder="注册码、备注或核销用户" value={regQuery} onChange={e => {setRegQuery(e.target.value); setRegPage(1)}} />
+            </label>
           </div>
           {regLoading ? <LoadingState text="加载注册码…" /> : regError ? <ErrorState message={regError} onRetry={reloadRegs} /> : filteredRegs.length === 0 ? (
             <EmptyState title={regCodes.length ? '没有匹配的注册码' : '暂无注册码'} />
@@ -525,6 +552,7 @@ export function AdminCodes() {
                                 </div>
                               )}
                             </div>
+                            {!!rc.batch_id && <BatchActions kind="reg" id={rc.batch_id} onDisabled={reloadRegs} />}
                           </td>
                           <td className="tabular-nums">
                             {rc.used ?? 0} / {rc.max_uses ? rc.max_uses : '不限'}
@@ -542,10 +570,7 @@ export function AdminCodes() {
                               <Button
                                 variant="outline"
                                 size="sm"
-                                onClick={async () => {
-                                  try { await apiPut(`/api/admin/reg-codes/${rc.id}`, { enabled: rc.enabled === false }); reloadRegs() }
-                                  catch (e: unknown) { toast.error(displayError(e, '修改注册码状态失败')) }
-                                }}
+                                onClick={() => setPendingCodes({ reg: rc })}
                               >
                                 {rc.enabled !== false ? '停用' : '启用'}
                               </Button>
@@ -570,6 +595,14 @@ export function AdminCodes() {
           )}
         </TabsContent>
       </Tabs>
+      {pendingCodes && <ConfirmDialog open onOpenChange={open => { if (!open && !updating) setPendingCodes(undefined) }}
+        title={'reg' in pendingCodes
+          ? `${pendingCodes.reg.enabled === false ? '启用' : '停用'}注册码 #${pendingCodes.reg.id}？`
+          : `停用选中的 ${pendingCodes.ids.length} 条积分兑换码？`}
+        description={'reg' in pendingCodes
+          ? '仅修改这一个码。已使用次数和用户记录保持不变。'
+          : '仅停用选中的未核销码。已到账积分保持不变，停用后无法恢复。'}
+        confirmText="确认修改" destructive={'ids' in pendingCodes || pendingCodes.reg.enabled !== false} loading={updating} onConfirm={updateCodes} />}
       <ConfirmDialog open={!!regDelete} onOpenChange={(open) => { if (!open && !deleting) setRegDelete(undefined) }}
         title="删除此注册码？" description="删除后此码不能再使用，操作不可撤销。" confirmText="确认删除注册码"
         destructive loading={deleting} onConfirm={async () => {

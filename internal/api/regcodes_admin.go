@@ -2,10 +2,11 @@ package api
 
 import (
 	"encoding/json"
-	"fmt"
+	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
+	"qingzhou/internal/store"
 )
 
 func (a *API) handleAdminListRegCodes(w http.ResponseWriter, r *http.Request) {
@@ -33,14 +34,11 @@ func (a *API) handleAdminGenerateRegCodes(w http.ResponseWriter, r *http.Request
 		req.Count = 1
 	}
 	codes, err := a.st.GenerateRegCodes(req.Count, req.MaxUses, req.Note, req.GroupIDs)
+	if errors.Is(err, store.ErrRegCodeGroupMissing) {
+		fail(w, http.StatusConflict, err.Error())
+		return
+	}
 	if err != nil {
-		// Codes already returned are committed and correctly bound, so say how
-		// many rather than implying nothing happened.
-		if len(codes) > 0 {
-			fail(w, http.StatusInternalServerError,
-				fmt.Sprintf("仅成功生成 %d/%d 个后中断（已生成的可正常使用，请在下方列表查看）", len(codes), req.Count))
-			return
-		}
 		fail(w, http.StatusInternalServerError, "生成失败")
 		return
 	}
