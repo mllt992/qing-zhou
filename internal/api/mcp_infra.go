@@ -767,7 +767,7 @@ func (a *API) mcpQuickSetupNode(ctx context.Context, auth mcpAuthInfo, in mcpQui
 
 	a.invalidateAllLinks()
 	a.sbScheduleServer(in.ServerID)
-	checkRes, _ := a.runSingboxConfigCheck(ctx, in.ServerID)
+	checkRes := a.runSingboxConfigCheck(ctx, in.ServerID)
 
 	return J{
 		"ok":                  true,

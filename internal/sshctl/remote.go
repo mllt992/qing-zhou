@@ -20,6 +20,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"qingzhou/internal/sbproc"
 	"qingzhou/internal/singbox"
 )
 
@@ -836,7 +837,12 @@ func (m *RemoteManager) validateConfigPath(ctx context.Context, client *ssh.Clie
 	cmd := fmt.Sprintf("%s check -c %s 2>&1", shellQuote(bin), shellQuote(path))
 	out, err := m.runElevated(ctx, client, cfg, cmd)
 	if err != nil {
-		return fmt.Errorf("sing-box check failed: %s: %w", out, err)
+		// runInput also embeds combined output in err. Never wrap it.
+		safe := sbproc.CheckFailure(ctx, out, err)
+		if cfg.UseSudo {
+			return annotateSudoError(safe, out)
+		}
+		return safe
 	}
 	return nil
 }

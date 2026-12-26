@@ -52,19 +52,9 @@ func New(bin, configPath string, reload func() error) *Manager {
 	return m
 }
 
-// defaultCheck runs `sing-box check -c <path>` and returns the tool's output on
-// failure so the operator sees exactly what's wrong.
 func (m *Manager) defaultCheck(path string) error {
-	if m.bin == "" {
-		return fmt.Errorf("sing-box binary path not configured")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, m.bin, "check", "-c", path).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("sing-box check failed: %v: %s", err, out)
-	}
-	return nil
+	_, err := checkPath(context.Background(), m.bin, path)
+	return err
 }
 
 // sandboxHint names the one cause behind an EROFS on the config directory that
@@ -230,6 +220,10 @@ func systemdRunSwap(configPath string, config []byte) error {
 // Validate writes config to a temp file and runs the checker against it without
 // touching the live config.
 func (m *Manager) Validate(config []byte) error {
+	return withScratchConfig(config, m.check)
+}
+
+func withScratchConfig(config []byte, check func(string) error) error {
 	tmp, err := os.CreateTemp("", "qz-sbcheck-*.json")
 	if err != nil {
 		return err
@@ -243,7 +237,7 @@ func (m *Manager) Validate(config []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return m.check(path)
+	return check(path)
 }
 
 // Apply validates the config, then (only on success) atomically replaces the

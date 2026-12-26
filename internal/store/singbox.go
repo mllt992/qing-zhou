@@ -663,17 +663,37 @@ const (
 	transportUDP
 )
 
-// inboundTransports reports which L4 protocols an inbound type binds. Sharing a
-// port is only a conflict when two inbounds want the same L4 — e.g. hysteria2
-// (QUIC/UDP) and vless (TCP) both on 443 is a legitimate, common pairing.
-func inboundTransports(typ, options string) transportBits {
-	switch typ {
+// InboundBinding reads only binding fields, ignoring potentially large user lists.
+type InboundBinding struct {
+	Tag        string `json:"tag"`
+	Type       string `json:"type"`
+	Listen     string `json:"listen"`
+	ListenPort int    `json:"listen_port"`
+	Transport  struct {
+		Type string `json:"type"`
+	} `json:"transport"`
+	Network json.RawMessage `json:"network"`
+}
+
+func bindingFor(typ, listen string, port int, options string) InboundBinding {
+	var b InboundBinding
+	if options != "" {
+		_ = json.Unmarshal([]byte(options), &b)
+	}
+	b.Type, b.Listen, b.ListenPort = typ, listen, port
+	return b
+}
+
+func (b InboundBinding) Conflicts(other InboundBinding) bool {
+	return b.ListenPort == other.ListenPort && listenOverlaps(b.Listen, other.Listen) && b.transports()&other.transports() != 0
+}
+
+func (b InboundBinding) transports() transportBits {
+	switch b.Type {
 	case "tuic", "hysteria2", "hysteria":
 		return transportUDP // QUIC-based: UDP only
 	case "vless", "vmess", "trojan":
-		var opts map[string]interface{}
-		_ = json.Unmarshal([]byte(options), &opts)
-		if transport, ok := opts["transport"].(map[string]interface{}); ok && transport["type"] == "quic" {
+		if b.Transport.Type == "quic" {
 			return transportUDP
 		}
 		return transportTCP
@@ -681,13 +701,13 @@ func inboundTransports(typ, options string) transportBits {
 		return transportTCP
 	case "shadowsocks":
 		// sing-box's shadowsocks inbound serves both unless network narrows it.
-		var opts map[string]interface{}
-		if options != "" {
-			_ = json.Unmarshal([]byte(options), &opts)
+		var network any
+		if len(b.Network) > 0 {
+			_ = json.Unmarshal(b.Network, &network)
 		}
 		var bits transportBits
 		var networks []string
-		switch n := opts["network"].(type) {
+		switch n := network.(type) {
 		case string:
 			networks = strings.Split(n, ",")
 		case []interface{}:
@@ -743,17 +763,14 @@ func (s *Store) SbInboundPortConflict(n *SbInbound) (bool, string, error) {
 		return false, "", err
 	}
 	defer rows.Close()
-	newBits := inboundTransports(n.Type, n.Options)
+	candidate := bindingFor(n.Type, n.Listen, n.ListenPort, n.Options)
 	for rows.Next() {
 		var tag, typ, listen, options string
 		if err := rows.Scan(&tag, &typ, &listen, &options); err != nil {
 			return false, "", err
 		}
-		if !listenOverlaps(listen, n.Listen) {
+		if !candidate.Conflicts(bindingFor(typ, listen, n.ListenPort, options)) {
 			continue
-		}
-		if inboundTransports(typ, options)&newBits == 0 {
-			continue // different L4 — both can bind this port
 		}
 		return true, tag, nil
 	}

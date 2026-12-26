@@ -20,7 +20,6 @@ import (
 	"log"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -511,24 +510,8 @@ func (c *Controller) applyLocalRaw(sv *store.Server, cfg []byte, force bool) (bo
 	// own, whose unit mounts /etc read-only for the service, and validating is
 	// not worth failing on a directory we have a way to write anyway (see
 	// sbproc.WriteConfig, which escapes that sandbox for the install itself).
-	tmp, err := os.CreateTemp("", "qz-sbcheck-*.json")
-	if err != nil {
-		return false, fmt.Errorf("create temp config: %w", err)
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if _, err := tmp.Write(cfg); err != nil {
-		tmp.Close()
+	if _, err := sbproc.CheckConfig(context.Background(), bin, cfg); err != nil {
 		return false, err
-	}
-	tmp.Close()
-
-	// Validate with sing-box check.
-	vctx, vcancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer vcancel()
-	vout, verr := exec.CommandContext(vctx, bin, "check", "-c", tmpPath).CombinedOutput()
-	if verr != nil {
-		return false, fmt.Errorf("sing-box check failed: %v: %s", verr, vout)
 	}
 
 	if err := sbproc.WriteConfig(configPath, cfg); err != nil {
