@@ -21,13 +21,17 @@ func (a *API) handleUserPackages(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "读取商品失败")
 		return
 	}
-	ok(w, pkgs)
+	offers := make([]store.ShopOffer, 0, len(pkgs))
+	for _, p := range pkgs {
+		offers = append(offers, p.Offer())
+	}
+	ok(w, offers)
 }
 
-// POST /api/user/purchase {package_id, duration_days?}
+// POST /api/user/purchase {package_id, duration_days?, quote_version, idempotency_key?}
 //
 // duration_days picks one of the package's selectable durations; 0/absent buys
-// the default one (and is the only valid value for a single-duration package).
+// the default one. Pass the version keyed by the resolved duration from the offer.
 func (a *API) handlePurchase(w http.ResponseWriter, r *http.Request) {
 	u := a.currentUser(r)
 	if u == nil {
@@ -35,6 +39,7 @@ func (a *API) handlePurchase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
+		QuoteVersion   string `json:"quote_version"`
 		PackageID      int64  `json:"package_id"`
 		DurationDays   int64  `json:"duration_days"`
 		IdempotencyKey string `json:"idempotency_key"`
@@ -48,21 +53,14 @@ func (a *API) handlePurchase(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	pkg, err := a.st.GetPackage(req.PackageID)
+	result, err := a.st.PurchaseQuoted(u.ID, req.PackageID, req.DurationDays, req.IdempotencyKey, req.QuoteVersion, a.syncEntitlement)
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "服务器错误")
-		return
-	}
-	if pkg == nil {
-		fail(w, http.StatusNotFound, "商品不存在")
-		return
-	}
-
-	result, err := a.st.PurchaseDuration(u.ID, pkg, req.DurationDays, req.IdempotencyKey, func(updated *store.User, resetUsed bool) error {
-		return a.syncEntitlement(updated, resetUsed)
-	})
-	if err != nil {
+		var changed *store.QuoteChanged
 		switch {
+		case errors.As(err, &changed):
+			failData(w, http.StatusConflict, changed.Error(), J{"offer": changed.Offer})
+		case errors.Is(err, store.ErrPurchaseMismatch):
+			fail(w, http.StatusConflict, err.Error())
 		case errors.Is(err, store.ErrOptionNotFound):
 			fail(w, http.StatusBadRequest, "所选时长已调整，请刷新后重新选择")
 		case errors.Is(err, store.ErrInsufficientFunds):

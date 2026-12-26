@@ -72,6 +72,12 @@ interface UserPlan {
   activate_by?: number
   remaining?: number
   auto_renew?: boolean
+  can_manage_auto_renew?: boolean
+  auto_renew_retry?: boolean
+}
+
+function showPlanCard(plan: UserPlan) {
+  return plan.status === 'active' || plan.status === 'queued' || plan.can_manage_auto_renew === true
 }
 
 const planStatusText: Record<string, string> = {
@@ -195,8 +201,8 @@ export function UserSub() {
   const navigate = useNavigate()
 
   const [plans, setPlans] = useState<UserPlan[]>([])
-  const activePlans = plans.filter(plan => plan.status === 'active' || plan.status === 'queued').sort((a,b) => Number(a.status === 'queued') - Number(b.status === 'queued'))
-  const pastPlans = plans.filter(plan => plan.status !== 'active' && plan.status !== 'queued').sort((a,b) => (b.expiry_at || 0) - (a.expiry_at || 0))
+  const activePlans = plans.filter(showPlanCard).sort((a,b) => Number(a.status === 'queued') - Number(b.status === 'queued'))
+  const pastPlans = plans.filter(plan => !showPlanCard(plan)).sort((a,b) => (b.expiry_at || 0) - (a.expiry_at || 0))
   const [historyOpen, setHistoryOpen] = useState(false)
   const [historyPage, setHistoryPage] = useState(1)
   const visibleHistoryPage = Math.min(historyPage, Math.max(1, Math.ceil(pastPlans.length / HISTORY_PAGE_SIZE)))
@@ -779,14 +785,22 @@ export function UserSub() {
                     </dl>
                   </div>
 
-                  {p.kind !== 'traffic' && (
+                  {(p.can_manage_auto_renew ?? (p.kind === 'plan' && p.status === 'active')) && (
                     <div className="mt-3 flex items-center justify-between border-t border-border pt-3 text-xs">
-                      <span className="text-muted-foreground">到期自动续费</span>
+                      <div className="min-w-0 space-y-1 pr-3 text-muted-foreground">
+                        <span className="font-medium text-foreground">到期自动续费</span>
+                        <p id={`renew-info-${p.id}`}>
+                          {!p.auto_renew ? '已关闭，同一续期组不会自动扣款。'
+                            : p.auto_renew_retry ? '已到期，等待重试。余额不足等原因会导致续费失败，补足积分后可能自动扣款。'
+                            : '同一续期组最后一份到期后按当时价格扣除积分。扣款失败后将重试，可随时关闭。'}
+                        </p>
+                      </div>
                       <Switch
                         disabled={renewing.includes(p.id)}
                         checked={Boolean(p.auto_renew)}
                         onCheckedChange={(v) => toggleAutoRenew(p, v)}
                         aria-label={`${p.name} 自动续费`}
+                        aria-describedby={`renew-info-${p.id}`}
                       />
                     </div>
                   )}

@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -105,7 +104,7 @@ func (a *API) handleAdminApproveRefundRequest(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if rr.Status != "pending" {
-		fail(w, http.StatusConflict, "该退款申请已处理")
+		failData(w, http.StatusConflict, "该退款申请已处理", rr)
 		return
 	}
 	var req struct {
@@ -113,12 +112,12 @@ func (a *API) handleAdminApproveRefundRequest(w http.ResponseWriter, r *http.Req
 		Note string `json:"note"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	updated, quote, err := a.st.RefundOrder(rr.OrderID, operatorID, req.Mode, a.syncEntitlement)
+	updated, quote, err := a.st.ApproveRefundRequest(id, rr.OrderID, operatorID, req.Mode, req.Note, a.syncEntitlement)
 	if err != nil {
 		switch {
-		case errors.Is(err, store.ErrAlreadyRefunded):
-			_ = a.st.MarkRefundRequestResolved(id, operatorID, "approved", "订单已直接退款", rr.RefundPoints, rr.RefundRatio)
-			fail(w, http.StatusConflict, "该订单已退款")
+		case errors.Is(err, store.ErrAlreadyRefunded), errors.Is(err, store.ErrRefundRequestProcessed):
+			final, _ := a.st.GetRefundRequest(id)
+			failData(w, http.StatusConflict, "该退款申请已处理", final)
 		case errors.Is(err, store.ErrOrderNotFound):
 			fail(w, http.StatusNotFound, "订单不存在")
 		default:
@@ -126,24 +125,8 @@ func (a *API) handleAdminApproveRefundRequest(w http.ResponseWriter, r *http.Req
 		}
 		return
 	}
-	if err := a.st.MarkRefundRequestResolved(id, operatorID, "approved", req.Note, quote.RefundPoints, quote.Ratio); err != nil {
-		fail(w, http.StatusInternalServerError, "退款已完成但更新申请状态失败")
-		return
-	}
 	a.invalidateLinks(rr.UserID)
 	a.sbRebuildLog()
-	_ = a.st.CreateInAppNotification(
-		rr.UserID,
-		fmt.Sprintf("退款申请已批准（订单 #%d）", rr.OrderID),
-		fmt.Sprintf("退回积分：%d%s", quote.RefundPoints, func() string {
-			if req.Note != "" {
-				return "\n备注：" + req.Note
-			}
-			return ""
-		}()),
-		"refund",
-		rr.ID,
-	)
 	ok(w, J{
 		"id":            id,
 		"order_id":      rr.OrderID,
@@ -171,25 +154,14 @@ func (a *API) handleAdminRejectRefundRequest(w http.ResponseWriter, r *http.Requ
 		Note string `json:"note"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	if err := a.st.MarkRefundRequestResolved(id, operatorID, "rejected", req.Note, 0, 0); err != nil {
+	if err := a.st.RejectRefundRequest(id, operatorID, req.Note); err != nil {
 		if errors.Is(err, store.ErrRefundRequestProcessed) {
-			fail(w, http.StatusConflict, "该退款申请已处理")
+			final, _ := a.st.GetRefundRequest(id)
+			failData(w, http.StatusConflict, "该退款申请已处理", final)
 			return
 		}
 		fail(w, http.StatusInternalServerError, "更新退款申请状态失败")
 		return
 	}
-	_ = a.st.CreateInAppNotification(
-		rr.UserID,
-		fmt.Sprintf("退款申请已驳回（订单 #%d）", rr.OrderID),
-		func() string {
-			if req.Note != "" {
-				return "原因：" + req.Note
-			}
-			return "管理员已驳回此次退款申请，如有疑问请提交工单。"
-		}(),
-		"refund",
-		rr.ID,
-	)
 	ok(w, J{"id": id, "status": "rejected"})
 }

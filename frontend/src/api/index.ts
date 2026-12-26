@@ -3,6 +3,7 @@ export type { ApiRequestOptions } from './network'
 
 export interface ApiError extends Error {
   status: number
+  data?: unknown
 }
 
 type UnauthorizedHandler = () => void
@@ -76,6 +77,7 @@ async function request<T = any>(
       }
       const err = new Error((body && body.msg) || `请求失败 ${res.status}`) as ApiError
       err.status = res.status
+      err.data = body?.data
       throw err
     }
     return raw ? (body as T) : (body?.data ?? null)
