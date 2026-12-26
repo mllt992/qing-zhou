@@ -11,7 +11,9 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/mail"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -71,7 +73,8 @@ func oauthURL(raw string) (*url.URL, error) {
 }
 func (c *oauthConfig) validate() error {
 	c.Name = strings.TrimSpace(c.Name)
-	c.Issuer = strings.TrimRight(strings.TrimSpace(c.Issuer), "/")
+	// go-oidc trims the separator only when building the discovery URL.
+	c.Issuer = strings.TrimSpace(c.Issuer)
 	c.ClientID = strings.TrimSpace(c.ClientID)
 	c.RedirectURL = strings.TrimSpace(c.RedirectURL)
 	if c.Name == "" {
@@ -98,6 +101,38 @@ func (c *oauthConfig) validate() error {
 	}
 	return nil
 }
+
+// The deployment grants an exception to one exact issuer, never a URL prefix.
+func trustedSignupIssuer(issuer string) bool {
+	if issuer == "" || issuer != os.Getenv("QZ_OIDC_SIGNUP_ISSUER") || strings.ContainsAny(issuer, "*?# \t\r\n") {
+		return false
+	}
+	u, err := oauthURL(issuer)
+	return err == nil && !strings.Contains(u.Path, "*")
+}
+
+func oauthInitialRemark(info *oidc.UserInfo) string {
+	var profile struct {
+		Username string `json:"preferred_username"`
+	}
+	if info.Claims(&profile) != nil {
+		return ""
+	}
+	name := []rune(strings.TrimSpace(profile.Username))
+	if len(name) > maxRemarkRunes {
+		name = name[:maxRemarkRunes]
+	}
+	return string(name)
+}
+
+func oauthVerifiedEmail(info *oidc.UserInfo) bool {
+	if !info.EmailVerified || len(info.Email) > 254 || !validEmail(info.Email) {
+		return false
+	}
+	addr, err := mail.ParseAddress(info.Email)
+	return err == nil && addr.Address == info.Email
+}
+
 func oauthHash(s string) string {
 	h := sha256.Sum256([]byte(s))
 	return base64.RawURLEncoding.EncodeToString(h[:])
@@ -495,11 +530,18 @@ func (a *API) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { <-a.oauthFinalize }()
+	// An administrator may have disabled signup during provider I/O.
+	live, err := a.oauthConfig()
+	if err != nil || live.validate() != nil || live.hash() != state.ConfigHash {
+		finish("state")
+		return
+	}
 	var nu *store.NewUser
-	verified := info.EmailVerified && info.Email != "" && len(info.Email) <= 254
-	if c.AutoRegister && a.registerMode() == "open" {
-		require, _ := a.st.GetSettingBool("email_verify_required")
-		if !require || verified {
+	verified := oauthVerifiedEmail(info)
+	trusted := trustedSignupIssuer(c.Issuer)
+	if c.AutoRegister && (trusted || a.registerMode() == "open") {
+		require, readErr := a.st.GetSettingBool("email_verify_required")
+		if readErr == nil && (!require || verified) {
 			suffix, e := idgen.RandHex(12)
 			if e != nil {
 				finish("server")
@@ -514,6 +556,9 @@ func (a *API) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 			// No usable local password is assigned. Verified email password recovery
 			// can establish one later; bcrypt rejects this explicit unset marker.
 			nu = &store.NewUser{Username: "oauth_" + suffix, PasswordHash: "!oauth2", Points: bonus, SubToken: sub}
+			if trusted {
+				nu.Remark = oauthInitialRemark(info)
+			}
 			if verified {
 				nu.Email = info.Email
 			}

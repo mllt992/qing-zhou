@@ -101,7 +101,7 @@ func (s *Store) OAuthLoginUser(ctx context.Context, issuer, subject string, nu *
 		}
 	}
 	now := time.Now().Unix()
-	res, err := tx.ExecContext(ctx, `INSERT INTO users(username,email,password_hash,role,status,email_verified,points,sub_token,client_name,client_uuid,client_secret,created_at,updated_at) VALUES(?,?,?,'user','active',?,?,?,?,?,?,?,?)`, nu.Username, nullStr(nu.Email), nu.PasswordHash, emailVerified, nu.Points, nu.SubToken, "qz_"+nu.Username, uuid, secret, now, now)
+	res, err := tx.ExecContext(ctx, `INSERT INTO users(username,email,password_hash,role,status,email_verified,points,sub_token,client_name,client_uuid,client_secret,remark,created_at,updated_at) VALUES(?,?,?,'user','active',?,?,?,?,?,?,?,?,?)`, nu.Username, nullStr(nu.Email), nu.PasswordHash, emailVerified, nu.Points, nu.SubToken, "qz_"+nu.Username, uuid, secret, nu.Remark, now, now)
 	if err != nil {
 		return 0, false, err
 	}

@@ -32,6 +32,7 @@ type oauthFixture struct {
 	nonce, challenge string
 	subject, email   string
 	verified         bool
+	preferred        any
 	fault            string
 	exchanges        int
 }
@@ -51,12 +52,16 @@ func newOAuthFixture(t *testing.T) *oauthFixture {
 	f.server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/.well-known/openid-configuration":
+		case "/.well-known/openid-configuration", "/application/o/qingzhou/.well-known/openid-configuration":
+			issuer := f.c.Issuer
+			if f.fault == "discovery_slash" {
+				issuer = strings.TrimSuffix(issuer, "/")
+			}
 			ep := f.server.URL
 			if f.fault == "foreign_endpoint" {
 				ep = "https://attacker.example"
 			}
-			json.NewEncoder(w).Encode(J{"issuer": f.server.URL, "authorization_endpoint": ep + "/oauth/authorize", "token_endpoint": ep + "/oauth/token", "jwks_uri": f.server.URL + "/jwks", "userinfo_endpoint": f.server.URL + "/oauth/userinfo", "response_types_supported": []string{"code"}, "id_token_signing_alg_values_supported": []string{"RS256"}, "code_challenge_methods_supported": []string{"S256"}})
+			json.NewEncoder(w).Encode(J{"issuer": issuer, "authorization_endpoint": ep + "/oauth/authorize", "token_endpoint": ep + "/oauth/token", "jwks_uri": f.server.URL + "/jwks", "userinfo_endpoint": f.server.URL + "/oauth/userinfo", "response_types_supported": []string{"code"}, "id_token_signing_alg_values_supported": []string{"RS256"}, "code_challenge_methods_supported": []string{"S256"}})
 		case "/jwks":
 			json.NewEncoder(w).Encode(J{"keys": []J{{"kty": "RSA", "kid": "test", "use": "sig", "alg": "RS256", "n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()), "e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes())}}})
 		case "/oauth/token":
@@ -67,7 +72,7 @@ func newOAuthFixture(t *testing.T) *oauthFixture {
 				http.Error(w, "bad exchange", 400)
 				return
 			}
-			claims := jwt.MapClaims{"iss": f.server.URL, "aud": f.c.ClientID, "sub": f.subject, "exp": time.Now().Add(time.Minute).Unix(), "iat": time.Now().Unix(), "nonce": f.nonce, "at_hash": accessHash("access-token")}
+			claims := jwt.MapClaims{"iss": f.c.Issuer, "aud": f.c.ClientID, "sub": f.subject, "exp": time.Now().Add(time.Minute).Unix(), "iat": time.Now().Unix(), "nonce": f.nonce, "at_hash": accessHash("access-token")}
 			switch f.fault {
 			case "reauth":
 				claims["auth_time"] = time.Now().Unix()
@@ -75,6 +80,8 @@ func newOAuthFixture(t *testing.T) *oauthFixture {
 				claims["nonce"] = "wrong"
 			case "audience":
 				claims["aud"] = "wrong"
+			case "token_slash":
+				claims["iss"] = strings.TrimSuffix(f.c.Issuer, "/")
 			case "issuer":
 				claims["iss"] = "https://wrong.example"
 			case "expired":
@@ -99,7 +106,15 @@ func newOAuthFixture(t *testing.T) *oauthFixture {
 			if f.fault == "subject" {
 				subject = "different-user"
 			}
-			json.NewEncoder(w).Encode(J{"sub": subject, "name": "Admin From Center", "role": "admin", "email": f.email, "email_verified": f.verified})
+			if f.fault == "disable_signup" {
+				live := f.c
+				live.AutoRegister = false
+				b, _ := json.Marshal(live)
+				if err := f.st.SetSetting("oauth2_config", string(b)); err != nil {
+					t.Error(err)
+				}
+			}
+			json.NewEncoder(w).Encode(J{"sub": subject, "name": "Admin From Center", "role": "admin", "email": f.email, "email_verified": f.verified, "preferred_username": f.preferred})
 		default:
 			http.NotFound(w, r)
 		}
@@ -166,6 +181,143 @@ func (f *oauthFixture) callback(state string, cookies ...*http.Cookie) *httptest
 	f.a.handleOAuthCallback(w, r)
 	return w
 }
+func (f *oauthFixture) loginResult(t *testing.T, wantError string) *store.User {
+	t.Helper()
+	state, cookie := f.start(t)
+	w := f.callback(state, cookie)
+	_, route, _ := strings.Cut(w.Header().Get("Location"), "#")
+	loc, err := url.Parse(route)
+	if err != nil || w.Code != 303 || loc.Query().Get("error") != wantError {
+		t.Fatalf("callback %d %v, want error %q", w.Code, loc, wantError)
+	}
+	if wantError != "" {
+		return nil
+	}
+	for _, c := range w.Result().Cookies() {
+		if c.Name == cookieName {
+			claims, err := auth.Parse(f.a.secret, c.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			user, err := f.st.UserByID(claims.UserID)
+			if err != nil || user == nil {
+				t.Fatal("missing user", err)
+			}
+			return user
+		}
+	}
+	t.Fatal("missing login cookie")
+	return nil
+}
+
+func TestOAuthIssuerExactMatch(t *testing.T) {
+	f := newOAuthFixture(t)
+	f.c.Issuer += "/application/o/qingzhou/"
+	input := f.c
+	input.Issuer = "  " + input.Issuer + " "
+	body, _ := json.Marshal(input)
+	for _, handler := range []http.HandlerFunc{f.a.handlePutOAuth, f.a.handleTestOAuth} {
+		w := httptest.NewRecorder()
+		handler(w, httptest.NewRequest("POST", "/", strings.NewReader(string(body))))
+		if w.Code != 200 {
+			t.Fatal(w.Body.String())
+		}
+	}
+	if saved, err := f.a.oauthConfig(); err != nil || saved.Issuer != f.c.Issuer {
+		t.Fatal("issuer changed on save")
+	}
+	f.fault = "discovery_slash"
+	if _, _, _, err := f.a.discoverOAuth(context.Background(), f.c); err == nil {
+		t.Fatal("accepted discovery with different issuer")
+	}
+	f.fault = "token_slash"
+	f.loginResult(t, "provider")
+	f.fault = ""
+	u := f.loginResult(t, "")
+	if b, err := f.st.OAuthIdentityForUser(u.ID, f.c.Issuer); err != nil || b == nil {
+		t.Fatal("missing exact issuer binding")
+	}
+}
+
+func TestOAuthSignupDisabledDuringExchange(t *testing.T) {
+	f := newOAuthFixture(t)
+	t.Setenv("QZ_OIDC_SIGNUP_ISSUER", f.c.Issuer)
+	f.fault = "disable_signup"
+	f.loginResult(t, "state")
+	f.fault = ""
+	f.loginResult(t, "registration")
+}
+
+func TestOAuthInvalidTrustedIssuer(t *testing.T) {
+	for _, raw := range []string{"", "http://example.org", "https://*.example.org", "https://example.org/*", "https://example.org/?", "https://example.org/#", "https://user@example.org"} {
+		t.Setenv("QZ_OIDC_SIGNUP_ISSUER", raw)
+		if trustedSignupIssuer(raw) {
+			t.Errorf("accepted invalid issuer %q", raw)
+		}
+	}
+}
+
+func TestOAuthTrustedSignup(t *testing.T) {
+	f := newOAuthFixture(t)
+	f.c.Issuer += "/application/o/qingzhou/"
+	f.save(t)
+	f.st.SetSetting("register_mode", "closed")
+	for _, raw := range []string{"", f.server.URL, f.c.Issuer + "*", strings.TrimSuffix(f.c.Issuer, "/"), f.c.Issuer + " "} {
+		t.Setenv("QZ_OIDC_SIGNUP_ISSUER", raw)
+		f.loginResult(t, "registration")
+	}
+	t.Setenv("QZ_OIDC_SIGNUP_ISSUER", f.c.Issuer)
+	f.preferred = "  alice" + strings.Repeat("舟", 200) + "  "
+	u := f.loginResult(t, "")
+	if u.Role != "user" || !strings.HasPrefix(u.Username, "oauth_") || u.Remark != "alice"+strings.Repeat("舟", 195) {
+		t.Fatal("unexpected trusted signup")
+	}
+	f.preferred = "renamed"
+	for _, note := range []string{"manual", ""} {
+		if err := f.st.SetUserRemark(u.ID, note); err != nil {
+			t.Fatal(err)
+		}
+		if next := f.loginResult(t, ""); next.ID != u.ID || next.Remark != note {
+			t.Fatal("later login changed account or overwrote note")
+		}
+	}
+	f.subject = "another"
+	f.st.SetSetting("register_mode", "code")
+	f.loginResult(t, "email_exists")
+	f.email = "another@example.org"
+	f.c.AutoRegister = false
+	f.save(t)
+	f.loginResult(t, "registration")
+	f.c.AutoRegister = true
+	f.save(t)
+	f.preferred = 42
+	if other := f.loginResult(t, ""); other.Remark != "" || other.ID == u.ID || f.a.registerMode() != "code" {
+		t.Fatal("unexpected invite mode signup")
+	}
+}
+
+func TestOAuthSignupEmailPolicy(t *testing.T) {
+	f := newOAuthFixture(t)
+	t.Setenv("QZ_OIDC_SIGNUP_ISSUER", f.c.Issuer)
+	f.st.SetSetting("register_mode", "closed")
+	for i, email := range []string{"", "bad@@example.org", "unverified@example.org"} {
+		f.subject = fmt.Sprint(i)
+		f.email, f.verified = email, i != 2
+		f.st.SetSettingBool("email_verify_required", true)
+		f.loginResult(t, "registration")
+		f.st.SetSettingBool("email_verify_required", false)
+		if u := f.loginResult(t, ""); u.Email.Valid || u.EmailVerified {
+			t.Fatal("stored invalid or unverified email")
+		}
+	}
+	f.st.SetSetting("register_mode", "open")
+	t.Setenv("QZ_OIDC_SIGNUP_ISSUER", "")
+	f.subject, f.preferred = "open", "untrusted"
+	if u := f.loginResult(t, ""); u.Remark != "" {
+		t.Fatal("untrusted profile used as remark")
+	}
+}
+
 func TestOAuthLoginAndReplay(t *testing.T) {
 	f := newOAuthFixture(t)
 	state, cookie := f.start(t)
@@ -431,6 +583,10 @@ func TestOAuthExplicitBinding(t *testing.T) {
 	for _, mode := range []string{"success", "password", "session", "already_bound"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newOAuthFixture(t)
+			f.c.Issuer += "/application/o/qingzhou/"
+			f.save(t)
+			t.Setenv("QZ_OIDC_SIGNUP_ISSUER", f.c.Issuer)
+			f.preferred = "upstream"
 			hash, _ := auth.HashPassword("local-password")
 			uid, err := f.st.CreateUser(store.NewUser{Username: "local", PasswordHash: hash, Role: "admin"})
 			if err != nil {
@@ -490,6 +646,9 @@ func TestOAuthExplicitBinding(t *testing.T) {
 				t.Fatalf("expected %s got %s", expected, loc)
 			}
 			binding, _ := f.st.OAuthIdentityForUser(uid, f.c.Issuer)
+			if local, err := f.st.UserByID(uid); err != nil || local.Remark != "" {
+				t.Fatal("binding changed local remark")
+			}
 			if mode == "success" && (binding == nil || !binding.Provisioned) {
 				t.Fatal("binding missing")
 			}

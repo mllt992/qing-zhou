@@ -22,6 +22,8 @@ services:
       QZ_LISTEN: "0.0.0.0:8081"
       # 面板对外访问地址（订阅链接、探针安装、邮件链接都用它）——改成你的域名/IP
       QZ_PUBLIC_BASE: "https://node.example.com"
+      # 可选。允许指定 OIDC 应用在关闭注册或邀请码模式下开户，详见 docs/oauth2.md。
+      # QZ_OIDC_SIGNUP_ISSUER: "https://sso.example.com/application/o/qingzhou/"
       # 敏感配置加密主密钥。留空则首次启动在数据卷自动生成 /data/secret.key（0600），并记一条日志。
       # 若你曾在旧版 compose 里手写过 QZ_SECRET_KEY，请把那个值原样抄到 .env 或继续写在这里；
       # 环境变量中的独立密钥优先于 secret.key。不要换成新值，否则无法解密已有数据。
