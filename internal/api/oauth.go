@@ -16,8 +16,10 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/net/idna"
 	"golang.org/x/oauth2"
 	"qingzhou/internal/auth"
 	"qingzhou/internal/idgen"
@@ -125,12 +127,24 @@ func oauthInitialRemark(info *oidc.UserInfo) string {
 	return string(name)
 }
 
-func oauthVerifiedEmail(info *oidc.UserInfo) bool {
-	if !info.EmailVerified || len(info.Email) > 254 || !validEmail(info.Email) {
-		return false
+// Match local signup and password recovery, but never trim an invalid claim
+// into a different, verified address. Keep Unicode domains in storage.
+func oauthVerifiedEmail(info *oidc.UserInfo) string {
+	raw := info.Email
+	if !info.EmailVerified || len(raw) > 254 || strings.IndexFunc(raw, unicode.IsSpace) >= 0 || !validEmail(raw) {
+		return ""
 	}
-	addr, err := mail.ParseAddress(info.Email)
-	return err == nil && addr.Address == info.Email
+	addr, err := mail.ParseAddress(raw)
+	if err != nil || addr.Address != raw {
+		return ""
+	}
+	email := strings.ToLower(raw)
+	local, domain, _ := strings.Cut(email, "@")
+	ascii, err := idna.Registration.ToASCII(domain)
+	if err != nil || len(local) > 64 || len(email) > 254 || len(local)+1+len(ascii) > 254 {
+		return ""
+	}
+	return email
 }
 
 func oauthHash(s string) string {
@@ -537,7 +551,8 @@ func (a *API) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var nu *store.NewUser
-	verified := oauthVerifiedEmail(info)
+	email := oauthVerifiedEmail(info)
+	verified := email != ""
 	trusted := trustedSignupIssuer(c.Issuer)
 	if c.AutoRegister && (trusted || a.registerMode() == "open") {
 		require, readErr := a.st.GetSettingBool("email_verify_required")
@@ -559,9 +574,7 @@ func (a *API) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 			if trusted {
 				nu.Remark = oauthInitialRemark(info)
 			}
-			if verified {
-				nu.Email = info.Email
-			}
+			nu.Email = email
 		}
 	}
 	cr, err := idgen.NewCredentials()
