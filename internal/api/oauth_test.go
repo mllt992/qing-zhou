@@ -300,21 +300,54 @@ func TestOAuthSignupEmailPolicy(t *testing.T) {
 	f := newOAuthFixture(t)
 	t.Setenv("QZ_OIDC_SIGNUP_ISSUER", f.c.Issuer)
 	f.st.SetSetting("register_mode", "closed")
-	for i, email := range []string{"", "bad@@example.org", "unverified@example.org"} {
+	for i, email := range []string{
+		"", "bad@@example.org", "unverified@example.org",
+		"alice@example.org/abc", "alice@-example.org", "alice@example-.org",
+		"alice@mail_test.example.org", "alice@example.org\u00a0", "alice@example..org",
+		"alice@" + strings.Repeat("a", 64) + ".org",
+	} {
 		f.subject = fmt.Sprint(i)
-		f.email, f.verified = email, i != 2
+		f.email, f.verified = email, email != "unverified@example.org"
 		f.st.SetSettingBool("email_verify_required", true)
 		f.loginResult(t, "registration")
 		f.st.SetSettingBool("email_verify_required", false)
 		if u := f.loginResult(t, ""); u.Email.Valid || u.EmailVerified {
-			t.Fatal("stored invalid or unverified email")
+			t.Fatalf("stored invalid or unverified email %q", email)
 		}
 	}
 	f.st.SetSetting("register_mode", "open")
 	t.Setenv("QZ_OIDC_SIGNUP_ISSUER", "")
+	f.email = "open@example.org"
 	f.subject, f.preferred = "open", "untrusted"
 	if u := f.loginResult(t, ""); u.Remark != "" {
 		t.Fatal("untrusted profile used as remark")
+	}
+}
+
+func TestOAuthSignupEmailRecovery(t *testing.T) {
+	f := newOAuthFixture(t)
+	t.Setenv("QZ_OIDC_SIGNUP_ISSUER", f.c.Issuer)
+	t.Setenv("QZ_SMTP_HOST", "smtp.example.org")
+	f.st.SetSetting("register_mode", "closed")
+	var sent string
+	f.a.outboundMail = func(to, subject, body string) { sent = to }
+	for i, email := range []string{"Alice@EXAMPLE.org", "Alice+test@例子.中国"} {
+		f.subject, f.email = fmt.Sprint(i), email
+		u := f.loginResult(t, "")
+		want := strings.ToLower(email)
+		if !u.EmailVerified || u.Email.String != want {
+			t.Fatalf("expected verified %q, got %q", want, u.Email.String)
+		}
+		sent = ""
+		w := httptest.NewRecorder()
+		f.a.handleForgot(w, httptest.NewRequest("POST", "/api/auth/forgot", strings.NewReader(`{"email":"`+email+`"}`)))
+		if w.Code != 200 || sent != want {
+			t.Fatalf("reset status %d, recipient %q", w.Code, sent)
+		}
+		var n int
+		if err := f.st.DB().QueryRow(`SELECT COUNT(*) FROM email_tokens WHERE purpose='reset' AND user_id=? AND address=?`, u.ID, want).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("reset tokens = %d (%v)", n, err)
+		}
 	}
 }
 
