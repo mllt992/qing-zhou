@@ -156,6 +156,7 @@ type Controller struct {
 	schedMu            sync.Mutex
 	schedRunning       bool
 	pendingAll         bool
+	pendingCanary      int64
 	pendingAllRevision uint64
 	syncEpoch          string
 	pendingServer      map[int64]bool
@@ -653,6 +654,10 @@ func (c *Controller) rebuildPeriodic() error { return c.rebuildUntilStable(true,
 func (c *Controller) reconcilePeriodic() error { return c.rebuildUntilStable(true, true) }
 
 func (c *Controller) rebuild(periodic, forceHealth bool) error {
+	return c.rebuildWithCanary(periodic, forceHealth, 0)
+}
+
+func (c *Controller) rebuildWithCanary(periodic, forceHealth bool, canary int64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.prepareVisionCapabilities(); err != nil {
@@ -871,7 +876,7 @@ func (c *Controller) rebuild(periodic, forceHealth bool) error {
 				// session.Wait() indefinitely and wedge Rebuild (which holds c.mu).
 				applyCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 				defer cancel()
-				restarted, err := c.applyRemoteConfig(applyCtx, sv, cfg)
+				restarted, err := c.applyRemoteChecked(applyCtx, sv, cfg, canary == sv.ID)
 				c.rememberRejectedConfig(sv.ID, cfg, err)
 				opened := false
 				if restarted {
@@ -904,7 +909,7 @@ func (c *Controller) rebuild(periodic, forceHealth bool) error {
 		}
 		wg.Wait()
 	}
-	c.deployInOrder(servers, needs, applyPanel, applyServers, func(id int64, err error) {
+	c.deployInOrder(servers, needs, canary, applyPanel, applyServers, func(id int64, err error) {
 		setErr(err)
 		record(id, err)
 	})

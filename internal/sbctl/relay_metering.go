@@ -14,9 +14,13 @@ type relayMeteringStore interface {
 // Stop immediately when no persisted progress is made, instead of busy retrying
 // an offline or incompatible downstream. The next normal reconcile can resume.
 func (c *Controller) rebuildUntilStable(periodic, force bool) error {
+	return c.rebuildUntilStableWithCanary(periodic, force, 0)
+}
+
+func (c *Controller) rebuildUntilStableWithCanary(periodic, force bool, canary int64) error {
 	metering, ok := c.st.(relayMeteringStore)
 	if !ok || !metering.RelayMeteringEnabled() {
-		return c.rebuild(periodic, force)
+		return c.rebuildWithCanary(periodic, force, canary)
 	}
 	servers, err := c.st.ListServers()
 	if err != nil {
@@ -28,7 +32,10 @@ func (c *Controller) rebuildUntilStable(periodic, force bool) error {
 		if err != nil {
 			return err
 		}
-		last = c.rebuild(periodic, force)
+		last = c.rebuildWithCanary(periodic, force, canary)
+		if canary != 0 && last != nil {
+			return last
+		}
 		after, err := metering.RelayMeteringProgress()
 		if err != nil {
 			return err

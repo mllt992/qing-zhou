@@ -557,6 +557,8 @@ func (a *API) Router() http.Handler {
 		ar.Get("/api/admin/sb/sync-status", a.handleAdminSbSyncStatus)
 		// Re-push config to a machine whose last sync failed. Queued, not awaited.
 		ar.Post("/api/admin/sb/resync", a.handleAdminSbResync)
+		ar.Post("/api/admin/sb/canary", a.handleAdminSbCanary)
+		ar.Post("/api/admin/sb/listener-check", a.handleAdminSbListenerCheck)
 		ar.Get("/api/admin/sb/inbounds", a.handleAdminListSbInbounds)
 		ar.Post("/api/admin/sb/inbounds", a.handleAdminSaveSbInbound)
 		// Before the /{id} routes: chi would otherwise read "reorder" as an id.

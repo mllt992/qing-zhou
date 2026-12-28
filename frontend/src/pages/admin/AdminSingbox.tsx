@@ -1,4 +1,5 @@
 import { AdminPortCheck } from '@/components/shared/AdminPortCheck'
+import { safeMachineFailure } from './machineFailure'
 import { ArrowUp, ArrowDown } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -12,6 +13,8 @@ import {
   MoreHorizontal,
   Plus,
   RefreshCw,
+  RadioTower,
+  Stethoscope,
   ShieldCheck,
   Trash2,
 } from 'lucide-react'
@@ -306,9 +309,12 @@ export function AdminSingbox() {
   const [rebuildConfirm,setRebuildConfirm]=useState(false)
   const [rebuildBusy,setRebuildBusy]=useState(false)
   const [resyncTarget,setResyncTarget]=useState<number|null>(null)
+  const [canaryTarget,setCanaryTarget]=useState<number|null>(null)
+  const [checking,setChecking]=useState(false)
+  const [reports,setReports]=useState<Record<number,{status:string;message:string}>>({})
   const [resyncBusy,setResyncBusy]=useState(false)
   const [removeTls,setRemoveTls]=useState<SbTls|null>(null)
-  const [syncState,setSyncState]=useState<Record<string,{state?:string;at?:number}>>({})
+  const [syncState,setSyncState]=useState<Record<string,{state?:string;at?:number;error?:string}>>({})
   const [syncBusy,setSyncBusy]=useState(false)
   const [syncUnavailable,setSyncUnavailable]=useState(false)
   const syncLock=useRef(false)
@@ -316,7 +322,7 @@ export function AdminSingbox() {
     if(syncLock.current)return
     syncLock.current=true;setSyncBusy(true)
     try{
-      setSyncState(await apiGet<Record<string,{state?:string;at?:number}>>('/api/admin/sb/sync-status')||{})
+      setSyncState(await apiGet<Record<string,{state?:string;at?:number;error?:string}>>('/api/admin/sb/sync-status')||{})
       setSyncUnavailable(false)
     }
     catch{setSyncUnavailable(true)}
@@ -666,6 +672,42 @@ export function AdminSingbox() {
       await refreshSync()
     } catch {
       toast.error('未能确认重新下发，请先刷新同步状态。')
+    } finally {submitLock.current=false;setResyncBusy(false)}
+  }
+  const runListenerCheck = async (serverID:number, inboundID?:number) => {
+    if(submitLock.current)return
+    submitLock.current=true
+    setChecking(true)
+    setReports(prev=>{
+      const next={...prev}
+      for(const item of inbounds){
+        if(item.server_id===serverID && (!inboundID || item.id===inboundID)) delete next[item.id]
+      }
+      return next
+    })
+    try {
+      const scope=inboundID===undefined ? {server_id:serverID} : {server_id:serverID,inbound_id:inboundID}
+      const result=await apiPost<{server_id:number;checks:{inbound_id:number;status:string;message:string}[]}>('/api/admin/sb/listener-check',scope)
+      if(result.server_id!==serverID || !result.checks.length)throw new Error('未返回自检结果')
+      setReports(prev=>({...prev,...Object.fromEntries(result.checks.map(row=>[row.inbound_id,row]))}))
+      if(!inboundID)setTopologyId(null)
+    } catch(error) {
+      toast.error(safeMachineFailure('check',error instanceof Error ? error.message : undefined))
+    } finally {submitLock.current=false;setChecking(false)}
+  }
+  const triggerCanary = async () => {
+    if(canaryTarget===null || submitLock.current)return
+    submitLock.current=true
+    setResyncBusy(true)
+    try{
+      const result=await apiPost<{queued:string;canary_id:number}>('/api/admin/sb/canary',{server_id:canaryTarget})
+      if(result.queued!=='all' || result.canary_id!==canaryTarget) throw new Error('无法确认灰度任务，请刷新同步状态。')
+      setCanaryTarget(null)
+      setReports({})
+      toast.success('已排队，首台握手验收通过后继续下发其余机器。')
+      await refreshSync()
+    } catch(error){
+      toast.error(safeMachineFailure('push',error instanceof Error ? error.message : undefined))
     } finally {submitLock.current=false;setResyncBusy(false)}
   }
   const triggerRebuild = async () => {
@@ -1060,6 +1102,12 @@ export function AdminSingbox() {
 
           <Card className="p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-sm font-semibold">入口至出口链路</h2><Button variant="outline" size="sm" onClick={() => setTab('inbounds')}>返回入站配置</Button></div>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              自检仅连接登记服务器上的回环监听。按协议检查 TCP、TLS 证书、HTTP 或 SOCKS5 协商。Reality 只检查监听。结果不代表客户端认证或外部目标可达。
+            </p>
+            {syncState['-1']?.state && <p role="status" className="text-xs">
+              全量任务 {syncState['-1'].state==='ok'?'已完成':syncState['-1'].state==='failed'?'未通过，请核对各机器的下发状态':syncState['-1'].state==='pending'?'排队中':'执行中'}
+            </p>}
             <div className="flex flex-wrap items-center justify-between gap-2"><div aria-label="链路图例" className="flex flex-wrap gap-1.5">{[['客户端','客户端'],['入口：','入口'],['中转落地：','落地'],['代理出口：','代理出口'],['互联网','互联网']].map(([key,label])=><span key={key} className={`rounded-md border px-2 py-1 text-xs ${topologyTone(key)}`}>{label}</span>)}</div><div className="flex flex-wrap items-center gap-2"><Button size="sm" variant="outline" aria-pressed={showEgressDetails} onClick={()=>setShowEgressDetails(v=>!v)}>{showEgressDetails?'隐藏连接信息':'显示连接信息'}</Button>{topologyId != null && <Button size="sm" variant="ghost" onClick={()=>setTopologyId(null)}>显示全部链路</Button>}</div></div>
             {inbounds.length===0?<EmptyState title="暂无链路"/>:<>
               <Select aria-label="当前入站" containerClassName="max-w-72" value={topologyId != null && inbounds.some(i=>i.id===topologyId)?String(topologyId):''} onChange={e=>setTopologyId(e.target.value?Number(e.target.value):null)}>
@@ -1069,15 +1117,33 @@ export function AdminSingbox() {
                 const entries=inbounds.filter(item=>(item.server_id||0)===id && (!inbounds.some(row=>row.id===topologyId) || item.id===topologyId))
                 if(!entries.length) return null
                 const sync=syncState[String(id)]
+                const available=id>0 && servers.some(s=>s.id===id && s.enabled!==false)
+                const releaseBusy=resyncBusy || checking || sync?.state==='running' || sync?.state==='pending' || ['running','pending'].includes(syncState['-1']?.state||'')
                 return <section key={id} aria-label={inboundServerName(id)} className="space-y-2 rounded-lg border border-border p-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="flex flex-wrap items-center gap-2 text-sm font-semibold">{inboundServerName(id)}<Badge variant="outline">{id===0?'本机':'远程'}</Badge><small className="text-muted-foreground">{entries.length} 条链路{sync?.state==='failed'?' · 下发失败':sync?.state==='ok'?' · 已同步':sync?.state==='pending'?' · 待下发':sync?.state==='running'?' · 下发中':''}</small></h3>
-                    {(id===0||serverMap.has(id))&&<Button size="sm" variant="outline" aria-label={`重新下发 ${inboundServerName(id)}`} disabled={(id===0&&localManaged===false)||resyncBusy||sync?.state==='running'||sync?.state==='pending'} onClick={()=>setResyncTarget(id)}>重新下发</Button>}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {available && <>
+                        <Button size="sm" variant="outline" aria-label={`自检机器 ${inboundServerName(id)}`} disabled={releaseBusy}
+                          onClick={()=>void runListenerCheck(id)}><Stethoscope className="h-4 w-4" />自检机器</Button>
+                        <Button size="sm" variant="outline" aria-label={`以 ${inboundServerName(id)} 灰度下发`} disabled={releaseBusy}
+                          onClick={()=>setCanaryTarget(id)}><RadioTower className="h-4 w-4" />灰度下发</Button>
+                      </>}
+                      {(id===0||serverMap.has(id))&&<Button size="sm" variant="outline" aria-label={`重新下发 ${inboundServerName(id)}`} disabled={(id===0&&localManaged===false)||releaseBusy} onClick={()=>setResyncTarget(id)}>重新下发</Button>}
+                    </div>
                   </div>
+                  {sync?.state==='failed' && <p className="text-xs text-destructive">{safeMachineFailure('push',sync.error)}</p>}
                   {entries.map(item=>{
                     const {labels,active}=trace(item)
                     return <div key={item.id} className="space-y-1 border-t border-border pt-2">
                       <div className="flex flex-wrap items-center justify-between gap-2"><Badge variant={active?'ok':'default'}>{active?'已配置':'停用或链路不可用'}</Badge><Button size="sm" variant="ghost" onClick={()=>openInboundDrawer(item)}>编辑连接：{item.tag}</Button></div>
+                      {available && item.enabled && <div className="flex flex-wrap items-center gap-2">
+                        <Button size="sm" variant="ghost" aria-label={`自检入站 ${item.tag}`} disabled={releaseBusy}
+                          onClick={()=>void runListenerCheck(id,item.id)}><Stethoscope className="h-4 w-4" />自检入站</Button>
+                        {reports[item.id] && <p role="status" className={`min-w-0 break-words text-xs ${reports[item.id]?.status==='failed'?'text-destructive':'text-muted-foreground'}`}>
+                          {reports[item.id]?.message}
+                        </p>}
+                      </div>}
                       <ol aria-label={item.tag+' 链路方向'} className="flex flex-wrap items-center gap-2 text-xs">
                         {labels.map((label,i)=><li key={i} className="flex min-w-0 items-center gap-2">{i>0&&axis(active)}<span className={`break-all rounded border px-2.5 py-1 font-medium ${topologyTone(label)}`}>{label}</span></li>)}
                       </ol>
@@ -1179,6 +1245,10 @@ export function AdminSingbox() {
         finally{submitLock.current=false;setSaving(false)}
       }}/>
       <ConfirmDialog open={resyncTarget!==null} onOpenChange={open=>{if(!open&&!submitLock.current)setResyncTarget(null)}} title={`重新下发「${resyncTarget===null?'':inboundServerName(resyncTarget)}」配置？`} description="只下发给这台机器，当前连接可能短暂中断。" confirmText="确认重新下发" loading={resyncBusy} onConfirm={triggerResync}/>
+      <ConfirmDialog open={canaryTarget!==null} onOpenChange={open=>{if(!open&&!submitLock.current)setCanaryTarget(null)}}
+        title={`先下发「${canaryTarget===null?'':inboundServerName(canaryTarget)}」再全量下发？`}
+        description="首台须是无下游依赖的远端落地机，并支持协议握手检查。验收失败会中止本轮，其余机器不会下发。验收通过后将自动下发全部托管机器，可能短暂中断连接。"
+        confirmText="确认灰度并全量下发" loading={resyncBusy} onConfirm={triggerCanary}/>
       <ConfirmDialog open={rebuildConfirm} onOpenChange={open=>{if(!submitLock.current)setRebuildConfirm(open)}} title="确认重建并下发全量配置？" description="此操作影响所有已纳管服务器，可能短暂影响连接。" confirmText="确认重建" loading={rebuildBusy} onConfirm={triggerRebuild}/>
       <ConfirmDialog open={removeIds.length>0} onOpenChange={o=>{if(!o&&!batchLock.current)setRemoveIds([])}} destructive={batchAction.endsWith('remove')} loading={removing}
         title={`确认${batchAction==='enable'?'启用':batchAction==='disable'?'停用':'删除'} ${removeIds.length} 个${batchAction==='egress-remove'?'代理出口':'入站'}？`}
