@@ -29,8 +29,13 @@ CREATE INDEX IF NOT EXISTS idx_mcp_audit_logs_created ON mcp_audit_logs(created_
 CREATE INDEX IF NOT EXISTS idx_mcp_audit_logs_token ON mcp_audit_logs(token_id, created_at DESC);
 `
 
-// MCPAuditLog is one recorded MCP tool invocation.
+// MCPAuditLog is one MCP tool invocation or authenticated management write.
 type MCPAuditLog struct {
+	AuthKind    string `json:"auth_kind"`
+	ActorID     int64  `json:"actor_id,omitempty"`
+	ActorRole   string `json:"actor_role,omitempty"`
+	HTTPStatus  int    `json:"http_status,omitempty"`
+	TargetID    int64  `json:"target_id,omitempty"`
 	ID          int64  `json:"id"`
 	TokenID     int64  `json:"token_id"`
 	TokenName   string `json:"token_name"`
@@ -73,7 +78,18 @@ func (s *Store) MCPAuditRetentionDays() int {
 // InsertMCPAuditLog persists one MCP tool invocation and keeps table growth
 // bounded (retains the most recent 5000 rows via periodic lightweight pruning).
 func (s *Store) InsertMCPAuditLog(entry MCPAuditLog) error {
-	if !s.MCPAuditEnabled() {
+	entry.AuthKind = "mcp"
+	return s.insertAudit(entry, s.MCPAuditEnabled())
+}
+
+// InsertAdminAuditLog uses the setting at request start. Turning off audit
+// logging is therefore recorded before it takes effect.
+func (s *Store) InsertAdminAuditLog(entry MCPAuditLog, enabled bool) error {
+	return s.insertAudit(entry, enabled || s.MCPAuditEnabled())
+}
+
+func (s *Store) insertAudit(entry MCPAuditLog, enabled bool) error {
+	if !enabled {
 		return nil
 	}
 	if entry.CreatedAt == 0 {
@@ -83,10 +99,11 @@ func (s *Store) InsertMCPAuditLog(entry MCPAuditLog) error {
 		entry.Status = "ok"
 	}
 	_, err := s.db.Exec(`INSERT INTO mcp_audit_logs
-		(token_id, token_name, tool_name, args_summary, status, error_msg, duration_ms, client_ip, created_at)
-		VALUES (?,?,?,?,?,?,?,?,?)`,
+		(token_id, token_name, tool_name, args_summary, status, error_msg, duration_ms, client_ip, created_at,
+        auth_kind, actor_id, actor_role, http_status, target_id)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		entry.TokenID, entry.TokenName, entry.ToolName, entry.ArgsSummary,
-		entry.Status, entry.ErrorMsg, entry.DurationMS, entry.ClientIP, entry.CreatedAt)
+		entry.Status, entry.ErrorMsg, entry.DurationMS, entry.ClientIP, entry.CreatedAt, entry.AuthKind, entry.ActorID, entry.ActorRole, entry.HTTPStatus, entry.TargetID)
 	if err != nil {
 		return err
 	}
@@ -124,6 +141,16 @@ func (s *Store) ClearMCPAuditLogs() (int64, error) {
 
 // ListMCPAuditLogs returns recent MCP tool invocations newest first.
 func (s *Store) ListMCPAuditLogs(limit, offset int, toolName string) ([]*MCPAuditLog, int, error) {
+	return s.listAuditLogs(limit, offset, toolName, true)
+}
+
+// ListAdminAuditLogs is the merged view. mcp:read machine tokens must never
+// inherit access to management HTTP operations.
+func (s *Store) ListAdminAuditLogs(limit, offset int, toolName string) ([]*MCPAuditLog, int, error) {
+	return s.listAuditLogs(limit, offset, toolName, false)
+}
+
+func (s *Store) listAuditLogs(limit, offset int, toolName string, mcpOnly bool) ([]*MCPAuditLog, int, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
@@ -131,28 +158,20 @@ func (s *Store) ListMCPAuditLogs(limit, offset int, toolName string) ([]*MCPAudi
 		offset = 0
 	}
 	var total int
-	var err error
-	if toolName != "" {
-		err = s.db.QueryRow(`SELECT COUNT(*) FROM mcp_audit_logs WHERE tool_name=?`, toolName).Scan(&total)
-	} else {
-		err = s.db.QueryRow(`SELECT COUNT(*) FROM mcp_audit_logs`).Scan(&total)
+	where := " WHERE 1=1"
+	args := []any{}
+	if mcpOnly {
+		where += " AND auth_kind='mcp'"
 	}
-	if err != nil {
+	if toolName != "" {
+		where += " AND tool_name=?"
+		args = append(args, toolName)
+	}
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM mcp_audit_logs"+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	var rowsErr error
-	var rowsQuery string
-	var args []any
-	if toolName != "" {
-		rowsQuery = `SELECT id, token_id, token_name, tool_name, args_summary, status, error_msg, duration_ms, client_ip, created_at
-			FROM mcp_audit_logs WHERE tool_name=? ORDER BY id DESC LIMIT ? OFFSET ?`
-		args = []any{toolName, limit, offset}
-	} else {
-		rowsQuery = `SELECT id, token_id, token_name, tool_name, args_summary, status, error_msg, duration_ms, client_ip, created_at
-			FROM mcp_audit_logs ORDER BY id DESC LIMIT ? OFFSET ?`
-		args = []any{limit, offset}
-	}
-	rows, err := s.db.Query(rowsQuery, args...)
+	rows, err := s.db.Query(`SELECT id, token_id, token_name, tool_name, args_summary, status, error_msg, duration_ms, client_ip, created_at,
+        auth_kind, actor_id, actor_role, http_status, target_id FROM mcp_audit_logs`+where+` ORDER BY id DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -161,11 +180,10 @@ func (s *Store) ListMCPAuditLogs(limit, offset int, toolName string) ([]*MCPAudi
 	for rows.Next() {
 		var l MCPAuditLog
 		if err := rows.Scan(&l.ID, &l.TokenID, &l.TokenName, &l.ToolName, &l.ArgsSummary,
-			&l.Status, &l.ErrorMsg, &l.DurationMS, &l.ClientIP, &l.CreatedAt); err != nil {
+			&l.Status, &l.ErrorMsg, &l.DurationMS, &l.ClientIP, &l.CreatedAt, &l.AuthKind, &l.ActorID, &l.ActorRole, &l.HTTPStatus, &l.TargetID); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, &l)
 	}
-	rowsErr = rows.Err()
-	return out, total, rowsErr
+	return out, total, rows.Err()
 }

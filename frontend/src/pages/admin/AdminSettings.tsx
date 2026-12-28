@@ -1,3 +1,4 @@
+import { StaffAccess } from './StaffAccess'
 import { ArrowUpRight } from 'lucide-react'
 import { normalizeTelegramCommands, TELEGRAM_COMMANDS, TelegramSettingsForms, type TelegramTemplate } from './TelegramSettingsForms'
 import React, { useEffect, useRef, useState } from 'react'
@@ -92,6 +93,11 @@ const TOKEN_PRESETS = [
 ]
 const auditPageSize = 20
 interface McpAuditRow {
+  auth_kind?: string
+  actor_id?: number
+  actor_role?: string
+  target_id?: number
+  http_status?: number
   id: number
   tool_name: string
   status?: string
@@ -1209,9 +1215,11 @@ export function AdminSettings() {
                     })}
                   </div>
                 )}
-                <section className="space-y-2" aria-label="MCP 调用审计">
+                <StaffAccess />
+                <section className="space-y-2" aria-label="管理与 MCP 操作审计">
+                  <p className="text-xs text-muted-foreground">管理写入与 MCP 调用共用记录开关和保留期限。启用后，清空操作本身会保留一条记录。</p>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="font-semibold">近期 MCP 操作</h3>
+                    <h3 className="font-semibold">近期管理与 MCP 操作</h3>
                     <div className="flex flex-wrap items-center gap-2">
                       <label className="inline-flex items-center gap-1.5 text-xs">
                         <Switch
@@ -1224,10 +1232,10 @@ export function AdminSettings() {
                               }
                               const saved = await apiPut<Record<string, any>>('/api/admin/settings', payload)
                               if (saved && typeof saved === 'object') { setSettings(saved); setOriginal(saved) }
-                              toast.success(v ? '已开启 MCP 审计日志' : '已关闭 MCP 审计日志')
+                              toast.success(v ? '已开启管理与 MCP 审计日志' : '已关闭管理与 MCP 审计日志')
                             } catch (e: any) { toast.error(e?.message || '更新日志开关失败') }
                           }}
-                          aria-label="记录 MCP 审计日志"
+                          aria-label="记录管理与 MCP 审计日志"
                         />
                         <span>记录日志</span>
                       </label>
@@ -1261,19 +1269,22 @@ export function AdminSettings() {
                       <Button type="button" variant="outline" size="sm" disabled={auditLoading || auditClearing} onClick={() => setAuditRefresh(n => n + 1)}><RefreshCw className="size-4" />刷新日志</Button>
                     </div>
                   </div>
-                  {auditLoading ? <p role="status">{auditClearing ? '正在清空 MCP 审计日志…' : '正在读取 MCP 审计记录…'}</p> : auditError ? <p role="alert">无法读取 MCP 审计记录。</p> : auditItems.length ? (
+                  {auditLoading ? <p role="status">{auditClearing ? '正在清空管理与 MCP 审计日志…' : '正在读取管理与 MCP 审计记录…'}</p> : auditError ? <p role="alert">无法读取管理与 MCP 审计记录。</p> : auditItems.length ? (
                     <ul className="space-y-2 text-xs">{auditItems.map(item => <li key={item.id} className="space-y-1 rounded-md border p-2 [overflow-wrap:anywhere]">
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                         <code>{item.tool_name}</code>
                         <span>{item.status || '未记录状态'}</span>
-                        <span>令牌：{item.token_name || (item.token_id ? '#' + item.token_id : '未记录')}</span>
+                        {item.actor_id && <span>操作人 {item.actor_role} ID {item.actor_id}</span>}
+                        {item.target_id && <span>对象 ID {item.target_id}</span>}
+                        {item.http_status && <span>HTTP {item.http_status}</span>}
+                        {item.auth_kind !== 'jwt' && <span>令牌：{item.token_name || (item.token_id ? '#' + item.token_id : '未记录')}</span>}
                         {typeof item.duration_ms === 'number' && <span>耗时：{item.duration_ms} ms</span>}
                         <span>{fmtDateTime(item.created_at)}</span>
                       </div>
                       {item.args_summary && <p>参数摘要：{item.args_summary}</p>}
                       {item.error_msg && <p>错误：{item.error_msg}</p>}
                     </li>)}</ul>
-                  ) : <EmptyState title="暂无近期 MCP 操作" />}
+                  ) : <EmptyState title="暂无近期管理与 MCP 操作" />}
                   {!auditError && auditTotal > 0 && <div className="flex flex-wrap items-center justify-end gap-2">
                     <span>第 {auditPage + 1} / {Math.ceil(auditTotal / auditPageSize)} 页，共 {auditTotal} 条</span>
                     <Button type="button" variant="outline" size="sm" disabled={auditClearing || auditLoading || auditPage === 0} onClick={() => setAuditPage(n => n - 1)}>上一页</Button>
@@ -1299,7 +1310,7 @@ export function AdminSettings() {
       </div>
 
 
-      <ConfirmDialog open={clearAuditOpen} onOpenChange={(open) => { if (!open && !auditClearing) setClearAuditOpen(false) }} title="清空全部 MCP 审计日志？" description="清空后历史 MCP 调用记录将无法恢复。" confirmText="确认清空" destructive loading={auditClearing} onConfirm={async () => {
+      <ConfirmDialog open={clearAuditOpen} onOpenChange={(open) => { if (!open && !auditClearing) setClearAuditOpen(false) }} title="清空全部管理与 MCP 审计日志？" description="清空后历史管理与 MCP 调用记录将无法恢复。" confirmText="确认清空" destructive loading={auditClearing} onConfirm={async () => {
         if (auditClearing) return
         auditRequest.current?.abort()
         // Keep the status visible until the replacement read finishes. An
@@ -1313,7 +1324,7 @@ export function AdminSettings() {
           setAuditPage(0)
           setAuditRefresh(n => n + 1)
           setClearAuditOpen(false)
-          toast.success('MCP 审计日志已清空')
+          toast.success('管理与 MCP 审计日志已清空')
         } catch (e: any) { toast.error(e?.message || '清空失败') }
         finally { setAuditClearing(false) }
       }} />

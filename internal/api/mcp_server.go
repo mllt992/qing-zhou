@@ -108,6 +108,8 @@ func addMCPTool[In any](a *API, srv *mcp.Server, tool *mcp.Tool, requiredScope s
 				return
 			}
 			_ = a.st.InsertMCPAuditLog(store.MCPAuditLog{
+				ActorID:     auth.UserID,
+				ActorRole:   "admin",
 				TokenID:     auth.TokenID,
 				TokenName:   auth.TokenName,
 				ToolName:    tool.Name,
@@ -216,7 +218,7 @@ func summarizeMCPArgs(in any) string {
 	return truncateRunesAPI(string(clean), 400)
 }
 
-// GET /api/admin/mcp/audit-logs — recent MCP tool calls (admin JWT or mcp:read).
+// JWT staff see the unified feed. Existing mcp:read credentials see only MCP.
 func (a *API) handleAdminMCPAuditLogs(w http.ResponseWriter, r *http.Request) {
 	limit := int(atoi(r.URL.Query().Get("limit")))
 	if limit <= 0 {
@@ -224,10 +226,25 @@ func (a *API) handleAdminMCPAuditLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	offset := int(atoi(r.URL.Query().Get("offset")))
 	tool := strings.TrimSpace(r.URL.Query().Get("tool"))
-	rows, total, err := a.st.ListMCPAuditLogs(limit, offset, tool)
+	list := a.st.ListAdminAuditLogs
+	if r.Context().Value(ctxAuthKind) == "api_token" {
+		list = a.st.ListMCPAuditLogs
+	}
+	rows, total, err := list(limit, offset, tool)
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "读取 MCP 审计日志失败")
+		fail(w, http.StatusInternalServerError, "读取操作审计日志失败")
 		return
+	}
+	if r.Context().Value(ctxAuthKind) == "api_token" {
+		for _, row := range rows {
+			row.ActorID, row.ActorRole = 0, ""
+		}
+	}
+	if r.Context().Value(ctxRole) == store.RoleAuditor {
+		for _, row := range rows {
+			// Never expose credentials, request data, errors or IPs in the limited view.
+			row.TokenName, row.ArgsSummary, row.ClientIP, row.ErrorMsg = "", "", "", ""
+		}
 	}
 	ok(w, J{
 		"rows":           rows,
