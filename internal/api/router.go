@@ -690,6 +690,7 @@ func (a *API) Router() http.Handler {
 		ar.Get("/api/admin/code-batches/{kind}/{batch}/export", a.handleCodeBatchCSV)
 		ar.Post("/api/admin/code-batches/{kind}/{batch}/disable", a.handleDisableCodeBatch)
 		ar.Get("/api/admin/reg-codes", a.handleAdminListRegCodes)
+		ar.Get("/api/admin/reg-codes/{id}/uses", a.handleAdminRegCodeUses)
 		ar.Post("/api/admin/reg-codes/generate", a.handleAdminGenerateRegCodes)
 		ar.Put("/api/admin/reg-codes/{id}", a.handleAdminUpdateRegCode)
 		ar.Delete("/api/admin/reg-codes/{id}", a.handleAdminDeleteRegCode)
