@@ -25,6 +25,7 @@ type PlanOption struct {
 }
 
 type Package struct {
+	Bandwidth
 	ID   int64  `json:"id"`
 	Type string `json:"type"` // traffic | plan
 	Name string `json:"name"`
@@ -100,14 +101,14 @@ func (p *Package) NormalizeMonthly() {
 
 const pkgCols = `id, type, name, queue_key, description, highlights, price_points, traffic_bytes,
 	duration_days, duration_options, stock, enabled, sort_order, created_at,
-	monthly_reset, monthly_bytes, allow_advance`
+	monthly_reset, monthly_bytes, allow_advance, upload_mbps, download_mbps`
 
 func scanPackage(sc scanner) (*Package, error) {
 	var p Package
 	var highlights, options string
 	err := sc.Scan(&p.ID, &p.Type, &p.Name, &p.QueueKey, &p.Description, &highlights, &p.PricePoints, &p.TrafficBytes,
 		&p.DurationDays, &options, &p.Stock, &p.Enabled, &p.SortOrder, &p.CreatedAt,
-		&p.MonthlyReset, &p.MonthlyBytes, &p.AllowAdvance)
+		&p.MonthlyReset, &p.MonthlyBytes, &p.AllowAdvance, &p.Upload, &p.Download)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -355,11 +356,11 @@ func (s *Store) CreatePackage(p Package) (int64, error) {
 	p.applyDefaultOption()
 	res, err := s.db.Exec(`INSERT INTO packages
 		(type, name, queue_key, description, highlights, price_points, traffic_bytes, duration_days, duration_options, stock, enabled, sort_order, created_at,
-		 monthly_reset, monthly_bytes, allow_advance)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 monthly_reset, monthly_bytes, allow_advance,upload_mbps,download_mbps)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		p.Type, p.Name, strings.TrimSpace(p.QueueKey), p.Description, encodeHighlights(p.Highlights), p.PricePoints, p.TrafficBytes,
 		p.DurationDays, encodeOptions(p.Options), p.Stock, boolToInt(p.Enabled), p.SortOrder, time.Now().Unix(),
-		boolToInt(p.MonthlyReset), p.MonthlyBytes, boolToInt(p.AllowAdvance))
+		boolToInt(p.MonthlyReset), p.MonthlyBytes, boolToInt(p.AllowAdvance), p.Upload, p.Download)
 	if err != nil {
 		return 0, err
 	}
@@ -377,10 +378,10 @@ func (s *Store) UpdatePackage(p Package) error {
 	if _, err := tx.Exec(`UPDATE packages SET
 		type=?, name=?, queue_key=?, description=?, highlights=?, price_points=?, traffic_bytes=?,
 		duration_days=?, duration_options=?, stock=?, enabled=?, sort_order=?,
-		monthly_reset=?, monthly_bytes=?, allow_advance=? WHERE id=?`,
+		monthly_reset=?, monthly_bytes=?, allow_advance=?, upload_mbps=?, download_mbps=? WHERE id=?`,
 		p.Type, p.Name, key, p.Description, encodeHighlights(p.Highlights), p.PricePoints, p.TrafficBytes,
 		p.DurationDays, encodeOptions(p.Options), p.Stock, boolToInt(p.Enabled), p.SortOrder,
-		boolToInt(p.MonthlyReset), p.MonthlyBytes, boolToInt(p.AllowAdvance), p.ID); err != nil {
+		boolToInt(p.MonthlyReset), p.MonthlyBytes, boolToInt(p.AllowAdvance), p.Upload, p.Download, p.ID); err != nil {
 		return err
 	}
 	// The package default for 预支 applies to every held份 that has no per-user

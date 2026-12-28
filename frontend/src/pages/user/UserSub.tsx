@@ -1,3 +1,4 @@
+import { RateFields, rateDraft, rateSummary, parseRate, type Rate } from '@/components/shared/PlanBandwidth'
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import QRCode from 'qrcode'
@@ -13,6 +14,7 @@ import {
   FileCode2,
   GitBranch,
   History,
+  Save,
   KeyRound,
   Link2,
   Pencil,
@@ -59,6 +61,11 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyS
 import { Pagination } from '@/components/shared/Pagination'
 
 interface UserPlan {
+  package_id?: number
+  plan_url?: string
+  admin_rate?: Rate
+  personal_rate?: Rate
+  effective_rate?: Rate
   id: number
   name: string
   kind?: string
@@ -174,7 +181,7 @@ function Disclosure({ title, children, className }: { title: string; children: R
     <div className={className}>
       <Button type="button" variant="ghost" className="h-auto min-h-9 w-full justify-between gap-2 px-3 py-2 text-left"
         aria-expanded={open} aria-controls={panelId} onClick={() => setOpen(value => !value)}>
-        <span className="min-w-0 break-words">{title}</span>
+        <span className="min-w-0 whitespace-normal break-words">{title}</span>
         <ChevronDown aria-hidden="true" className={`shrink-0 transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
       </Button>
       <div id={panelId} hidden={!open}>{children}</div>
@@ -196,6 +203,30 @@ const CONFIG_COPY_ITEMS: { format: ConfigFormat; label: string; desc: string }[]
   { format: 'surge', label: '复制 Surge 配置', desc: '托管配置文件' },
 ]
 
+function PlanSpeed({ plan, reload }: { plan: UserPlan; reload: () => Promise<void> }) {
+  const toast = useToast()
+  const [draft, setDraft] = useState(rateDraft(plan.personal_rate))
+  const [saving, setSaving] = useState(false)
+  const save = async () => {
+    const rate = parseRate(draft, plan.admin_rate)
+    if (!rate) return toast.error('请输入非负整数，且不能超过管理员上限')
+    setSaving(true)
+    try {
+      await apiPut(`/api/user/plans/${plan.id}/bandwidth`, rate)
+      await reload()
+      toast.success('限速已保存，节点同步后生效')
+    } catch (e: any) {
+      toast.error(e?.message || '保存限速失败')
+    } finally { setSaving(false) }
+  }
+  return <Disclosure title={'限速设置 · ' + rateSummary(plan.effective_rate)} className="rounded-md border border-border">
+    <div className="space-y-2 p-2">
+      <RateFields value={draft} onChange={setDraft} admin={plan.admin_rate} />
+      <Button type="button" size="sm" disabled={saving} onClick={save}><Save aria-hidden="true" className="size-4" />保存限速</Button>
+    </div>
+  </Disclosure>
+}
+
 export function UserSub() {
   const toast = useToast()
   const navigate = useNavigate()
@@ -203,6 +234,10 @@ export function UserSub() {
   const [plans, setPlans] = useState<UserPlan[]>([])
   const activePlans = plans.filter(showPlanCard).sort((a,b) => Number(a.status === 'queued') - Number(b.status === 'queued'))
   const pastPlans = plans.filter(plan => !showPlanCard(plan)).sort((a,b) => (b.expiry_at || 0) - (a.expiry_at || 0))
+  const [scope, setScope] = useState(0)
+  const [issuing, setIssuing] = useState(false)
+  const choices = activePlans.filter(p => p.status === 'active' && p.kind === 'plan' && p.package_id)
+  const selectedPlan = choices.find(p => p.package_id === scope)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [historyPage, setHistoryPage] = useState(1)
   const visibleHistoryPage = Math.min(historyPage, Math.max(1, Math.ceil(pastPlans.length / HISTORY_PAGE_SIZE)))
@@ -300,6 +335,11 @@ export function UserSub() {
   }
 
   const activeLinks = useMemo((): { url: string; formats: SubFormatLinks } => {
+    if (scope) {
+      const url = selectedPlan?.plan_url || ''
+      return { url: url && activeProfile !== 'default' ? url + '?profile=' + activeProfile : url,
+        formats: { base64: url ? url + '?format=base64' : '' } }
+    }
     const base = sub?.url || sub?.formats?.default || sub?.formats?.base64 || ''
     if (activeProfile === 'cn-direct' && sub?.profiles?.cn_direct?.formats) {
       return {
@@ -317,7 +357,7 @@ export function UserSub() {
       url: base,
       formats: sub?.formats || {},
     }
-  }, [sub, activeProfile])
+  }, [sub, activeProfile, scope, selectedPlan])
 
   const baseSubUrl = activeLinks.url
   const linkQuery = baseSubUrl.includes('?') ? '&' : '?'
@@ -327,7 +367,7 @@ export function UserSub() {
     singbox: activeLinks.formats.singbox || (baseSubUrl ? `${baseSubUrl}${linkQuery}format=singbox` : ''),
     surge: activeLinks.formats.surge || (baseSubUrl ? `${baseSubUrl}${linkQuery}format=surge` : ''),
     // Plain links never claim to enforce a routing profile.
-    base64: activeLinks.formats.base64 || (sub?.url ? `${sub.url}${sub.url.includes('?') ? '&' : '?'}format=base64` : ''),
+    base64: activeLinks.formats.base64 || (!scope && sub?.url ? `${sub.url}${sub.url.includes('?') ? '&' : '?'}format=base64` : ''),
   }
   const selectedUrl = baseSubUrl ? links[linkFormat] || '' : ''
   const currentFormatLabel = LINK_FORMATS.find(item => item.key === linkFormat)?.label || '自动识别'
@@ -346,6 +386,7 @@ export function UserSub() {
     setCopyingFmt(format)
     try {
       const params = new URLSearchParams({ format })
+      if (scope) params.set('package_id', String(scope))
       if (activeProfile !== 'default' && format !== 'v2ray') {
         params.set('profile', activeProfile)
       }
@@ -440,14 +481,17 @@ export function UserSub() {
   }
 
   const handleResetSub = async () => {
+    if (issuing || (scope && !selectedPlan)) return
+    setIssuing(true)
     try {
-      await apiPost('/api/user/reset-sub')
-      toast.success('订阅地址已重置')
+      if (selectedPlan) await apiPost(`/api/user/plans/${selectedPlan.id}/subscription`)
+      else await apiPost('/api/user/reset-sub')
+      toast.success(selectedPlan && !selectedPlan.plan_url ? '专属地址已生成，节点同步后可用' : '订阅地址已重置')
       setResetSubOpen(false)
-      load()
+      await load()
     } catch (e: any) {
       toast.error(e?.message || '重置失败')
-    }
+    } finally { setIssuing(false) }
   }
 
   const handleResetCreds = async () => {
@@ -586,7 +630,20 @@ export function UserSub() {
           <CardDescription>选择客户端格式和分流模式。复制和扫码使用同一个当前地址。</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          {baseSubUrl ? <>
+          {(choices.length > 0 || !!scope) && <div className="max-w-sm space-y-1">
+            <label className="text-xs font-medium" htmlFor="subscription-scope">订阅范围</label>
+            <Select id="subscription-scope" disabled={issuing || copyingFmt !== null} value={scope} onChange={e => setScope(Number(e.target.value))}>
+              <option value={0}>综合订阅（全部可用节点）</option>
+              {scope > 0 && !selectedPlan && <option value={scope} disabled>所选套餐暂不可用</option>}
+              {choices.map(p => <option key={p.id} value={p.package_id}>{p.name}（专属订阅）</option>)}
+            </Select>
+          </div>}
+          {scope > 0 && !baseSubUrl ? <div className="space-y-2 text-xs">
+            {selectedPlan ? <>
+              <p>仅提供本套餐的节点与额度。同一套餐续费后可沿用此地址。</p>
+              <Button disabled={issuing} onClick={handleResetSub}><Link2 className="size-4" aria-hidden="true" />生成专属订阅地址</Button>
+            </> : <p>该套餐当前不可用，请切换订阅范围。</p>}
+          </div> : baseSubUrl ? <>
             <div className="grid min-w-0 gap-3 rounded-lg border border-border bg-muted/25 p-3 sm:grid-cols-[minmax(0,1fr)_auto]">
               <div className="min-w-0 space-y-3">
                 <div className="grid min-w-0 gap-x-4 gap-y-2 lg:grid-cols-[max-content_minmax(10rem,16rem)] lg:items-end">
@@ -783,6 +840,8 @@ export function UserSub() {
                         </dd>
                       </div>
                     </dl>
+                    {p.kind === 'plan' && p.status === 'active' && !!p.package_id && p.admin_rate &&
+                      <PlanSpeed plan={p} reload={load} />}
                   </div>
 
                   {(p.can_manage_auto_renew ?? (p.kind === 'plan' && p.status === 'active')) && (
@@ -1186,8 +1245,8 @@ export function UserSub() {
       <ConfirmDialog
         open={resetSubOpen}
         onOpenChange={setResetSubOpen}
-        title="确认重置订阅地址？"
-        description="重置后旧订阅链接立即失效，需要在所有客户端中重新导入新地址。"
+        title={selectedPlan ? `确认重置「${selectedPlan.name}」专属订阅地址？` : "确认重置订阅地址？"}
+        description="重置后仅当前范围的旧地址失效，使用该地址的客户端需要重新导入。已下载的节点凭据不变。"
         confirmText="确认重置"
         destructive
         onConfirm={handleResetSub}

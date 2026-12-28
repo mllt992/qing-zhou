@@ -10,6 +10,7 @@ VMESS_COMMIT=389585b06e6fe2c801c1209cdf9aba5aaa2b1198
 VMESS_SUM='h1:e59a6JvRAh9QEIvZvRmDu2TEzF592huCMvLmizFZ3so='
 VMESS_MOD_SUM='h1:P11scgTxMxVVQ8dlM27yNm3Cro40mD0+gHbnqrNGDuY='
 CORE_VERSION=1.14.11+qz-trojan.b85be9da
+BANDWIDTH_PATCH_SHA256=8ed0c18a967cb79a2f36a1a7361c5c1fd1e1ff872f225fd96a280bca5932abcf
 # v1.14.6 raised the module language version to go 1.26.0 and dropped a
 # toolchain line. Upstream CI builds v1.14.11 with Go 1.26.12. The panel
 # itself stays on Go 1.25; only the node-core build uses this pin.

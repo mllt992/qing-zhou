@@ -95,7 +95,7 @@ func (a *API) handleAdminNodeVersions(w http.ResponseWriter, r *http.Request) {
 	jobs := a.upgradeSnapshot()
 	managed := a.st.LocalSingboxManaged()
 	local := viewFor(store.LocalNodeID, "面板本机", "", true, managed, observed, jobs)
-	local.Upgradable = local.Upgradable && a.defaultManagedLocalTarget()
+	local.Upgradable = local.Version != sbver.BandwidthVersion && local.Upgradable && a.defaultManagedLocalTarget()
 	rows := []nodeVersionView{local}
 	_, releaseErr := managedUpgradeRelease()
 	rows[0].Upgradable = rows[0].Upgradable && releaseErr == nil && a.defaultManagedLocalTarget()
@@ -103,7 +103,7 @@ func (a *API) handleAdminNodeVersions(w http.ResponseWriter, r *http.Request) {
 	for _, sv := range servers {
 		v := viewFor(sv.ID, sv.Name, sv.Host, false, sv.Enabled, observed, jobs)
 		// Without credentials there is no way in, so the button must not pretend.
-		v.Upgradable = releaseErr == nil && serverHasCredentials(sv) && sshctl.DefaultManagedSingBoxTarget(sv.SingBoxBin, sv.ConfigPath, sv.SystemdUnit)
+		v.Upgradable = v.Version != sbver.BandwidthVersion && releaseErr == nil && serverHasCredentials(sv) && sshctl.DefaultManagedSingBoxTarget(sv.SingBoxBin, sv.ConfigPath, sv.SystemdUnit)
 		rows = append(rows, v)
 	}
 	ok(w, J{
@@ -171,6 +171,18 @@ func (a *API) upgradeSnapshot() map[int64]nodeUpgradeJob {
 		out[id] = *j
 	}
 	return out
+}
+
+// The standard release cannot load the optional bandwidth configuration.
+func (a *API) checkBandwidthDowngrade(id int64) error {
+	versions, err := a.st.NodeSingboxAll()
+	if err != nil {
+		return errors.New("无法核对节点内核能力，请重新检测")
+	}
+	if n := versions[id]; n != nil && n.Version == sbver.BandwidthVersion {
+		return errors.New("此节点使用限速内核，普通版会丢失限速能力，请手动更新限速版本")
+	}
+	return nil
 }
 
 // claimUpgrade reserves the job slot for one node, reporting false when a
@@ -246,6 +258,10 @@ func (a *API) handleAdminNodeSingboxUpgrade(w http.ResponseWriter, r *http.Reque
 		}
 	} else if err := a.checkRemoteUpgradable(id); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := a.checkBandwidthDowngrade(id); err != nil {
+		fail(w, http.StatusConflict, err.Error())
 		return
 	}
 	if _, err := managedUpgradeRelease(); err != nil {

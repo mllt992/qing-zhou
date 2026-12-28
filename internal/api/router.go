@@ -351,6 +351,8 @@ func (a *API) Router() http.Handler {
 		pr.Post("/api/user/oauth2/unbind", a.handleOAuthUnbind)
 		pr.Get("/api/user/plans", a.handleUserPlans)
 		pr.Put("/api/user/plans/{id}/auto-renew", a.handleUserPlanAutoRenew)
+		pr.Put("/api/user/plans/{id}/bandwidth", a.handlePlanPreference)
+		pr.Post("/api/user/plans/{id}/subscription", a.handlePlanPreference)
 		pr.Get("/api/user/subscription", a.handleSubscription)
 		pr.Get("/api/user/subscription/content", a.handleSubscriptionContent)
 		pr.Get("/api/user/preferences", a.handleUserGetPreferences)
