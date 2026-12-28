@@ -3,6 +3,7 @@ package sbctl
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"strings"
@@ -22,10 +23,13 @@ func (c *Controller) stabilizeCertPaths(serverID int64, sv *store.Server, cfg []
 		return cfg, "", nil
 	}
 	bad, err := c.unreadableCertTags(sv, refs)
-	if err != nil || len(bad) == 0 {
+	if err != nil {
 		return cfg, "", err
 	}
-	note := "证书路径在当前机器上无法加载，已停用这些入站以免 sing-box 起不来：" + strings.Join(bad, "、") + "。请修好证书文件后重新启用该入站。"
+	note := c.certPathNotices(serverID, refs, bad, sv == nil || isLocalHost(sv.Host), time.Now())
+	if len(bad) == 0 {
+		return cfg, note, nil
+	}
 	q, ok := c.st.(interface {
 		QuarantineInbounds(int64, []string, string) error
 	})
@@ -40,6 +44,49 @@ func (c *Controller) stabilizeCertPaths(serverID int64, sv *store.Server, cfg []
 		return cfg, "", err
 	}
 	return next, note, nil
+}
+
+// Cert expiry calls for renewal, not permanent removal of an ACME-managed
+// listener. Only the previously established missing-file cases are disabled.
+// No local file checks are performed for remote paths.
+func (c *Controller) certPathNotices(serverID int64, refs []singbox.PathCertInbound, bad []string, local bool, now time.Time) string {
+	ids := map[string]int64{}
+	if source, ok := c.st.(interface {
+		ListSbInboundsByServer(int64) ([]*store.SbInbound, error)
+	}); ok {
+		rows, _ := source.ListSbInboundsByServer(serverID)
+		for _, ib := range rows {
+			ids[ib.Tag] = ib.ID
+		}
+	}
+	label := func(tag string) string {
+		if id := ids[tag]; id > 0 {
+			return fmt.Sprintf("入站 #%d（%s）", id, tag)
+		}
+		return "入站 " + tag
+	}
+	missing := map[string]bool{}
+	var notes []string
+	for _, tag := range bad {
+		missing[tag] = true
+		notes = append(notes, label(tag)+" 证书或私钥文件缺失、为空或不可用，已单独停用。请修复文件后重新启用。")
+	}
+	if local {
+		for _, ref := range refs {
+			if missing[ref.Tag] {
+				continue
+			}
+			leaf, err := singbox.ReadLocalCertificate(ref.CertPath)
+			if err != nil {
+				notes = append(notes, label(ref.Tag)+" 面板无法核验证书，请用服务账号核对文件与权限。")
+				continue
+			}
+			if problem := singbox.CertificateTimeProblem(leaf, now); problem != "" {
+				notes = append(notes, label(ref.Tag)+" "+problem+"。必要时可单独停用该入站，其余入站保持启用。")
+			}
+		}
+	}
+	return strings.Join(notes, " ")
 }
 
 func (c *Controller) unreadableCertTags(sv *store.Server, refs []singbox.PathCertInbound) ([]string, error) {

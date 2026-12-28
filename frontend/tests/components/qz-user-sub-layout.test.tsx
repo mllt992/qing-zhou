@@ -12,7 +12,7 @@ vi.mock('qrcode', () => ({ default: { toDataURL: m.qr } }))
 const base = 'https://fixture.invalid/sub/not-live-fixture'
 const clash = base + '?profile=proxy-all&format=clash'
 const base64 = base + '?format=base64'
-function open(historyCount = 0, extended = false) {
+function open(historyCount = 0, extended = false, plan = {}) {
   m.qr.mockResolvedValue('data:image/png;base64,fixture-only')
   m.copy.mockResolvedValue(true)
   m.get.mockImplementation(async (path: string) => {
@@ -24,7 +24,7 @@ function open(historyCount = 0, extended = false) {
       },
     }
     if (path === '/api/user/plans') return [
-      { id: 1, name: '当前套餐', status: 'active', used: 10, traffic_limit: 50 },
+      { id: 1, name: '当前套餐', status: 'active', used: 10, traffic_limit: 50, ...plan },
       ...Array.from({length:historyCount},(_, i) => ({
         id:i+2, name:`历史计划 ${i+1}`, status:'expired', expiry_at:2_000_000_000-i, used:i, traffic_limit:100,
       })),
@@ -157,4 +157,33 @@ it('paginates within a plan and intersects protocol with machine or location sea
   fireEvent.change(screen.getByLabelText('查找节点'), {target:{value:'独立中转机'}})
   expect(group.getByText('测试节点 1')).toBeVisible()
   expect(group.queryByText('测试节点 22')).not.toBeInTheDocument()
+})
+
+it('专属地址、二维码、配置预览保持同一套餐，用户只能收紧两个方向的限速', async () => {
+  const url = 'https://fixture.invalid/sub/only-this-line'
+  m.put.mockResolvedValue({ id: 1 })
+  open(0, false, { package_id: 17, kind: 'plan', plan_url: url,
+    admin_rate: { upload_mbps: 0, download_mbps: 80 },
+    personal_rate: { upload_mbps: 0, download_mbps: 0 },
+    effective_rate: { upload_mbps: 0, download_mbps: 80 } })
+  fireEvent.change(await screen.findByLabelText('订阅范围'), { target: { value: '17' } })
+  fireEvent.click(screen.getByRole('button', { name: '全局代理' }))
+  fireEvent.change(screen.getByLabelText('客户端格式'), { target: { value: 'clash' } })
+  const scoped = url + '?profile=proxy-all&format=clash'
+  expect(screen.getByLabelText('当前订阅地址')).toHaveValue(scoped)
+  await waitFor(() => expect(m.qr).toHaveBeenLastCalledWith(scoped, expect.anything()))
+  fireEvent.click(screen.getByRole('button', {name:'完整配置（预览、复制或下载）'}))
+  fireEvent.click(screen.getByRole('button', {name:'预览 mihomo 配置'}))
+  await screen.findByRole('dialog', { name:'fixture.yml' })
+  expect(m.get.mock.calls.some(([s]) => s.includes('package_id=17') && s.includes('profile=proxy-all'))).toBe(true)
+  fireEvent.keyDown(document.activeElement!, {key:'Escape'})
+  fireEvent.click(await screen.findByRole('button', { name:/限速设置/ }))
+  const down = screen.getByLabelText('下载限速（Mbps）')
+  expect(down).toHaveValue(0)
+  fireEvent.change(down, {target: {value:'81'}})
+  fireEvent.click(screen.getByRole('button', { name:'保存限速' }))
+  expect(m.put).not.toHaveBeenCalled()
+  fireEvent.change(down, {target: {value:'25'}})
+  fireEvent.click(screen.getByRole('button', { name:'保存限速' }))
+  await waitFor(() => expect(m.put).toHaveBeenCalledWith('/api/user/plans/1/bandwidth', {upload_mbps:0,download_mbps:25}))
 })

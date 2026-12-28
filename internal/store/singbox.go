@@ -850,7 +850,7 @@ func (s *Store) BuildSingboxConfig(base, v2rayListen string, usersByTag map[stri
 		}
 		tlsBlock, err := s.resolveTlsBlock(ib.TlsID, ib.Tag, tlsCache, certCache)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("入站 #%d 预检失败，请修复 TLS 绑定或单独停用该入站后重试。%w", ib.ID, err)
 		}
 		if tlsBlock != nil {
 			baseMap["tls"] = tlsBlock
@@ -911,7 +911,7 @@ func (s *Store) BuildSingboxConfigForServer(serverID int64, base, v2rayListen st
 		}
 		tlsBlock, err := s.resolveTlsBlock(ib.TlsID, ib.Tag, tlsCache, certCache)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("入站 #%d 预检失败，请修复 TLS 绑定或单独停用该入站后重试。%w", ib.ID, err)
 		}
 		if tlsBlock != nil {
 			baseMap["tls"] = tlsBlock
@@ -971,6 +971,13 @@ type SelfBuiltLink struct {
 // client_uuid. Returns nil only when no address is configured or no bucket
 // owns any inbound.
 func (s *Store) BuildSelfBuiltLinks(u *User, host string) []SelfBuiltLink {
+	return s.BuildScopedLinks(u, host, nil)
+}
+
+func (s *Store) BuildScopedLinks(u *User, host string, scope *Bucket) []SelfBuiltLink {
+	if scope != nil && (scope.UserID != u.ID || scope.PlanToken == "" || scope.Status != "active" || !scope.Active(time.Now().Unix())) {
+		return nil
+	}
 	if host == "" {
 		return nil // no advertised address configured
 	}
@@ -1040,8 +1047,30 @@ func (s *Store) BuildSelfBuiltLinks(u *User, host string) []SelfBuiltLink {
 	// that bucket's credentials and shows its own remaining quota/expiry. A node
 	// with no active owning bucket is omitted (no access).
 	now := time.Now().Unix()
-	owners, _ := s.UserOwnedNodes(u.ID, now)
-	legacyOwners, _ := s.UserOwnedInbounds(u.ID, now)
+	var owners map[int64]*Bucket
+	var legacyOwners map[string]*Bucket
+	if scope == nil {
+		owners, _ = s.UserOwnedNodes(u.ID, now)
+		legacyOwners, _ = s.UserOwnedInbounds(u.ID, now)
+	} else {
+		groups, _ := s.PlanGroupIDs(scope.PackageID)
+		nodes, err := s.NodesInGroupsTagged(groups)
+		if err != nil {
+			return nil
+		}
+		owners = map[int64]*Bucket{}
+		legacyOwners = map[string]*Bucket{}
+		for _, n := range nodes {
+			if n.Type != "self_built" {
+				continue
+			}
+			if n.RouteUpstreamInboundID == 0 {
+				legacyOwners[n.InboundTag] = scope
+			} else {
+				owners[n.ID] = scope
+			}
+		}
+	}
 	legacyNames, _ := s.SelfBuiltNodeNames()
 	nodes, _ := s.ListNodes()
 	inboundByTag := map[string]*SbInbound{}
@@ -1300,8 +1329,18 @@ func (s *Store) BuildSelfBuiltLinks(u *User, host string) []SelfBuiltLink {
 			}
 			p.ALPN = strings.Join(parts, ",")
 		}
+		// Keep aggregate node keys as aliases so a disabled node stays hidden.
+		var aggregate singbox.LinkParams
+		if scope != nil {
+			aggregate = p
+			scoped := scope.scopedUser(logicalID)
+			p.UUID, p.Password = scoped.UUID, scoped.Password
+		}
 		if link := singbox.BuildShareLink(p); link != "" {
 			legacy := p
+			if scope != nil {
+				legacy = aggregate
+			}
 			legacy.TLS = ib.TlsID != 0
 			legacy.TLSDisabled = false
 			legacy.SNI = mapStr(legacyServer, "server_name")
@@ -1331,6 +1370,9 @@ func (s *Store) BuildSelfBuiltLinks(u *User, host string) []SelfBuiltLink {
 			if oldLink := singbox.LegacyShareLinkForNodeKey(legacy); oldLink != "" && oldLink != link {
 				legacyKeys = subconv.NodeKeys(oldLink)
 			}
+			if scope != nil {
+				legacyKeys = append(legacyKeys, subconv.NodeKeys(singbox.BuildShareLink(aggregate))...)
+			}
 			if outV4 {
 				out = append(out, SelfBuiltLink{NodeID: logicalID, Tag: ib.Tag, Link: link, LegacyKeys: legacyKeys})
 			}
@@ -1344,7 +1386,13 @@ func (s *Store) BuildSelfBuiltLinks(u *User, host string) []SelfBuiltLink {
 						p6.PinCert = trustAnchor(ib.TlsID, "", v6)
 					}
 					if link6 := singbox.BuildShareLink(p6); link6 != "" {
-						out = append(out, SelfBuiltLink{NodeID: logicalID, Tag: ib.Tag, Link: link6})
+						var keys []string
+						if scope != nil {
+							old := p6
+							old.UUID, old.Password = aggregate.UUID, aggregate.Password
+							keys = subconv.NodeKeys(singbox.BuildShareLink(old))
+						}
+						out = append(out, SelfBuiltLink{NodeID: logicalID, Tag: ib.Tag, Link: link6, LegacyKeys: keys})
 					}
 				}
 			}
@@ -1755,7 +1803,7 @@ func (s *Store) BuildUsersByTag(now int64) (map[string][]singbox.User, error) {
 	// included: an admin who buys a plan gets a normal metered bucket and should
 	// be usable as a subscription just like any other user. Only active buckets
 	// (orderBuckets below) end up provisioned, so plan-less admins add nothing.
-	rows, err := s.db.Query(`SELECT ` + bucketCols + bucketFrom + `
+	rows, err := s.db.Query(`SELECT ` + subscriptionCols + subscriptionFrom + `
 		WHERE p.user_id IN (SELECT id FROM users WHERE status!='banned')
 		ORDER BY p.user_id, p.id`)
 	if err != nil {
@@ -1802,15 +1850,22 @@ func (s *Store) BuildUsersByTag(now int64) (map[string][]singbox.User, error) {
 	}
 
 	out := map[string][]singbox.User{}
-	emit := func(ib *SbInbound, b *Bucket, routeNodeID int64) {
+	emit := func(ib *SbInbound, b *Bucket, routeNodeID int64, scoped bool) {
 		addRaw := func(u singbox.User) {
 			u.OwnerID = b.UserID
+			if r := b.Rate(); r != (Bandwidth{}) {
+				u.Limit = singbox.RateLimit{Group: b.ClientName, Upload: r.Upload, Download: r.Download}
+			}
 			key := inboundUser{ib.Tag, u.Name}
 			if seen[key] {
 				return
 			}
 			seen[key] = true
 			out[ib.Tag] = append(out[ib.Tag], u)
+		}
+		if scoped {
+			addRaw(b.scopedUser(routeNodeID))
+			return
 		}
 		add := func(u singbox.User) {
 			if routeNodeID > 0 {
@@ -1871,6 +1926,28 @@ func (s *Store) BuildUsersByTag(now int64) (map[string][]singbox.User, error) {
 		}
 	}
 
+	// Keep the aggregate owner unchanged. Opted-in lines get a separate
+	// wire credential even when several products cover the same inbound.
+	emitOwners := func(ib *SbInbound, ord []ownedBucket, groups []int64, nodeID int64) {
+		if b := pickOwner(ord, groups, groupCount); b != nil {
+			emit(ib, b, nodeID, false)
+		}
+		if ib.Type == "mixed" {
+			return
+		}
+		for _, ob := range ord {
+			if ob.b.PlanToken == "" {
+				continue
+			}
+			for _, gid := range groups {
+				if ob.groups[gid] {
+					emit(ib, ob.b, nodeID, true)
+					break
+				}
+			}
+		}
+	}
+
 	// Legacy/default nodes inherit the physical inbound's own upstream chain and
 	// keep their existing credentials byte-for-byte. Route nodes are handled in
 	// the second pass with per-node derived credentials.
@@ -1883,11 +1960,7 @@ func (s *Store) BuildUsersByTag(now int64) (map[string][]singbox.User, error) {
 			ibGroups, _ = s.SelfBuiltNodeGroupIDs(ib.Tag)
 		}
 		for _, ord := range ordered {
-			b := pickOwner(ord, ibGroups, groupCount)
-			if b == nil {
-				continue
-			}
-			emit(ib, b, 0)
+			emitOwners(ib, ord, ibGroups, 0)
 		}
 	}
 
@@ -1905,9 +1978,7 @@ func (s *Store) BuildUsersByTag(now int64) (map[string][]singbox.User, error) {
 			continue
 		}
 		for _, ord := range ordered {
-			if b := pickOwner(ord, n.GroupIDs, groupCount); b != nil {
-				emit(ib, b, n.ID)
-			}
+			emitOwners(ib, ord, n.GroupIDs, n.ID)
 		}
 	}
 	return out, nil

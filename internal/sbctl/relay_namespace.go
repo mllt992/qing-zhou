@@ -152,12 +152,20 @@ func (c *Controller) inspectRelayNamespace(ctx context.Context, sv *store.Server
 }
 
 func (c *Controller) applyRemoteConfig(ctx context.Context, sv *store.Server, raw []byte) (bool, error) {
+	cfg := SSHConfigFor(sv)
+	if st, ok := c.st.(registeredInbounds); ok {
+		listeners, err := registeredListeners(st, sv.ID, raw)
+		if err != nil {
+			return false, fmt.Errorf("准备远端业务验收失败: %w", err)
+		}
+		cfg.BusinessListeners = listeners
+	}
 	return c.applyWithRelayNamespace(ctx, sv.ID, sv, raw, func(force bool) (bool, error) {
 		if manager, ok := c.remoteMgr.(interface {
 			ApplyConfigForce(context.Context, *sshctl.ServerConfig, []byte, bool) (bool, error)
 		}); ok {
-			return manager.ApplyConfigForce(ctx, SSHConfigFor(sv), raw, force)
+			return manager.ApplyConfigForce(ctx, cfg, raw, force)
 		}
-		return c.remoteMgr.ApplyConfig(ctx, SSHConfigFor(sv), raw)
+		return c.remoteMgr.ApplyConfig(ctx, cfg, raw)
 	})
 }

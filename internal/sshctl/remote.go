@@ -47,44 +47,39 @@ func Fingerprint(authorizedKey string) string {
 	return ssh.FingerprintSHA256(pk)
 }
 
-// tunnelConn is a remote TCP connection carried over SSH. Closing it also closes
-// the SSH client that carries it, so a caller that only holds the net.Conn can't
-// leak the session underneath.
+// Closing a tunnel releases its lease, preserving other sessions on the transport.
 type tunnelConn struct {
 	net.Conn
-	client *ssh.Client
+	release func()
 }
 
 func (t *tunnelConn) Close() error {
-	err := t.Conn.Close()
-	if cerr := t.client.Close(); err == nil {
-		err = cerr
-	}
-	return err
+	defer t.release()
+	return t.Conn.Close()
 }
 
 // DialTunnel opens a TCP connection to addr *on the remote host*, tunnelled over
 // SSH. It exists so the panel can reach a service the remote box only binds on
 // loopback — notably sing-box's v2ray stats API, whose default listen address is
 // 127.0.0.1:18080 and is therefore unreachable directly.
-//
-// Each call establishes its own SSH client, which the returned conn owns.
 func (m *RemoteManager) DialTunnel(ctx context.Context, cfg *ServerConfig, addr string) (net.Conn, error) {
-	client, err := m.dial(ctx, cfg)
+	client, release, err := m.acquire(ctx, cfg, false)
 	if err != nil {
 		return nil, fmt.Errorf("ssh connect %s: %w", cfg.Host, err)
 	}
 	conn, err := client.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		client.Close()
+		release()
 		return nil, fmt.Errorf("tunnel to %s on %s: %w", addr, cfg.Host, err)
 	}
-	return &tunnelConn{Conn: conn, client: client}, nil
+	return &tunnelConn{Conn: conn, release: release}, nil
 }
 
 // ServerConfig holds the SSH connection details and sing-box paths
 // for a single remote server.
 type ServerConfig struct {
+	// Populated only by the deployment controller from registered listeners.
+	BusinessListeners []ManagedListener `json:"-"`
 	ID          int64  `json:"id"`
 	Name        string `json:"name"`
 	Host        string `json:"host"`
@@ -114,6 +109,7 @@ type ServerConfig struct {
 
 // RemoteManager coordinates SSH operations against multiple remote servers.
 type RemoteManager struct {
+	pool    *Pool
 	timeout time.Duration
 
 	// keyDir is where file-based private keys live on the panel host. Empty
@@ -171,6 +167,7 @@ func WithKeyDir(dir string) Option {
 func New(opts ...Option) *RemoteManager {
 	m := &RemoteManager{
 		timeout: 30 * time.Second,
+		pool:    new(Pool),
 	}
 	for _, o := range opts {
 		o(m)
@@ -289,35 +286,28 @@ func (m *RemoteManager) dial(ctx context.Context, cfg *ServerConfig) (*ssh.Clien
 	}
 	addr := netAddr(cfg.Host, cfg.Port)
 
-	// The x/crypto/ssh client does not accept context directly, so we
-	// wrap the dial with a goroutine+select for context cancellation.
-	type result struct {
-		client *ssh.Client
-		err    error
+	// Both the TCP dial and SSH handshake must be interruptible, including
+	// when a server is evicted while its first handshake is still pending.
+	if m.timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, m.timeout)
+		defer cancel()
 	}
-	ch := make(chan result, 1)
-	go func() {
-		c, e := ssh.Dial("tcp", addr, cc)
-		ch <- result{c, e}
-	}()
-
-	select {
-	case <-ctx.Done():
-		// The dial goroutine outlives this return. Hand the result off to a
-		// reaper instead of abandoning it: a dial that lands after the deadline
-		// would otherwise leave a live *ssh.Client in the buffered channel with
-		// nobody to Close it, leaking the TCP connection and the library's
-		// handshake/mux goroutines. Rebuild runs every minute, so a node that is
-		// slow-but-reachable leaks one of each per cycle.
-		go func() {
-			if r := <-ch; r.client != nil {
-				r.client.Close()
-			}
-		}()
+	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
+	conn, channels, requests, err := ssh.NewClientConn(raw, addr, cc)
+	if !stop() {
+		_ = raw.Close()
 		return nil, ctx.Err()
-	case r := <-ch:
-		return r.client, r.err
 	}
+	if err != nil {
+		_ = raw.Close()
+		return nil, err
+	}
+	return ssh.NewClient(conn, channels, requests), nil
 }
 
 // ──────────────────────────────────────────────────────────────
@@ -347,11 +337,11 @@ func (m *RemoteManager) ApplyConfigForce(ctx context.Context, cfg *ServerConfig,
 	// treating the old hash as proof of health would then report a dead node as
 	// successfully synced forever. nodeAlreadyHas verifies both the remote bytes
 	// and systemd state without rewriting or restarting a healthy node.
-	client, err := m.dial(ctx, cfg)
+	client, release, err := m.acquire(ctx, cfg, true)
 	if err != nil {
 		return false, fmt.Errorf("ssh connect %s: %w", cfg.Host, err)
 	}
-	defer client.Close()
+	defer release()
 
 	// Nothing changed on the node either? Then this is a genuine no-op.
 	//
@@ -369,6 +359,9 @@ func (m *RemoteManager) ApplyConfigForce(ctx context.Context, cfg *ServerConfig,
 		return false, fmt.Errorf("verify current config: %w", err)
 	}
 	if same && !force {
+		if err := verifyListeners(ctx, cfg.BusinessListeners, client.DialContext); err != nil {
+			return false, fmt.Errorf("当前配置业务验收失败，未请求重启: %w", err)
+		}
 		return false, nil
 	}
 
@@ -417,6 +410,10 @@ func (m *RemoteManager) ApplyConfigForce(ctx context.Context, cfg *ServerConfig,
 		m.restartPending[cfg.ID] = true
 		m.mu.Unlock()
 		return true, m.rollbackConfig(ctx, client, cfg, backup, configJSON, fmt.Errorf("restart service: %w", err), true)
+	}
+	if err := verifyListeners(ctx, cfg.BusinessListeners, client.DialContext); err != nil {
+		cause := fmt.Errorf("%w: %w", ErrRejectedBusiness, err)
+		return true, m.rollbackConfig(ctx, client, cfg, backup, configJSON, cause, true)
 	}
 	m.removeConfigSnapshot(client, cfg, backup)
 
@@ -558,22 +555,22 @@ func (m *RemoteManager) nodeAlreadyHas(ctx context.Context, client *ssh.Client, 
 // sees the node's address, not the panel's. The caller is responsible for a
 // bounded ctx; the command string must already be shell-safe.
 func (m *RemoteManager) RunCommand(ctx context.Context, cfg *ServerConfig, cmd string) (string, error) {
-	client, err := m.dial(ctx, cfg)
+	client, release, err := m.acquire(ctx, cfg, false)
 	if err != nil {
 		return "", fmt.Errorf("ssh connect %s: %w", cfg.Host, err)
 	}
-	defer client.Close()
+	defer release()
 	return m.run(ctx, client, cmd)
 }
 
 // TestConnection verifies SSH connectivity and returns the remote
 // sing-box version string on success.
 func (m *RemoteManager) TestConnection(ctx context.Context, cfg *ServerConfig) (string, error) {
-	client, err := m.dial(ctx, cfg)
+	client, release, err := m.acquire(ctx, cfg, false)
 	if err != nil {
 		return "", fmt.Errorf("ssh connect %s: %w", cfg.Host, err)
 	}
-	defer client.Close()
+	defer release()
 
 	// Prove elevation works before anything depends on it. Without this the first
 	// evidence that sudo is misconfigured is a config deploy dying on systemctl,
@@ -624,11 +621,11 @@ func (m *RemoteManager) SupportsStatsAPI(ctx context.Context, cfg *ServerConfig)
 
 // RestartService restarts the systemd unit on the remote server.
 func (m *RemoteManager) RestartService(ctx context.Context, cfg *ServerConfig) error {
-	client, err := m.dial(ctx, cfg)
+	client, release, err := m.acquire(ctx, cfg, true)
 	if err != nil {
 		return fmt.Errorf("ssh connect %s: %w", cfg.Host, err)
 	}
-	defer client.Close()
+	defer release()
 	return m.restartService(ctx, client, cfg)
 }
 
@@ -643,11 +640,11 @@ type ConfigFileInfo struct {
 // time (newest first).  Also includes the systemd ExecStart -c path and
 // the stored ConfigPath if they point to unique locations.
 func (m *RemoteManager) ListRemoteConfigFiles(ctx context.Context, cfg *ServerConfig) ([]ConfigFileInfo, error) {
-	client, err := m.dial(ctx, cfg)
+	client, release, err := m.acquire(ctx, cfg, false)
 	if err != nil {
 		return nil, fmt.Errorf("ssh connect %s: %w", cfg.Host, err)
 	}
-	defer client.Close()
+	defer release()
 
 	unit := cfg.SystemdUnit
 	if unit == "" {
@@ -715,11 +712,11 @@ func (m *RemoteManager) ListRemoteConfigFiles(ctx context.Context, cfg *ServerCo
 // ReadRemoteConfigAtPath reads a specific config file from a remote server
 // by path. No auto-detection — the caller provides the exact path.
 func (m *RemoteManager) ReadRemoteConfigAtPath(ctx context.Context, cfg *ServerConfig, configPath string) ([]byte, error) {
-	client, err := m.dial(ctx, cfg)
+	client, release, err := m.acquire(ctx, cfg, false)
 	if err != nil {
 		return nil, fmt.Errorf("ssh connect %s: %w", cfg.Host, err)
 	}
-	defer client.Close()
+	defer release()
 
 	raw, err := m.runElevated(ctx, client, cfg, "cat "+shellQuote(configPath)+" 2>/dev/null")
 	if err != nil {
@@ -736,11 +733,11 @@ func (m *RemoteManager) ReadRemoteConfigAtPath(ctx context.Context, cfg *ServerC
 // It auto-detects the actual config path by trying multiple candidates
 // and returning the first one that contains a non-empty inbounds array.
 func (m *RemoteManager) ReadRemoteConfig(ctx context.Context, cfg *ServerConfig) ([]byte, string, error) {
-	client, err := m.dial(ctx, cfg)
+	client, release, err := m.acquire(ctx, cfg, false)
 	if err != nil {
 		return nil, "", fmt.Errorf("ssh connect %s: %w", cfg.Host, err)
 	}
-	defer client.Close()
+	defer release()
 
 	unit := cfg.SystemdUnit
 	if unit == "" {
@@ -927,11 +924,11 @@ func (m *RemoteManager) UnreadableCertTags(ctx context.Context, cfg *ServerConfi
 		cert, key := shellQuote(ref.CertPath), shellQuote(ref.KeyPath)
 		fmt.Fprintf(&b, "if [ -f %s ] && [ -s %s ] && [ -f %s ] && [ -s %s ]; then echo ok; else echo bad; fi\n", cert, cert, key, key)
 	}
-	client, err := m.dial(ctx, cfg)
+	client, release, err := m.acquire(ctx, cfg, false)
 	if err != nil {
 		return nil, fmt.Errorf("ssh connect %s: %w", cfg.Host, err)
 	}
-	defer client.Close()
+	defer release()
 	out, err := m.runElevated(ctx, client, cfg, "sh -c "+shellQuote(b.String()))
 	if err != nil {
 		return nil, fmt.Errorf("检查证书路径失败: %w", err)
@@ -984,11 +981,11 @@ var singBoxCandidates = []string{
 // the login user can test the file; keeping it out of sudo means a locked-down
 // sudoers never has to allow a shell loop.
 func (m *RemoteManager) ResolveSingBoxBin(ctx context.Context, cfg *ServerConfig) (string, error) {
-	client, err := m.dial(ctx, cfg)
+	client, release, err := m.acquire(ctx, cfg, false)
 	if err != nil {
 		return "", fmt.Errorf("ssh connect %s: %w", cfg.Host, err)
 	}
-	defer client.Close()
+	defer release()
 	return m.resolveBin(ctx, client, cfg)
 }
 
@@ -1177,11 +1174,11 @@ func (m *RemoteManager) InstallProbe(ctx context.Context, cfg *ServerConfig, bin
 	if strings.ContainsAny(panelURL+token, "\r\n") {
 		return "", errors.New("探针配置包含非法换行")
 	}
-	client, err := m.dial(ctx, cfg)
+	client, release, err := m.acquire(ctx, cfg, true)
 	if err != nil {
 		return "", err
 	}
-	defer client.Close()
+	defer release()
 
 	type stagedFile struct {
 		path string
@@ -1334,11 +1331,11 @@ func (m *RemoteManager) UpgradeSingBox(ctx context.Context, cfg *ServerConfig, s
 	if cfg == nil || !DefaultManagedSingBoxTarget(cfg.SingBoxBin, cfg.ConfigPath, cfg.SystemdUnit) {
 		return "", errors.New("自定义内核路径、配置路径或 systemd 服务，不支持后台托管升级")
 	}
-	client, err := m.dial(ctx, cfg)
+	client, releaseConn, err := m.acquire(ctx, cfg, true)
 	if err != nil {
 		return "", err
 	}
-	defer client.Close()
+	defer releaseConn()
 
 	// Atomically create the script path. A guessed/pre-created /tmp symlink would
 	// otherwise be executed as root below after the unprivileged upload.

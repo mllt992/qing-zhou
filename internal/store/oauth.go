@@ -37,6 +37,8 @@ func (s *Store) CreateOAuthState(ctx context.Context, v OAuthState) error {
 	return tx.Commit()
 }
 
+var ErrOAuthVerifierUnavailable = errors.New("登录状态无法解密")
+
 // Browser binding, expiry and single consumption are checked by one statement.
 func (s *Store) ConsumeOAuthState(ctx context.Context, stateHash, browserHash string) (*OAuthState, error) {
 	v := &OAuthState{}
@@ -46,7 +48,7 @@ func (s *Store) ConsumeOAuthState(ctx context.Context, stateHash, browserHash st
 	}
 	verifier, ok := s.decryptOK(v.Verifier)
 	if !ok {
-		return nil, fmt.Errorf("登录状态无法解密")
+		return nil, ErrOAuthVerifierUnavailable
 	}
 	v.Verifier = verifier
 	return v, nil

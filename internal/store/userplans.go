@@ -708,23 +708,26 @@ func (s *Store) EnsurePoolBucket(userID int64, name, clientUUID, clientSecret st
 // (Kind="plan") or the shared traffic-package pool (Kind="pool"). ClientName is
 // its stats identity; ClientUUID/ClientSecret resolve to the stable user pair.
 type Bucket struct {
-	ID           int64  `json:"id"`
-	UserID       int64  `json:"user_id"`
-	Kind         string `json:"kind"` // plan | pool
-	PackageID    int64  `json:"package_id"`
-	QueueKey     string `json:"queue_key,omitempty"`
-	Name         string `json:"name"`
-	ClientName   string `json:"-"`
-	ClientUUID   string `json:"-"`
-	ClientSecret string `json:"-"`
-	TrafficLimit int64  `json:"traffic_limit"`
-	UsedUp       int64  `json:"used_up"`
-	UsedDown     int64  `json:"used_down"`
-	ExpiryAt     int64  `json:"expiry_at"`
-	LastOnlineAt int64  `json:"last_online_at"`
-	OrderID      int64  `json:"order_id"`
-	CreatedAt    int64  `json:"created_at"`
-	UpdatedAt    int64  `json:"updated_at"`
+	AdminRate    Bandwidth `json:"-"`
+	PersonalRate Bandwidth `json:"-"`
+	PlanToken    string    `json:"-"`
+	ID           int64     `json:"id"`
+	UserID       int64     `json:"user_id"`
+	Kind         string    `json:"kind"` // plan | pool
+	PackageID    int64     `json:"package_id"`
+	QueueKey     string    `json:"queue_key,omitempty"`
+	Name         string    `json:"name"`
+	ClientName   string    `json:"-"`
+	ClientUUID   string    `json:"-"`
+	ClientSecret string    `json:"-"`
+	TrafficLimit int64     `json:"traffic_limit"`
+	UsedUp       int64     `json:"used_up"`
+	UsedDown     int64     `json:"used_down"`
+	ExpiryAt     int64     `json:"expiry_at"`
+	LastOnlineAt int64     `json:"last_online_at"`
+	OrderID      int64     `json:"order_id"`
+	CreatedAt    int64     `json:"created_at"`
+	UpdatedAt    int64     `json:"updated_at"`
 	// Status is the queue state of a plan bucket: 'active' (the current head that
 	// meters/renders) or 'queued' (a same-queue purchase waiting its turn; not
 	// yet counting down and not in any config). pool/free are always 'active'.
@@ -860,7 +863,7 @@ func (b *Bucket) Active(now int64) bool {
 // plain COALESCE would not do, because an identity row stores an empty string
 // rather than NULL for "no proxy account", and empty is a value — it would shadow
 // account still sitting on the bucket row instead of falling through to it.
-const bucketCols = `p.id, p.user_id, p.kind, p.package_id, p.queue_key, p.name,
+const baseBucketCols = `p.id, p.user_id, p.kind, p.package_id, p.queue_key, p.name,
 	COALESCE(i.client_name, p.client_name),
 	COALESCE(u.client_uuid,''), COALESCE(u.client_secret,''),
 	p.traffic_limit, p.used_up, p.used_down, p.expiry_at, p.last_online_at, p.order_id,
@@ -874,6 +877,12 @@ const bucketCols = `p.id, p.user_id, p.kind, p.package_id, p.queue_key, p.name,
 	     ELSE COALESCE((SELECT k.allow_advance FROM packages k WHERE k.id=p.package_id),0) END,
 	p.life_used_up, p.life_used_down`
 
+// The legacy baseline reads buckets before migration 37 creates rate columns.
+const bucketCols = baseBucketCols + ",0,0,0,0,''"
+const subscriptionCols = baseBucketCols + `,
+ COALESCE(rate.upload_mbps,0),COALESCE(rate.download_mbps,0),
+ COALESCE(i.upload_mbps,0),COALESCE(i.download_mbps,0),COALESCE(i.sub_token,'')`
+
 // bucketFrom is the FROM clause bucketCols expects. The join is scoped to real
 // plan份 (package_id>0); pool/free and package-less grants keep their row stats
 // names. The users join supplies protocol authentication for every kind.
@@ -881,6 +890,8 @@ const bucketFrom = ` FROM user_plans p
 	LEFT JOIN plan_identities i
 	  ON i.user_id=p.user_id AND i.package_id=p.package_id AND p.kind='plan' AND p.package_id>0
 	LEFT JOIN users u ON u.id=p.user_id`
+const subscriptionFrom = bucketFrom + `
+ LEFT JOIN packages rate ON rate.id=p.package_id AND p.kind='plan'`
 
 func scanBucket(sc scanner) (*Bucket, error) {
 	var b Bucket
@@ -889,7 +900,7 @@ func scanBucket(sc scanner) (*Bucket, error) {
 		&b.OrderID, &b.CreatedAt, &b.UpdatedAt,
 		&b.ProxyUsername, &b.ProxyPassword, &b.ProxyExpiresAt, &b.Status, &b.DurationDays, &b.AutoRenew,
 		&b.PeriodDays, &b.PeriodQuota, &b.PeriodStart, &b.PeriodBase, &b.AdvanceOverride, &b.AllowAdvance,
-		&b.LifeUsedUp, &b.LifeUsedDown)
+		&b.LifeUsedUp, &b.LifeUsedDown, &b.AdminRate.Upload, &b.AdminRate.Download, &b.PersonalRate.Upload, &b.PersonalRate.Download, &b.PlanToken)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -901,7 +912,7 @@ func scanBucket(sc scanner) (*Bucket, error) {
 
 // ListBuckets returns all of a user's buckets (plans + pool), oldest first.
 func (s *Store) ListBuckets(userID int64) ([]*Bucket, error) {
-	rows, err := s.db.Query(`SELECT `+bucketCols+bucketFrom+` WHERE p.user_id=? ORDER BY p.id`, userID)
+	rows, err := s.db.Query(`SELECT `+subscriptionCols+subscriptionFrom+` WHERE p.user_id=? ORDER BY p.id`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -1007,9 +1018,17 @@ func (s *Store) DeleteBucket(userID, bucketID int64) (*Bucket, error) {
 		return nil, ErrBucketProtected
 	}
 	if b.Kind == "plan" && b.OrderID > 0 {
+		booked := b.Used()
+		var changed bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM plan_changes WHERE order_id=? AND user_id=?)", b.OrderID, userID).Scan(&changed); err != nil {
+			return nil, err
+		}
+		if changed {
+			booked += b.LifeUsedUp + b.LifeUsedDown
+		}
 		if _, err := tx.Exec(`INSERT INTO revoked_order_plans
    (order_id,user_id,package_id,traffic_limit,used,expiry_at,status,period_days,revoked_at)
-   VALUES(?,?,?,?,?,?,?,?,?)`, b.OrderID, userID, b.PackageID, b.TrafficLimit, b.Used(), b.ExpiryAt, b.Status, b.PeriodDays, now); err != nil {
+   VALUES(?,?,?,?,?,?,?,?,?)`, b.OrderID, userID, b.PackageID, b.TrafficLimit, booked, b.ExpiryAt, b.Status, b.PeriodDays, now); err != nil {
 			return nil, err
 		}
 	}
@@ -1459,17 +1478,33 @@ func (s *Store) resolveStatsIdentity(tx txLike, statName string, acctTargets map
 	// service — that is what makes the bytes land on the right month. Preference
 	// order within the line: the usable份, else the most recent one, so traffic
 	// arriving in the moment a份 runs out is still attributed rather than dropped.
-	err = tx.QueryRow(`SELECT p.id, p.user_id, p.package_id, p.kind
+	var active bool
+	err = tx.QueryRow(`SELECT p.id, p.user_id, p.package_id, p.kind, p.status='active'
 		FROM plan_identities i
 		JOIN user_plans p ON p.user_id=i.user_id AND p.package_id=i.package_id
 		                 AND p.kind='plan' AND p.status<>'queued'
 		WHERE i.client_name=? OR (i.proxy_username<>'' AND i.proxy_username=?)
 		ORDER BY `+usableExpr("p")+` DESC, p.id DESC
-		LIMIT 1`, statName, statName).Scan(&bucketID, &userID, &packageID, &kind)
-	if err == nil {
+		LIMIT 1`, statName, statName).Scan(&bucketID, &userID, &packageID, &kind, &active)
+	if active || (err != nil && !errors.Is(err, sql.ErrNoRows)) {
 		return
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	// During node refresh the previous plan name can still report deltas.
+	// Only follow the last replacement while that exact order is still active.
+	var changedID, changedUID, changedPID int64
+	lateErr := tx.QueryRow(`SELECT p.id,p.user_id,p.package_id
+ FROM plan_identities i JOIN plan_changes c ON c.id=(
+ SELECT id FROM plan_changes WHERE user_id=i.user_id AND from_package=i.package_id ORDER BY id DESC LIMIT 1)
+ JOIN user_plans p ON p.id=c.bucket_id AND p.order_id=c.order_id AND p.user_id=i.user_id
+ WHERE (i.client_name=? OR (i.proxy_username<>'' AND i.proxy_username=?))
+ AND p.kind='plan' AND p.status='active'`, statName, statName).Scan(&changedID, &changedUID, &changedPID)
+	if lateErr == nil {
+		return changedID, changedUID, changedPID, "plan", nil
+	}
+	if !errors.Is(lateErr, sql.ErrNoRows) {
+		return 0, 0, 0, "", lateErr
+	}
+	if err == nil {
 		return
 	}
 	// Not a plan line: the pool, the free bucket and the package-less grants keep

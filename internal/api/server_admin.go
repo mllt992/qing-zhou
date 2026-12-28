@@ -196,10 +196,7 @@ func (a *API) handleAdminUpdateServer(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "更新服务器失败")
 		return
 	}
-	// Disabling a machine hides its nodes from subscriptions immediately but
-	// does not stop sing-box (the apply loop skips disabled servers). Re-enabling
-	// schedules a push of the latest config.
-	a.sbRebuildLog()
+	a.evictChangedSSH(stored, sv)
 	// Point the row at a different host and the pinned key stops being about the
 	// machine we are dialling: it belongs to the old one, so every later connect
 	// fails as "host key mismatch (possible MITM)" for what is really just a
@@ -218,13 +215,16 @@ func (a *API) handleAdminUpdateServer(w http.ResponseWriter, r *http.Request) {
 			log.Printf("admin: server %d host changed %s -> %s, pinned SSH host key dropped", id, stored.Host, sv.Host)
 		}
 	}
+	// Schedule only after invalidating old credentials and the previous host pin.
+	a.sbRebuildLog()
 	saved, _ := a.st.GetServer(id)
 	maskServerSecrets(saved)
 	ok(w, saved)
 }
 
 func (a *API) handleAdminDeleteServer(w http.ResponseWriter, r *http.Request) {
-	if err := a.st.DeleteServer(atoi(chi.URLParam(r, "id"))); err != nil {
+	id := atoi(chi.URLParam(r, "id"))
+	if err := a.st.DeleteServer(id); err != nil {
 		if errors.Is(err, store.ErrInUse) {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
@@ -232,7 +232,17 @@ func (a *API) handleAdminDeleteServer(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "删除服务器失败")
 		return
 	}
+	a.sshPool.Evict(id)
 	ok(w, nil)
+}
+
+func (a *API) evictChangedSSH(prev, next *store.Server) {
+	if prev == nil || prev.Host != next.Host || prev.Port != next.Port || prev.SSHUser != next.SSHUser ||
+		prev.SSHKey != next.SSHKey || prev.SSHKeyPath != next.SSHKeyPath || prev.SSHKeyPass != next.SSHKeyPass ||
+		prev.SSHPassword != next.SSHPassword || prev.UseSudo != next.UseSudo || prev.SudoPassword != next.SudoPassword ||
+		prev.Enabled && !next.Enabled {
+		a.sshPool.Evict(next.ID)
+	}
 }
 
 // checkServerKeyFile validates a row that names a key file, at save time.
@@ -288,10 +298,15 @@ func (a *API) handleAdminListSSHKeys(w http.ResponseWriter, r *http.Request) {
 	ok(w, J{"dir": a.sshKeyDir, "configured": true, "files": files})
 }
 
+// SSHManager gives the background controller the same pool as administrator requests.
+func (a *API) SSHManager() *sshctl.RemoteManager {
+	return a.newRemoteManager(30 * time.Second)
+}
+
 // newRemoteManager builds an SSH manager that verifies host keys and pins them
 // on first successful connect (trust-on-first-use), for all remote SSH flows.
 func (a *API) newRemoteManager(timeout time.Duration) *sshctl.RemoteManager {
-	rm := sshctl.New(sshctl.WithTimeout(timeout), sshctl.WithKeyDir(a.sshKeyDir))
+	rm := sshctl.New(sshctl.WithTimeout(timeout), sshctl.WithKeyDir(a.sshKeyDir), sshctl.WithPool(&a.sshPool))
 	rm.SetHostKeyPersister(func(id int64, key string) error { return a.st.SetServerHostKey(id, key) })
 	return rm
 }
@@ -378,6 +393,7 @@ func (a *API) handleAdminClearServerHostKey(w http.ResponseWriter, r *http.Reque
 		fail(w, http.StatusInternalServerError, "清除失败")
 		return
 	}
+	a.sshPool.Evict(id)
 	// Root-level trust decision: leave a trace even when it works, since the
 	// panel keeps no other record of a pin being reset.
 	log.Printf("admin: cleared pinned SSH host key for server %d (%s)", id, sv.Host)

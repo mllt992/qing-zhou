@@ -233,11 +233,12 @@ func (a *API) handleMonitorDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ok(w, J{
-		"total_servers": total,
-		"online":        online,
-		"offline":       total - online,
-		"expiring_soon": expiring,
-		"alerts_unread": unread,
+		"total_servers":        total,
+		"online":               online,
+		"offline":              total - online,
+		"expiring_soon":        expiring,
+		"alerts_unread":        unread,
+		"local_inbound_health": a.localInboundHealth.view(time.Now(), alertCheckInterval(a.st)),
 		"summary": J{
 			"total_cpu":        totalCPU,
 			"total_mem_used":   totalMemUsed,
@@ -1271,6 +1272,7 @@ func (a *API) runAlertCheckPass(now time.Time) {
 func (a *API) StartMonitorTasks(ctx context.Context) {
 	a.StartLocalMetrics(ctx)
 	a.StartRestartWatch(ctx)
+	go a.watchInboundHealth(ctx)
 
 	// Fast alert evaluation loop: tracks probe cadence (clamped to 30s..5m) so
 	// offline/CPU/memory/disk alerts with streak debouncing respond promptly.

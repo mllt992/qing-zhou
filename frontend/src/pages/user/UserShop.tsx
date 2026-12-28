@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Check, CreditCard, RefreshCw } from 'lucide-react'
+import { rateSummary } from '@/components/shared/PlanBandwidth'
 import { apiGet, apiPost } from '@/api'
 import { formatBytes } from '@/utils/format'
 import { useAuth } from '@/contexts/AuthContext'
@@ -32,6 +33,8 @@ interface PriceTier {
 }
 
 interface ShopPackage {
+  upload_mbps?: number
+  download_mbps?: number
   id: number
   name: string
   type?: string
@@ -260,7 +263,7 @@ export function UserShop() {
                   </div>
                   <p className="my-2 text-xs text-muted-foreground">所选档位：{labelFor(pkg,tier)} · 库存 {pkg.stock == null ? '未提供' : pkg.stock < 0 ? '不限' : pkg.stock}</p>
                   <dl className="mb-2 rounded-lg bg-muted p-2">
-                    {[['流量', quotaFor(pkg,tier) || '未标明'], ['有效期', labelFor(pkg,tier)], ['适用范围', scope], ['生效规则', timing]].map(([key,value])=>
+                    {[['流量', quotaFor(pkg,tier) || '未标明'], ['有效期', labelFor(pkg,tier)], ...(pkg.type === 'plan' ? [['自建入口限速', rateSummary(pkg)]] : []), ['适用范围', scope], ['生效规则', timing]].map(([key,value])=>
                       <div key={key} className="tightline flex flex-wrap justify-between gap-x-2 py-1 text-xs"><dt className="text-muted-foreground">{key}</dt><dd className="min-w-0 text-right font-medium">{value}</dd></div>)}
                   </dl>
                   <footer className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
