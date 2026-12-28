@@ -615,6 +615,8 @@ func (a *API) Router() http.Handler {
 		ar.Get("/api/admin/monitor/heatmap", a.handleMonitorHeatmap)
 		ar.Get("/api/admin/monitor/subscriptions", a.handleSubscriptionWatch)
 		ar.Get("/api/admin/monitor/alerts", a.handleMonitorAlerts)
+		ar.Get("/api/admin/monitor/alerts/archive-preview", a.handleAlertArchivePreview)
+		ar.Put("/api/admin/monitor/alerts/{id}/retention", a.handleAlertRetention)
 		ar.Post("/api/admin/monitor/alerts/{id}/read", a.handleMarkAlertRead)
 		ar.Post("/api/admin/monitor/alerts/read-all", a.handleMarkAllAlertsRead)
 

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log"
@@ -440,11 +441,50 @@ func (a *API) handleServerMetrics(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (a *API) handleAlertArchivePreview(w http.ResponseWriter, r *http.Request) {
+	candidates, err := a.st.AlertArchiveCandidates(time.Now())
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "估算告警归档数量失败")
+		return
+	}
+	ok(w, J{"candidates": candidates, "retention_days": store.AlertRetentionDays, "batch_size": store.AlertArchiveBatch})
+}
+
+func (a *API) handleAlertRetention(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Retained *bool `json:"retained"`
+	}
+	id := atoi(chi.URLParam(r, "id"))
+	if id <= 0 || json.NewDecoder(r.Body).Decode(&req) != nil || req.Retained == nil {
+		fail(w, http.StatusBadRequest, "请明确是否留存此告警")
+		return
+	}
+	err := a.st.SetAlertRetained(id, *req.Retained)
+	if errors.Is(err, sql.ErrNoRows) {
+		fail(w, http.StatusNotFound, "告警不存在或已归档，请刷新记录")
+		return
+	}
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "设置告警留存失败")
+		return
+	}
+	ok(w, J{"retained": *req.Retained})
+}
+
 func (a *API) handleMonitorAlerts(w http.ResponseWriter, r *http.Request) {
 	unreadOnly := r.URL.Query().Get("unread") == "1"
 	var alerts []*store.ServerAlert
 	var err error
-	if value := r.URL.Query().Get("history_page"); value != "" {
+	q := r.URL.Query()
+	if q.Has("before_ts") || q.Has("before_id") {
+		ts, tsErr := strconv.ParseInt(q.Get("before_ts"), 10, 64)
+		id, idErr := strconv.ParseInt(q.Get("before_id"), 10, 64)
+		if tsErr != nil || idErr != nil || id <= 0 || unreadOnly || q.Has("history_page") {
+			fail(w, http.StatusBadRequest, "告警记录游标无效")
+			return
+		}
+		alerts, err = a.st.AlertHistoryBefore(ts, id)
+	} else if value := q.Get("history_page"); value != "" {
 		page, parseErr := strconv.Atoi(value)
 		if parseErr != nil || page < 0 || page > 1_000_000 || unreadOnly {
 			fail(w, http.StatusBadRequest, "告警记录页码无效")
@@ -1323,6 +1363,11 @@ func (a *API) StartMonitorTasks(ctx context.Context) {
 				}
 				if err := a.st.PruneDeviceNotifyState(now.AddDate(-2, 0, 0).Unix()); err != nil {
 					log.Printf("device notify prune: %v", err)
+				}
+				if n, err := a.st.ArchiveServerAlerts(now); err != nil {
+					log.Printf("server alert archive rolled back: %v", err)
+				} else {
+					log.Printf("server alert archive: moved %d", n)
 				}
 				if err := a.st.PruneMCPAuditLogs(now); err != nil {
 					log.Printf("mcp audit prune: %v", err)

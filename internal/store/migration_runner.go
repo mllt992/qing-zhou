@@ -168,6 +168,7 @@ END;`)
 		{38, "plan_changes", migratePlanChanges},
 		{39, "routing_audience", migrateRoutingAudience},
 		{40, "admin_access_and_write_audit", migrateAdminAccess},
+		{41, "server_alert_archive", migrateServerAlertArchive},
 	}
 }
 
