@@ -32,6 +32,7 @@ const RequestTimeout = 30 * time.Second
 const ServerWriteTimeout = RequestTimeout + 15*time.Second
 
 type API struct {
+	localInboundHealth inboundHealthState
 	sourceClient       *http.Client
 	upstreamClient     *http.Client
 	pingSlots          chan struct{}
@@ -351,6 +352,8 @@ func (a *API) Router() http.Handler {
 		pr.Post("/api/user/oauth2/unbind", a.handleOAuthUnbind)
 		pr.Get("/api/user/plans", a.handleUserPlans)
 		pr.Put("/api/user/plans/{id}/auto-renew", a.handleUserPlanAutoRenew)
+		pr.Put("/api/user/plans/{id}/bandwidth", a.handlePlanPreference)
+		pr.Post("/api/user/plans/{id}/subscription", a.handlePlanPreference)
 		pr.Get("/api/user/subscription", a.handleSubscription)
 		pr.Get("/api/user/subscription/content", a.handleSubscriptionContent)
 		pr.Get("/api/user/preferences", a.handleUserGetPreferences)
@@ -384,6 +387,7 @@ func (a *API) Router() http.Handler {
 		pr.Delete("/api/user/routing/rules/{id}", a.handleUserRoutingDeleteRule)
 		pr.Get("/api/user/routing/rule-sets/{id}/entries", a.handleUserRoutingEntries)
 		pr.Get("/api/user/routing/effective", a.handleUserRoutingEffective)
+		pr.Post("/api/user/routing/trace", a.handleUserRoutingTrace)
 		pr.Get("/api/user/proxies", a.handleUserProxies)
 		pr.Get("/api/user/proxy-account", a.handleUserProxyAccount)
 		pr.Put("/api/user/proxy-account", a.handleUpdateUserProxyAccount)
@@ -492,6 +496,7 @@ func (a *API) Router() http.Handler {
 		ar.Get("/api/admin/orders", a.handleAdminListOrders)
 		ar.Get("/api/admin/users/{id}/orders", a.handleAdminUserOrders)
 		ar.Get("/api/admin/users/{id}/plans", a.handleAdminUserPlans)
+		ar.Post("/api/admin/users/{id}/plans/{planID}/change", a.handleAdminChangePlan)
 		ar.Post("/api/admin/users/{id}/plans/{planID}/entitlement", a.handleAdminEditManualEntitlement)
 		ar.Delete("/api/admin/users/{id}/plans/{planID}", a.handleAdminDeleteUserPlan)
 		ar.Post("/api/admin/users/{id}/plans/{planID}/traffic", a.handleAdminAdjustUserPlanTraffic)
@@ -626,6 +631,7 @@ func (a *API) Router() http.Handler {
 		ar.Get("/api/admin/routing/presets", a.handleAdminRoutingPresets)
 		ar.Post("/api/admin/routing/presets/{key}/enable", a.handleAdminRoutingEnablePreset)
 		ar.Post("/api/admin/routing/preview", a.handleAdminRoutingPreview)
+		ar.Post("/api/admin/routing/trace", a.handleAdminRoutingTrace)
 		ar.Get("/api/admin/routing/settings", a.handleAdminRoutingGetSettings)
 		ar.Put("/api/admin/routing/settings", a.handleAdminRoutingPutSettings)
 		ar.Get("/api/admin/nodes", a.handleAdminListNodes)
@@ -687,6 +693,7 @@ func (a *API) Router() http.Handler {
 		ar.Get("/api/admin/code-batches/{kind}/{batch}/export", a.handleCodeBatchCSV)
 		ar.Post("/api/admin/code-batches/{kind}/{batch}/disable", a.handleDisableCodeBatch)
 		ar.Get("/api/admin/reg-codes", a.handleAdminListRegCodes)
+		ar.Get("/api/admin/reg-codes/{id}/uses", a.handleAdminRegCodeUses)
 		ar.Post("/api/admin/reg-codes/generate", a.handleAdminGenerateRegCodes)
 		ar.Put("/api/admin/reg-codes/{id}", a.handleAdminUpdateRegCode)
 		ar.Delete("/api/admin/reg-codes/{id}", a.handleAdminDeleteRegCode)

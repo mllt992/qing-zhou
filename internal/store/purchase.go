@@ -147,7 +147,8 @@ func (s *Store) PurchaseQuoted(userID, packageID, days int64, idemKey, version s
 			} else if o.Type == "traffic" {
 				res.EntitlementStatus = "pool"
 			} else {
-				err = tx.QueryRow(`SELECT id,status,expiry_at FROM user_plans WHERE user_id=? AND package_id=? AND order_id=?`, userID, packageID, o.ID).
+				err = tx.QueryRow(`SELECT p.id,p.status,p.expiry_at FROM user_plans p JOIN entitlement_orders o
+ ON o.id=p.order_id AND o.user_id=p.user_id AND p.package_id=o.entitlement_package_id WHERE p.user_id=? AND o.package_id=? AND p.order_id=?`, userID, packageID, o.ID).
 					Scan(&res.PlanID, &res.EntitlementStatus, &res.PlanExpiryAt)
 				if err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return nil, err
@@ -525,8 +526,8 @@ func (s *Store) refundOrder(orderID, operatorID, requestID int64, mode, note str
 		userID, pkgID, price, createdAt int64
 		snap, status                    string
 	)
-	err = tx.QueryRow(`SELECT user_id, package_id, package_snapshot, price_points, status, created_at
-		FROM orders WHERE id=?`, orderID).Scan(&userID, &pkgID, &snap, &price, &status, &createdAt)
+	err = tx.QueryRow(`SELECT user_id, entitlement_package_id, package_snapshot, price_points, status, created_at
+		FROM entitlement_orders WHERE id=?`, orderID).Scan(&userID, &pkgID, &snap, &price, &status, &createdAt)
 	if err != nil {
 		return nil, nil, ErrOrderNotFound
 	}

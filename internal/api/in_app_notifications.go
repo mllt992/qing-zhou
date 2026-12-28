@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 )
 
 // GET /api/user/notifications
@@ -12,12 +13,22 @@ func (a *API) handleUserNotifications(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	items, unread, err := a.st.ListInAppNotifications(u.ID, 100)
+	q := r.URL.Query()
+	var before int64
+	if raw := q.Get("before_id"); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			fail(w, http.StatusBadRequest, "通知游标无效")
+			return
+		}
+		before = id
+	}
+	page, err := a.st.InAppNotificationPage(u.ID, before, 100, q.Get("unread") == "1")
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "读取站内通知失败")
 		return
 	}
-	ok(w, J{"items": items, "unread_count": unread})
+	ok(w, page)
 }
 
 // POST /api/user/notifications/read
@@ -39,7 +50,11 @@ func (a *API) handleUserMarkNotificationsRead(w http.ResponseWriter, r *http.Req
 		fail(w, http.StatusInternalServerError, "标记已读失败")
 		return
 	}
-	_, unread, _ := a.st.ListInAppNotifications(u.ID, 1)
+	unread, err := a.st.InAppUnreadCount(u.ID)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "刷新未读数失败，请刷新通知")
+		return
+	}
 	ok(w, J{"unread_count": unread})
 }
 

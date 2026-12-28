@@ -9,9 +9,10 @@ import (
 // AdminEntry is an ordered, explicitly typed entry of an admin policy.
 // An empty action inherits the parent policy action.
 type AdminEntry struct {
-	Type   string `json:"type"`
-	Value  string `json:"value"`
-	Action string `json:"action,omitempty"`
+	Type        string `json:"type"`
+	Value       string `json:"value"`
+	Action      string `json:"action,omitempty"`
+	BeforeBlock bool   `json:"before_block,omitempty"`
 }
 
 const AdminEntryFormat = "structured"
@@ -46,6 +47,9 @@ func AdminDocument(entries []AdminEntry) (Document, error) {
 		case "", "direct", "proxy", "block":
 		default:
 			return Document{}, fmt.Errorf("第 %d 条的动作不受支持", i+1)
+		}
+		if e.BeforeBlock && e.Action != "direct" && e.Action != "proxy" {
+			return Document{}, fmt.Errorf("第 %d 条只允许明确选择直连或代理后优先放行", i+1)
 		}
 		if e.Value == "" || len(e.Value) > 1024 || strings.ContainsAny(e.Value, "\r\n\x00") {
 			return Document{}, fmt.Errorf("第 %d 条填写的内容无效", i+1)
@@ -127,7 +131,7 @@ func AdminEntrySamples(d Document) []Sample {
 	}
 	out := make([]Sample, 0, len(d.AdminEntries))
 	for _, entry := range d.AdminEntries {
-		out = append(out, Sample{Type: entry.Type, Value: entry.Value, Action: entry.Action})
+		out = append(out, Sample{Type: entry.Type, Value: entry.Value, Action: entry.Action, BeforeBlock: entry.BeforeBlock})
 	}
 	return out
 }

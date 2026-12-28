@@ -539,6 +539,9 @@ func (s *Store) UpdateRoutingPolicy(id int64, in RoutingWrite) (int64, error) {
 			}
 		}
 		nextTier := tierFor(nextControl)
+		if err := checkBeforeBlockTier(tx, setID, nextTier); err != nil {
+			return err
+		}
 		if in.Enabled != nil {
 			enabled = 0
 			if *in.Enabled {
@@ -790,6 +793,16 @@ func scanRuleSet(rows *sql.Rows, _ bool) (RoutingRuleSetView, error) {
 // must be left untouched. proxy-all is decided by the caller and never reaches
 // this function.
 func (s *Store) RoutingBundle(userID int64) (*routing.Bundle, error) {
+	return s.routingBundle(userID, false)
+}
+
+// RoutingTraceBundle applies the same eligibility and ordering as the live
+// subscription, including the local snapshot of panel-hosted source rules.
+func (s *Store) RoutingTraceBundle(userID int64) (*routing.Bundle, error) {
+	return s.routingBundle(userID, true)
+}
+
+func (s *Store) routingBundle(userID int64, trace bool) (*routing.Bundle, error) {
 	enabled, err := s.routingFlag(routingOverlayKey, true)
 	if err != nil || !enabled {
 		return nil, err
@@ -817,7 +830,7 @@ func (s *Store) RoutingBundle(userID int64) (*routing.Bundle, error) {
 		return nil, err
 	}
 	rows, err := s.db.Query(`SELECT p.id, p.rule_set_id, p.owner_type, p.owner_user_id, p.action, p.tier, p.user_control, p.sort_order,
-		rs.content_json, rs.opaque, rs.entry_count, rs.byte_size, rs.source_format
+		rs.content_json, rs.opaque, rs.entry_count, rs.byte_size, rs.source_format, rs.name
 		FROM routing_policies p
 		JOIN routing_rule_sets rs ON rs.id=p.rule_set_id
 		WHERE p.enabled=1`)
@@ -833,9 +846,9 @@ func (s *Store) RoutingBundle(userID int64) (*routing.Bundle, error) {
 	var picked []row
 	for rows.Next() {
 		var id, setID, ownerUser sql.NullInt64
-		var ownerType, action, tier, control, content, format string
+		var ownerType, action, tier, control, content, format, name string
 		var sort, opaque, entries, size int
-		if err := rows.Scan(&id, &setID, &ownerType, &ownerUser, &action, &tier, &control, &sort, &content, &opaque, &entries, &size, &format); err != nil {
+		if err := rows.Scan(&id, &setID, &ownerType, &ownerUser, &action, &tier, &control, &sort, &content, &opaque, &entries, &size, &format, &name); err != nil {
 			return nil, err
 		}
 		if !policyApplies(ownerType, ownerUser.Int64, userID, control, id.Int64, prefs, userRules) {
@@ -844,6 +857,12 @@ func (s *Store) RoutingBundle(userID int64) (*routing.Bundle, error) {
 		rule := routing.PolicyRule{
 			ID: id.Int64, SetID: setID.Int64, Action: action, Opaque: opaque != 0, RawFormat: format,
 			EntryCount: entries, ByteSize: size,
+		}
+		if trace {
+			rule.Name, rule.Tier = name, tier
+			if !rule.Opaque {
+				rule.EntryCount, rule.ByteSize = 0, 0
+			}
 		}
 		if !rule.Opaque && (!rule.Hosted() || format == routing.AdminEntryFormat) {
 			if err := json.Unmarshal([]byte(content), &rule.Doc); err != nil || rule.Doc.Empty() {
@@ -910,6 +929,8 @@ func (s *Store) RoutingBundle(userID int64) (*routing.Bundle, error) {
 			if entry.Action != "" {
 				part.Action = entry.Action
 			}
+			part.Name, part.Tier = item.rule.Name, item.rule.Tier
+			part.BeforeBlock = item.tier == "admin_locked" && entry.BeforeBlock
 			part.Mainland = strings.EqualFold(part.Action, "direct") && routing.DocumentHasMainland(part.Doc)
 			bundle.Rules = append(bundle.Rules, part)
 		}
@@ -1197,6 +1218,33 @@ func findDuplicate(tx *sql.Tx, sum string, exceptID int64) (int64, string, bool)
 	return id, name, true
 }
 
+// Validate the stored document, including references to an existing set
+// and metadata-only edits. An optional or user rule may not jump over a
+// mandatory administrator policy.
+func checkBeforeBlockTier(tx *sql.Tx, setID int64, tier string) error {
+	if tier == "admin_locked" {
+		return nil
+	}
+	var content string
+	err := tx.QueryRow(`SELECT content_json FROM routing_rule_sets WHERE id=? AND source_format=?`, setID, routing.AdminEntryFormat).Scan(&content)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var doc routing.Document
+	if err := json.Unmarshal([]byte(content), &doc); err != nil {
+		return err
+	}
+	for _, e := range doc.AdminEntries {
+		if e.BeforeBlock {
+			return routingErr(400, "模板拦截前放行只适用于强制策略，请调整权限或关闭优先放行")
+		}
+	}
+	return nil
+}
+
 func insertPolicy(tx *sql.Tx, setID int64, in RoutingWrite, presetKey string) (int64, error) {
 	action, err := normalizeActionWrite(firstNonEmpty(in.Action, "proxy"), "")
 	if err != nil {
@@ -1207,6 +1255,9 @@ func insertPolicy(tx *sql.Tx, setID int64, in RoutingWrite, presetKey string) (i
 		return 0, err
 	}
 	tier := tierFor(control)
+	if err := checkBeforeBlockTier(tx, setID, tier); err != nil {
+		return 0, err
+	}
 	enabled := 1
 	if in.Enabled != nil && !*in.Enabled {
 		enabled = 0

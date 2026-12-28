@@ -294,6 +294,9 @@ func (a *API) registerMCPInfraTools(srv *mcp.Server) {
 		} else if err := a.checkRemoteUpgradable(id); err != nil {
 			return nil, err
 		}
+		if err := a.checkBandwidthDowngrade(id); err != nil {
+			return nil, err
+		}
 		if !a.claimUpgrade(id) {
 			return nil, errors.New("该节点正在安装/升级中，请稍后查询 list_servers 查看进度")
 		}

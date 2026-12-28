@@ -120,13 +120,14 @@ func baseCredentialAliasIdentity(name string) (string, int64, bool) {
 	return name[:i], id, true
 }
 
-// canonicalStatsIdentity peels the two suffixes emitted by the config builder.
-// Their order is fixed: bucket~alias~route.
+// Strip the route suffix before the scoped marker or legacy alias.
+// All of them accrue usage against the underlying billing identity.
 func canonicalStatsIdentity(name string) (base string, aliasID int64) {
 	base = name
 	if b, ok := baseRouteIdentity(base); ok {
 		base = b
 	}
+	base = strings.TrimSuffix(base, "~qzp")
 	if b, id, ok := baseCredentialAliasIdentity(base); ok {
 		base, aliasID = b, id
 	}

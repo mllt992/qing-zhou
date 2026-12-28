@@ -199,6 +199,26 @@ func computeRefundQuote(q txLike, orderID, userID, packageID int64, snap orderSn
 			return nil, err
 		}
 	}
+	// A replacement grants service, not extra refundable points. Preserve the
+	// original charging basis even if the live product now resets monthly.
+	if snap.Type == "plan" && found {
+		var originalPeriod, originalLimit int64
+		err := q.QueryRow(`SELECT previous_period_days,previous_limit FROM plan_changes
+ WHERE order_id=? AND user_id=? ORDER BY id LIMIT 1`, orderID, userID).Scan(&originalPeriod, &originalLimit)
+		if err == nil {
+			periodDays = originalPeriod
+			if periodDays == 0 {
+				limit = min(snap.TrafficBytes, originalLimit)
+				if quote.plan.id != 0 {
+					if err = q.QueryRow("SELECT used_up+used_down+life_used_up+life_used_down FROM user_plans WHERE id=?", quote.plan.id).Scan(&used); err != nil {
+						return nil, err
+					}
+				}
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	}
 	quote.UsedTraffic = used
 
 	// Remaining-traffic fraction: the unused part of THIS order's quota still
@@ -304,8 +324,8 @@ func (s *Store) RefundPreview(orderID int64, modeOverride string) (*RefundQuote,
 		userID, pkgID, price int64
 		snapStr, status      string
 	)
-	err := s.db.QueryRow(`SELECT user_id, package_id, package_snapshot, price_points, status
-		FROM orders WHERE id=?`, orderID).Scan(&userID, &pkgID, &snapStr, &price, &status)
+	err := s.db.QueryRow(`SELECT user_id, entitlement_package_id, package_snapshot, price_points, status
+		FROM entitlement_orders WHERE id=?`, orderID).Scan(&userID, &pkgID, &snapStr, &price, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrOrderNotFound
 	}

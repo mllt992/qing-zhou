@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"qingzhou/internal/singbox"
 	"qingzhou/internal/store"
@@ -90,5 +91,45 @@ func TestRestoredCertPathsQuarantineAndRebuild(t *testing.T) {
 	stable, err := rebuild()
 	if err != nil || !bytes.Equal(next, stable) {
 		t.Fatal("rebuild was not stable", err)
+	}
+}
+
+func TestLocalCertificateExpiryHasInboundDiagnostic(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "probe.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	id, err := st.SaveSbInbound(&store.SbInbound{Tag: "local-cert", Type: "trojan", Listen: "127.0.0.1", ListenPort: 10441, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, _, err := singbox.GenerateSelfSignedCert("fixture.invalid", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "protected.crt")
+	if err := os.WriteFile(path, []byte(cert), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := New(st, &countingApplier{}, nil, singbox.DefaultBaseConfig, "")
+	refs := []singbox.PathCertInbound{{Tag: "local-cert", CertPath: path}}
+	boundary := singbox.ParseLeafCert(cert).NotAfter
+	if got := c.certPathNotices(0, refs, nil, true, boundary.Add(-time.Second)); got != "" {
+		t.Fatal(got)
+	}
+	got := c.certPathNotices(0, refs, nil, true, boundary)
+	if !strings.Contains(got, "入站 #1") || !strings.Contains(got, "已过期") || !strings.Contains(got, "单独停用") || strings.Contains(got, path) {
+		t.Fatal(got)
+	}
+	if got := c.certPathNotices(0, refs, nil, false, boundary); got != "" {
+		t.Fatal("read remote path locally", got)
+	}
+	if ib, err := st.GetSbInbound(id); err != nil || !ib.Enabled {
+		t.Fatal("unnecessarily disabled a renewable listener", err)
 	}
 }

@@ -45,6 +45,7 @@ import {
 } from '@/components/ui/sheet'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { EmptyState, ErrorState, LoadingState } from '@/components/shared/EmptyState'
+import { LocalInboundHealth, type InboundSample } from './LocalInboundHealth'
 import { MachineAlertHistory } from './MachineAlertHistory'
 import { MachineTrafficHistory } from './MachineTrafficHistory'
 import { ServerCycleTraffic } from './ServerCycleTraffic'
@@ -160,7 +161,7 @@ const tcpKey = (s: ServerItem) => [s.host, s.updated_at, s.enabled].join('|')
 type VersionReport = { local_managed?: boolean; nodes?: NodeVersion[]; min_supported?: string; current_release_version?: string }
 type DNSDraft = { s: ServerItem; domain: string; domain_v6: string; sync_v4: boolean; sync_v6: boolean }
 type RelayView = { enabled: boolean; per_user_enabled: boolean; cumulative_enabled: boolean }
-type MonitoringSummary = { total_servers?: number; online?: number; offline?: number; alerts_unread?: number; summary?: { total_mem_used?: number; total_mem_total?: number; total_disk_used?: number; total_disk_total?: number } }
+type MonitoringSummary = { local_inbound_health?: InboundSample; total_servers?: number; online?: number; offline?: number; alerts_unread?: number; summary?: { total_mem_used?: number; total_mem_total?: number; total_disk_used?: number; total_disk_total?: number } }
 type AssetsDraft = Pick<ServerItem, 'provider' | 'location' | 'spec' | 'price' | 'notes' | 'expiry_date' | 'traffic_limit_bytes' | 'public_show_price' | 'public_show_traffic' | 'probe_enabled' | 'traffic_reset_day' | 'traffic_reset_minute' | 'traffic_accounting_mode' | 'traffic_alert_percent' | 'expiry_notify_enabled' | 'expiry_notify_days' | 'expiry_notify_mode' | 'expiry_notify_count'>
 const isRemoteProbe = (server: ServerItem) => !server.local && Number.isSafeInteger(server.id) && server.id > 0
 const probeTaskLabel = (server: ServerItem) => server.probe_outdated ? '升级探针' : (server.probe_version || server.metrics) ? '重装探针' : '安装探针'
@@ -946,11 +947,13 @@ export function AdminServers() {
           {monitorError && <p role="status" className="qzmon-empty">{monitorError} <Button size="sm" variant="outline" onClick={() => setRefresh((r) => r + 1)}>重试</Button></p>}
           {selectedId == null ? <div className="qzmon-kpis">
             <div className="qzmon-card"><span>服务器</span><strong>{summary?.total_servers ?? '—'}</strong></div>
-            <div className="qzmon-card"><span>在线 / 离线</span><strong>{summary?.online ?? '—'} / {summary?.offline ?? '—'}</strong></div>
+            <div className="qzmon-card"><span>探针在线 / 离线</span><strong>{summary?.online ?? '—'} / {summary?.offline ?? '—'}</strong></div>
             <div className="qzmon-card"><span>未读告警</span><strong>{summary?.alerts_unread ?? '—'}</strong></div>
             <div className="qzmon-card"><span>内存总量</span><strong>{displayBytes(summary?.summary?.total_mem_used)} / {displayBytes(summary?.summary?.total_mem_total)}</strong></div>
             <div className="qzmon-card"><span>磁盘总量</span><strong>{displayBytes(summary?.summary?.total_disk_used)} / {displayBytes(summary?.summary?.total_disk_total)}</strong></div>
           </div> : null}
+
+          {(selectedId == null || selectedId === 0) && <LocalInboundHealth sample={summary?.local_inbound_health} />}
 
           <section className="qzmon-panel">
             <div className="qzmon-head">
