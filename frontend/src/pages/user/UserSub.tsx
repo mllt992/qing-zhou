@@ -18,13 +18,16 @@ import {
   Save,
   KeyRound,
   Link2,
+  LockKeyhole,
   Pencil,
   QrCode,
   RefreshCw,
   RotateCcw,
+  Sailboat,
   Search,
   ShieldAlert,
   ShoppingBag,
+  Waypoints,
   Workflow,
   X,
 } from 'lucide-react'
@@ -204,6 +207,19 @@ const CONFIG_COPY_ITEMS: { format: ConfigFormat; label: string; desc: string }[]
   { format: 'surge', label: '复制 Surge 配置', desc: '托管配置文件' },
 ]
 
+/** 代理字段的栅格占位：地址、端口、SNI、证书域名排一行，证书名称与指纹排下一行。 */
+function proxyFieldClass(label: string, tls: boolean) {
+  switch (label) {
+    case '服务器地址': return tls ? 'xl:col-span-4' : 'xl:col-span-8'
+    case '端口': return tls ? 'xl:col-span-2' : 'xl:col-span-4'
+    case '服务器名称（SNI）': return 'xl:col-span-3'
+    case '证书域名': return 'xl:col-span-3'
+    case '证书名称': return 'sm:col-span-2 xl:col-span-5'
+    case '证书 SHA-256 指纹': return 'sm:col-span-2 xl:col-span-7'
+    default: return 'xl:col-span-3'
+  }
+}
+
 function PlanSpeed({ plan, reload }: { plan: UserPlan; reload: () => Promise<void> }) {
   const toast = useToast()
   const [draft, setDraft] = useState(rateDraft(plan.personal_rate))
@@ -220,7 +236,7 @@ function PlanSpeed({ plan, reload }: { plan: UserPlan; reload: () => Promise<voi
       toast.error(e?.message || '保存限速失败')
     } finally { setSaving(false) }
   }
-  return <Disclosure title={'限速设置 · ' + rateSummary(plan.effective_rate)} className="rounded-md border border-border">
+  return <Disclosure title={'限速设置 · ' + rateSummary(plan.effective_rate)} className="qz-plan-speed">
     <div className="space-y-2 p-2">
       <RateFields value={draft} onChange={setDraft} admin={plan.admin_rate} />
       <Button type="button" size="sm" disabled={saving} onClick={save}><Save aria-hidden="true" className="size-4" />保存限速</Button>
@@ -256,6 +272,124 @@ function InlineHelp({ label, children }: { label: string; children: ReactNode })
         </p>
       )}
     </>
+  )
+}
+
+function planTone(status: string) {
+  if (status === 'active') return 'emerald'
+  if (status === 'queued') return 'ocean'
+  return 'graphite'
+}
+
+function PlanCard({ plan: p, renewing, onToggleAutoRenew, reload }: {
+  plan: UserPlan
+  renewing: boolean
+  onToggleAutoRenew: (plan: UserPlan, next: boolean) => void | Promise<void>
+  reload: () => Promise<void>
+}) {
+  const pct =
+    p.traffic_limit > 0
+      ? Math.max(0, Math.min(100, (p.used / p.traffic_limit) * 100))
+      : 0
+  const tone = planTone(p.status)
+  const artId = 'qz-plan-art-' + useId().replace(/[^a-zA-Z0-9_-]/g, '')
+  const showSpeed = p.kind === 'plan' && p.status === 'active' && !!p.package_id && !!p.admin_rate
+  const showAutoRenew = p.can_manage_auto_renew ?? (p.kind === 'plan' && p.status === 'active')
+  return (
+    <div className="qz-plan-card">
+      <div className="qz-plan-surface" data-tone={tone}>
+        <svg className="qz-plan-art" viewBox="0 0 420 250" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+          <defs>
+            <radialGradient id={`${artId}-glow`} cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+              gradientTransform="translate(372 22) rotate(132) scale(170)">
+              <stop offset="0%" style={{ stopColor: 'var(--plan-aurora-1)' }} stopOpacity="0.34" />
+              <stop offset="100%" style={{ stopColor: 'var(--plan-aurora-1)' }} stopOpacity="0" />
+            </radialGradient>
+            <linearGradient id={`${artId}-ribbon`} x1="318" y1="-20" x2="246" y2="262" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" style={{ stopColor: 'var(--plan-aurora-1)' }} stopOpacity="0" />
+              <stop offset="34%" style={{ stopColor: 'var(--plan-aurora-1)' }} stopOpacity="0.52" />
+              <stop offset="72%" style={{ stopColor: 'var(--plan-aurora-2)' }} stopOpacity="0.2" />
+              <stop offset="100%" style={{ stopColor: 'var(--plan-aurora-2)' }} stopOpacity="0" />
+            </linearGradient>
+            <linearGradient id={`${artId}-sheen`} x1="430" y1="0" x2="270" y2="260" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" style={{ stopColor: 'var(--plan-aurora-1)' }} stopOpacity="0" />
+              <stop offset="48%" style={{ stopColor: 'var(--plan-aurora-1)' }} stopOpacity="0.78" />
+              <stop offset="100%" style={{ stopColor: 'var(--plan-aurora-2)' }} stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          <circle cx="372" cy="22" r="170" fill={`url(#${artId}-glow)`} />
+          <path d="M 448 10 C 370 54 342 86 374 118 C 414 158 392 212 286 268" stroke={`url(#${artId}-ribbon)`} strokeWidth="30" strokeLinecap="round" fill="none" opacity="0.55" />
+          <path d="M 322 -20 C 236 34 244 82 300 112 C 362 146 354 196 224 266" stroke={`url(#${artId}-ribbon)`} strokeWidth="46" strokeLinecap="round" fill="none" />
+          <path d="M 336 -24 C 250 36 258 84 314 114 C 374 146 366 198 238 262" stroke={`url(#${artId}-sheen)`} strokeWidth="1.3" strokeLinecap="round" fill="none" opacity="0.8" />
+          <path d="M 424 8 C 354 52 328 84 358 116 C 398 158 378 212 278 264" stroke={`url(#${artId}-sheen)`} strokeWidth="1.1" strokeLinecap="round" fill="none" opacity="0.65" />
+        </svg>
+        <div className="qz-plan-top">
+          <div className="qz-plan-brand">
+            <span className="qz-plan-brandmark"><Sailboat aria-hidden="true" className="size-3.5" /></span>
+            <span className="qz-plan-brandname">轻舟<small>QINGZHOU</small></span>
+          </div>
+          <span className="qz-plan-status">{planStatusLabel(p.status)}</span>
+        </div>
+        <div className="qz-plan-heading">
+          <div className="qz-plan-kicker">MEMBER PASS · 订阅套餐</div>
+          <h3 className="qz-plan-name" title={p.name}>{p.name}</h3>
+        </div>
+        <div className="qz-plan-flow">
+          <div className="qz-plan-flow-head">
+            <span className="qz-plan-label">流量使用</span>
+            <span className="qz-plan-amount tabular-nums">
+              已用 <strong>{formatBytes(p.used)}</strong> / {p.traffic_limit > 0 ? formatBytes(p.traffic_limit) : '不限'}
+            </span>
+          </div>
+          {p.traffic_limit > 0 && (
+            <div className="qz-plan-track" role="progressbar" aria-label={p.name + '已用流量'}
+              aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct * 100) / 100}
+              aria-valuetext={`已用 ${formatBytes(p.used)}，总额 ${formatBytes(p.traffic_limit)}`}>
+              <div className="qz-plan-track-fill" style={{ width: `${pct}%` }} />
+            </div>
+          )}
+        </div>
+        <dl className="qz-plan-meta">
+          <div>
+            <dt>最终到期</dt>
+            <dd>
+              {p.line_end_at ? formatDate(p.line_end_at) : p.status === 'queued' ? '尚未生效' : p.expiry_at ? formatDate(p.expiry_at) : '长期'}
+            </dd>
+            {p.line_queued ? <small>含 {p.line_queued} 份排队</small> : null}
+            {p.status === 'queued' && !!p.activate_by && <small>预计最迟 {formatDate(p.activate_by)} 生效</small>}
+          </div>
+          <div>
+            <dt>下次重置</dt>
+            <dd>{p.next_reset_at ? formatDate(p.next_reset_at) : '—'}</dd>
+          </div>
+        </dl>
+      </div>
+      {(showSpeed || showAutoRenew) && (
+        <div className="qz-plan-tray">
+          {showSpeed && <PlanSpeed plan={p} reload={reload} />}
+          {showAutoRenew && (
+            <div className="qz-plan-renew">
+              <div className="min-w-0 space-y-0.5">
+                <span className="qz-plan-renew-title">到期自动续费</span>
+                <p id={`renew-info-${p.id}`} className="qz-plan-renew-desc">
+                  {!p.auto_renew ? '已关闭，同一续期组不会自动扣款。'
+                    : p.auto_renew_retry ? '已到期，等待重试。余额不足等原因会导致续费失败，补足积分后可能自动扣款。'
+                    : '同一续期组最后一份到期后按当时价格扣除积分。扣款失败后将重试，可随时关闭。'}
+                </p>
+              </div>
+              <Switch
+                disabled={renewing}
+                checked={Boolean(p.auto_renew)}
+                onCheckedChange={(v) => onToggleAutoRenew(p, v)}
+                aria-label={`${p.name} 自动续费`}
+                aria-describedby={`renew-info-${p.id}`}
+                className="mt-0.5"
+              />
+            </div>
+          )}
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -300,6 +434,8 @@ export function UserSub() {
 
   const [showPass, setShowPass] = useState(false)
   const [showProxyPass, setShowProxyPass] = useState<Record<string, boolean>>({})
+  const [openProxy, setOpenProxy] = useState<Record<string, boolean>>({})
+  const proxyPanelPrefix = useId()
   const [qrDialogUrl, setQrDialogUrl] = useState('')
   const [qr, setQr] = useState<{ url: string; data?: string; error?: true } | null>(null)
   const [resetSubOpen, setResetSubOpen] = useState(false)
@@ -510,6 +646,12 @@ export function UserSub() {
     } catch (e: any) {
       toast.error(e?.message || '更新自动续费失败')
     } finally {setRenewing(ids=>ids.filter(i=>i!==plan.id))}
+  }
+
+  const toggleProxyDetails = (key: string) => {
+    const willOpen = !openProxy[key]
+    setOpenProxy(prev => ({ ...prev, [key]: willOpen }))
+    if (!willOpen) setShowProxyPass(prev => ({ ...prev, [key]: false }))
   }
 
   const handleResetSub = async () => {
@@ -838,74 +980,10 @@ export function UserSub() {
             }
           />
         ) : (
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {activePlans.map((p) => {
-              const pct =
-                p.traffic_limit > 0
-                  ? Math.max(0, Math.min(100, (p.used / p.traffic_limit) * 100))
-                  : 0
-              return (
-                <Card key={p.id} className="flex flex-col justify-between p-4">
-                  <div className="space-y-2.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="truncate text-sm font-semibold">{p.name}</div>
-                        <div className="mt-0.5 text-xs text-muted-foreground tabular-nums">
-                          已用 {formatBytes(p.used)} /{' '}
-                          {p.traffic_limit > 0 ? formatBytes(p.traffic_limit) : '不限'}
-                        </div>
-                      </div>
-                      <Badge variant={p.status === 'active' ? 'ok' : 'warn'}>
-                        {planStatusLabel(p.status)}
-                      </Badge>
-                    </div>
-                    {p.traffic_limit > 0 && <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted" role="progressbar"
-                      aria-label={p.name + '已用流量'} aria-valuemin={0} aria-valuemax={100}
-                      aria-valuenow={Math.round(pct * 100) / 100} aria-valuetext={`已用 ${formatBytes(p.used)}，总额 ${formatBytes(p.traffic_limit)}`}>
-                      <div className="h-full rounded-full bg-primary" style={{ width: `${pct}%` }} />
-                    </div>}
-                    <dl className="grid grid-cols-2 gap-2 text-xs">
-                      <div>
-                        <dt className="text-muted-foreground">最终到期</dt>
-                        <dd className="font-medium tabular-nums">
-                          {p.line_end_at ? formatDate(p.line_end_at) : p.status==='queued' ? '尚未生效' : p.expiry_at ? formatDate(p.expiry_at) : '长期'}
-                        </dd>
-                        {p.line_queued ? <small className="text-muted-foreground">含 {p.line_queued} 份排队</small> : null}
-                        {p.status==='queued'&&!!p.activate_by&&<small className="text-muted-foreground">预计最迟 {formatDate(p.activate_by)} 生效</small>}
-                      </div>
-                      <div>
-                        <dt className="text-muted-foreground">下次重置</dt>
-                        <dd className="font-medium tabular-nums">
-                          {p.next_reset_at ? formatDate(p.next_reset_at) : '—'}
-                        </dd>
-                      </div>
-                    </dl>
-                    {p.kind === 'plan' && p.status === 'active' && !!p.package_id && p.admin_rate &&
-                      <PlanSpeed plan={p} reload={load} />}
-                  </div>
-
-                  {(p.can_manage_auto_renew ?? (p.kind === 'plan' && p.status === 'active')) && (
-                    <div className="mt-3 flex items-center justify-between border-t border-border pt-3 text-xs">
-                      <div className="min-w-0 space-y-1 pr-3 text-muted-foreground">
-                        <span className="font-medium text-foreground">到期自动续费</span>
-                        <p id={`renew-info-${p.id}`}>
-                          {!p.auto_renew ? '已关闭，同一续期组不会自动扣款。'
-                            : p.auto_renew_retry ? '已到期，等待重试。余额不足等原因会导致续费失败，补足积分后可能自动扣款。'
-                            : '同一续期组最后一份到期后按当时价格扣除积分。扣款失败后将重试，可随时关闭。'}
-                        </p>
-                      </div>
-                      <Switch
-                        disabled={renewing.includes(p.id)}
-                        checked={Boolean(p.auto_renew)}
-                        onCheckedChange={(v) => toggleAutoRenew(p, v)}
-                        aria-label={`${p.name} 自动续费`}
-                        aria-describedby={`renew-info-${p.id}`}
-                      />
-                    </div>
-                  )}
-                </Card>
-              )
-            })}
+          <div className="grid grid-cols-1 gap-x-4 gap-y-5 md:grid-cols-2 xl:grid-cols-3 2xl:gap-x-5">
+            {activePlans.map((p) => (
+              <PlanCard key={p.id} plan={p} renewing={renewing.includes(p.id)} onToggleAutoRenew={toggleAutoRenew} reload={load} />
+            ))}
           </div>
         )}
       </section>
@@ -981,104 +1059,158 @@ export function UserSub() {
             </div>
 
             {proxies.length > 0 && (
-              <div className="space-y-2 border-t border-border pt-3">
-                <div className="text-[11px] font-medium text-muted-foreground">
-                  HTTP / HTTPS / SOCKS5 混合代理 ({proxies.length})
-                </div>
-                <div className="grid items-start gap-2 lg:grid-cols-2">
-                  {proxies.map((px) => {
-                    const scheme = px.tls ? 'https' : 'http'
-                    const authPart = px.username ? `${encodeURIComponent(px.username)}:${encodeURIComponent(px.password)}@` : ''
-                    const host = px.host.includes(':')&&!px.host.startsWith('[')?`[${px.host}]`:px.host
-                    const httpUrl = `${scheme}://${authPart}${host}:${px.port}`
-                    const socksUrl = `socks5://${authPart}${host}:${px.port}`
-                    const key = `${px.tag}-${px.bucket_id}-${host}-${px.port}`
-                    const visible = Boolean(showProxyPass[key])
-                    const tlsFields: Array<[string, string | undefined]> = px.tls ? [
-                      ['服务器名称（SNI）', px.sni],
-                      ['证书域名', px.cert_domain],
-                      ['证书名称', px.cert_names?.join('、')],
-                      ['证书 SHA-256 指纹', px.sha256],
-                    ] : []
-                    const copyFields: Array<[string, string | undefined]> = [
-                      ['服务器地址', px.host], ['端口', String(px.port)], ...tlsFields,
-                    ]
-                    const planAccount = px.plan ?? (!px.account && px.bucket_id > 0 ? px : null)
-                    const planBucket = px.plan?.bucket_id ?? px.bucket_id
-                    return (
-                      <div key={key} className="min-w-0 space-y-2 rounded-md border border-border bg-muted/25 p-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate font-medium">{px.tag}</span>
-                          <Badge variant="outline">{px.tls ? 'HTTPS' : 'HTTP/SOCKS5'}</Badge>
-                        </div>
-                        <div className="break-all text-[11px] text-muted-foreground tabular-nums">
-                          {px.host}:{px.port} · {px.username} / {visible ? px.password : '••••••'}
-                        </div>
-                        <dl className="space-y-1 text-xs">
-                          {copyFields.map(([label, value]) => value && <div key={label} className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                            <dt className="text-muted-foreground">{label}</dt>
-                            <dd className="min-w-0 flex-1 break-all">{value}</dd>
-                            <dd><Button type="button" variant="ghost" size="icon" aria-label={`复制${label} · ${px.tag}`}
-                              title={`复制${label}`} onClick={() => doCopy(value, label)}>
-                              <Copy aria-hidden="true" className="size-4" />
-                            </Button></dd>
-                          </div>)}
-                        </dl>
-                        {px.tls && px.host_mismatch && <p className="text-xs text-[var(--status-warn)]">服务器地址与证书名称不匹配，请向管理员确认正确的连接地址。</p>}
-                        {px.tls && px.self_signed && (
-                          <div className="flex items-center gap-1 text-[11px] text-[var(--status-warn)]">
-                            <ShieldAlert className="h-3 w-3 shrink-0" /> 使用自签证书。请先向管理员核对证书指纹。
+              <div className="space-y-3 border-t border-border pt-4">
+                <div className="overflow-hidden rounded-[var(--work-card-radius)] border border-border bg-card shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+                  <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/20 px-4 py-2.5">
+                    <div className="flex items-center gap-2 text-[11px] font-semibold tracking-wide text-muted-foreground">
+                      <Waypoints aria-hidden="true" className="size-3.5" />
+                      混合代理线路
+                      <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-muted-foreground">{proxies.length}</span>
+                    </div>
+                    <span className="hidden items-center gap-1 text-[11px] text-muted-foreground/80 sm:inline-flex">
+                      展开右侧箭头查看凭据与证书
+                      <ChevronDown aria-hidden="true" className="size-3" />
+                    </span>
+                  </div>
+                  <div className="divide-y divide-border/70">
+                    {proxies.map((px, index) => {
+                      const scheme = px.tls ? 'https' : 'http'
+                      const authPart = px.username ? `${encodeURIComponent(px.username)}:${encodeURIComponent(px.password)}@` : ''
+                      const host = px.host.includes(':')&&!px.host.startsWith('[')?`[${px.host}]`:px.host
+                      const httpUrl = `${scheme}://${authPart}${host}:${px.port}`
+                      const socksUrl = `socks5://${authPart}${host}:${px.port}`
+                      const key = `${px.tag}-${px.bucket_id}-${host}-${px.port}`
+                      const visible = Boolean(showProxyPass[key])
+                      const expanded = Boolean(openProxy[key])
+                      const panelId = `${proxyPanelPrefix}-${index}`
+                      const hasWarning = px.tls && (px.host_mismatch || px.self_signed)
+                      const tlsFields: Array<[string, string | undefined]> = px.tls ? [
+                        ['服务器名称（SNI）', px.sni],
+                        ['证书域名', px.cert_domain],
+                        ['证书名称', px.cert_names?.join('、')],
+                        ['证书 SHA-256 指纹', px.sha256],
+                      ] : []
+                      const copyFields: Array<[string, string | undefined]> = [
+                        ['服务器地址', px.host], ['端口', String(px.port)], ...tlsFields,
+                      ]
+                      const planAccount = px.plan ?? (!px.account && px.bucket_id > 0 ? px : null)
+                      const planBucket = px.plan?.bucket_id ?? px.bucket_id
+                      return (
+                        <article key={key} className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2.5 px-3.5 py-3 transition-colors duration-200 hover:bg-muted/20 sm:gap-x-3 sm:px-4">
+                            <div className={`flex size-9 shrink-0 items-center justify-center rounded-xl ring-1 ring-inset sm:size-10 ${px.tls ? 'bg-primary/10 text-primary ring-primary/15' : 'bg-muted text-muted-foreground ring-border'}`}>
+                              {px.tls ? <LockKeyhole aria-hidden="true" className="size-[18px]" /> : <Waypoints aria-hidden="true" className="size-[18px]" />}
+                            </div>
+                            <div className="min-w-0 flex-1 basis-40 sm:basis-64">
+                              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                                <h4 className="min-w-0 break-words text-[13.5px] font-semibold leading-5 tracking-tight text-foreground">{px.tag}</h4>
+                                <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold leading-4 tracking-wide ${px.tls ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground'}`}>
+                                  {px.tls ? 'HTTPS' : 'HTTP/SOCKS5'}
+                                </span>
+                                {hasWarning && (
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold leading-4 text-[var(--status-warn)]">
+                                    <ShieldAlert aria-hidden="true" className="size-3" /> 证书需核对
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-1 flex min-w-0 items-baseline gap-0.5 font-mono text-[11px] leading-4 text-muted-foreground sm:text-[11.5px]">
+                                <span className="min-w-0 break-all text-foreground/75">{px.host}</span>
+                                <span className="shrink-0 text-muted-foreground/60">:</span>
+                                <span className="shrink-0 tabular-nums text-foreground/75">{px.port}</span>
+                              </div>
+                            </div>
+                            <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                              <Button variant="secondary" size="sm" className="h-8 gap-1.5 bg-muted/70 px-2.5 text-[11.5px] font-medium text-foreground hover:bg-primary/10 hover:text-primary" onClick={() => doCopy(httpUrl, `${px.tag} ${scheme.toUpperCase()} 地址`)}>
+                                <Copy aria-hidden="true" className="size-3.5" /> 复制 {scheme.toUpperCase()}
+                              </Button>
+                              {!px.tls && (
+                                <Button variant="ghost" size="sm" className="h-8 gap-1.5 px-2.5 text-[11.5px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground" onClick={() => doCopy(socksUrl, `${px.tag} SOCKS5 地址`)}>
+                                  <Copy aria-hidden="true" className="size-3.5" /> 复制 SOCKS5
+                                </Button>
+                              )}
+                              <Button type="button" variant="ghost" size="icon" aria-expanded={expanded} aria-controls={panelId}
+                                aria-label={expanded ? `收起 ${px.tag} 的连接详情` : `展开 ${px.tag} 的连接详情`}
+                                title={expanded ? '收起详情' : '展开详情'} onClick={() => toggleProxyDetails(key)}
+                                className={`ml-1 size-8 shrink-0 text-muted-foreground transition-colors hover:bg-primary/10 hover:text-primary ${expanded ? 'bg-primary/10 text-primary' : ''}`}>
+                                <ChevronDown aria-hidden="true" className={`size-4 transition-transform duration-200 motion-reduce:transition-none ${expanded ? 'rotate-180' : ''}`} />
+                              </Button>
+                            </div>
                           </div>
-                        )}
-                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            title={visible ? '隐藏密码' : '显示密码'}
-                            aria-pressed={visible}
-                            disabled={!px.password}
-                            onClick={() => setShowProxyPass((prev) => ({ ...prev, [key]: !prev[key] }))}
-                          >
-                            {visible ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-                            {visible ? '隐藏密码' : '显示密码'}
-                          </Button>
-                          <Button variant="outline" size="sm" onClick={() => doCopy(httpUrl, `${px.tag} ${scheme.toUpperCase()} 地址`)}>
-                            <Copy aria-hidden="true" className="size-4" /> 复制 {scheme.toUpperCase()}
-                          </Button>
-                          {!px.tls && (
-                            <Button variant="outline" size="sm" onClick={() => doCopy(socksUrl, `${px.tag} SOCKS5 地址`)}>
-                              <Copy aria-hidden="true" className="size-4" /> 复制 SOCKS5
-                            </Button>
+                          {expanded && (
+                            <div id={panelId} className="qz-proxy-reveal border-t border-border/60 bg-muted/25 px-3.5 pb-4 pt-3.5 sm:px-4">
+                              <div className="space-y-3.5">
+                                {hasWarning && (
+                                  <div className="space-y-1 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3.5 py-2.5 text-xs leading-5 text-[var(--status-warn)]">
+                                    {px.host_mismatch && <p className="flex items-start gap-1.5"><ShieldAlert aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" /><span>服务器地址与证书名称不匹配，请向管理员确认正确的连接地址。</span></p>}
+                                    {px.self_signed && <p className="flex items-start gap-1.5"><ShieldAlert aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" /><span>使用自签证书。请先向管理员核对证书指纹。</span></p>}
+                                  </div>
+                                )}
+                                <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-border/60 bg-card/85 px-3.5 py-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+                                  <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs">
+                                    <span className="shrink-0 text-[11px] font-medium text-muted-foreground">账号</span>
+                                    <code className="min-w-0 break-all font-mono text-[12px] font-medium text-foreground">{px.username || '—'}</code>
+                                  </div>
+                                  <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                                    <span className="shrink-0 text-[11px] font-medium text-muted-foreground">密码</span>
+                                    <code className="min-w-0 break-all font-mono text-[12px] font-medium text-foreground">{visible ? px.password : '••••••••••••'}</code>
+                                    <Button type="button" variant="ghost" size="sm" title={visible ? '隐藏密码' : '显示密码'} aria-pressed={visible} disabled={!px.password}
+                                      onClick={() => setShowProxyPass((prev) => ({ ...prev, [key]: !prev[key] }))}
+                                      className="h-7 px-2 text-[11px] text-muted-foreground hover:bg-primary/10 hover:text-primary">
+                                      {visible ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                                      {visible ? '隐藏密码' : '显示密码'}
+                                    </Button>
+                                  </div>
+                                </div>
+                                <dl className="grid min-w-0 grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2 xl:grid-cols-12">
+                                  {copyFields.map(([label, value]) => value && (
+                                    <div key={label} className={`min-w-0 ${proxyFieldClass(label, px.tls)}`}>
+                                      <dt className="text-[11px] font-medium leading-4 text-muted-foreground">{label}</dt>
+                                      <dd className="mt-0.5 flex min-w-0 items-start gap-1">
+                                        <code className="min-w-0 flex-1 break-all font-mono text-[12px] leading-5 text-foreground">{value}</code>
+                                        <Button type="button" variant="ghost" size="icon" aria-label={`复制${label} · ${px.tag}`}
+                                          title={`复制${label}`} onClick={() => doCopy(value, label)}
+                                          className="-my-1.5 -mr-2 size-8 shrink-0 text-muted-foreground hover:bg-primary/10 hover:text-primary">
+                                          <Copy aria-hidden="true" className="size-3.5" />
+                                        </Button>
+                                      </dd>
+                                    </div>
+                                  ))}
+                                </dl>
+                                {planAccount && planBucket > 0 && (
+                                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/85 px-3.5 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+                                    <div className="min-w-0 space-y-1 text-xs">
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        {px.plan?.name && <span className="break-all text-xs font-semibold text-foreground">{px.plan.name}</span>}
+                                        {planAccount.expired && <Badge variant="warn">已过期</Badge>}
+                                        {planAccount.username && <span className="text-[11px] text-muted-foreground">有效期：{planAccount.expires_at ? formatDate(planAccount.expires_at) : '长期'}</span>}
+                                      </div>
+                                      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-[11px] text-muted-foreground">
+                                        <span>套餐账号</span>
+                                        <code className="min-w-0 break-all font-mono text-xs font-medium text-foreground">{planAccount.username || '未设置'}</code>
+                                      </div>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <Button variant="outline" size="sm" title="复制套餐代理账号" aria-label={`复制套餐代理账号 ${px.tag}`}
+                                        disabled={!planAccount.username} onClick={() => doCopy(planAccount.username || '', '套餐代理账号')}>
+                                        <Copy aria-hidden="true" className="size-3.5" /> 复制账号
+                                      </Button>
+                                      <Button variant="outline" size="sm" onClick={() => setEditProxy(proxyDraft(planAccount, px.plan?.name || '本份套餐', planBucket))}>
+                                        <Pencil aria-hidden="true" className="size-3.5" /> 编辑套餐代理账号
+                                      </Button>
+                                      {planAccount.password && <Button variant="ghost" size="sm" title="复制套餐代理密码"
+                                        aria-label={`复制套餐代理密码 ${px.tag}`} onClick={() => doCopy(planAccount.password || '', '套餐代理密码')}>
+                                        <Copy aria-hidden="true" className="size-3.5" /> 复制密码
+                                      </Button>}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
                           )}
-                        </div>
-                        {planAccount && planBucket > 0 && <Disclosure title="套餐代理账号详情" className="rounded-md border border-border">
-                          <div className="space-y-2 px-3 pb-2">
-                            <div className="flex flex-wrap items-center gap-2">
-                              {px.plan?.name && <span className="break-all font-medium">{px.plan.name}</span>}
-                              {planAccount.expired && <Badge variant="warn">已过期</Badge>}
-                              {planAccount.username && <span className="text-xs text-muted-foreground">有效期：{planAccount.expires_at ? formatDate(planAccount.expires_at) : '长期'}</span>}
-                            </div>
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="min-w-0 break-all">账号：{planAccount.username || '未设置'}</span>
-                              <Button variant="outline" size="sm" title="复制套餐代理账号" aria-label={`复制套餐代理账号 ${px.tag}`}
-                                disabled={!planAccount.username} onClick={() => doCopy(planAccount.username || '', '套餐代理账号')}>
-                                <Copy aria-hidden="true" className="size-4" /> 复制账号
-                              </Button>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <Button variant="outline" size="sm" onClick={() => setEditProxy(proxyDraft(planAccount, px.plan?.name || '本份套餐', planBucket))}>
-                                <Pencil aria-hidden="true" className="size-4" /> 编辑套餐代理账号
-                              </Button>
-                              {planAccount.password && <Button variant="ghost" size="sm" title="复制套餐代理密码"
-                                aria-label={`复制套餐代理密码 ${px.tag}`} onClick={() => doCopy(planAccount.password || '', '套餐代理密码')}>
-                                <Copy aria-hidden="true" className="size-4" /> 复制密码
-                              </Button>}
-                            </div>
-                          </div>
-                        </Disclosure>}
-                      </div>
-                    )
-                  })}
+                        </article>
+                      )
+                    })}
+                  </div>
                 </div>
               </div>
             )}
