@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"net/mail"
@@ -417,6 +419,20 @@ func (a *API) handleUserOAuth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// No request values or underlying errors may enter this diagnostic. The trace
+// is independent of the browser proof and the provider's state and code.
+func oauthCallbackTrace(w http.ResponseWriter, reason string) {
+	if os.Getenv("QZ_OAUTH_DIAGNOSTICS") != "1" {
+		return
+	}
+	trace, err := idgen.RandHex(12)
+	if err != nil {
+		return
+	}
+	w.Header().Set("X-QZ-Login-Trace", trace)
+	log.Printf("oauth callback failed trace=%s reason=%s", trace, reason)
+}
+
 func (a *API) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
@@ -428,9 +444,13 @@ func (a *API) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	u, _ := url.Parse(c.RedirectURL)
 	dest := u.Scheme + "://" + u.Host + "/#/oauth2/callback"
 	finish := func(code string) { http.Redirect(w, r, dest+"?error="+code, http.StatusSeeOther) }
+	stateFailure := func(reason string) {
+		oauthCallbackTrace(w, reason)
+		finish("state")
+	}
 	raw := r.URL.Query().Get("state")
 	if len(raw) != 43 {
-		finish("state")
+		stateFailure("invalid_request")
 		return
 	}
 	secure := a.isHTTPS(r)
@@ -448,13 +468,28 @@ func (a *API) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, http.ErrNoCookie) {
 		cookie, err = r.Cookie(oauthCookiePlain)
 	}
-	if err != nil || len(cookie.Value) != 43 {
-		finish("state")
+	if err != nil {
+		stateFailure("missing_cookie")
+		return
+	}
+	if len(cookie.Value) != 43 {
+		stateFailure("invalid_cookie")
 		return
 	}
 	state, err := a.st.ConsumeOAuthState(r.Context(), oauthHash(raw), oauthHash(cookie.Value))
-	if err != nil || state.ConfigHash != c.hash() {
-		finish("state")
+	if err != nil {
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			stateFailure("unmatched_or_consumed")
+		case errors.Is(err, store.ErrOAuthVerifierUnavailable):
+			stateFailure("verifier_unavailable")
+		default:
+			stateFailure("storage_unavailable")
+		}
+		return
+	}
+	if state.ConfigHash != c.hash() {
+		stateFailure("config_changed")
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: cookie.Name, Value: "", Path: "/", HttpOnly: true, Secure: strings.HasPrefix(cookie.Name, "__Host-"), SameSite: http.SameSiteLaxMode, MaxAge: -1})
@@ -464,7 +499,7 @@ func (a *API) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	code := r.URL.Query().Get("code")
 	if code == "" || len(code) > 4096 {
-		finish("state")
+		stateFailure("invalid_code")
 		return
 	}
 	if !a.oauthSlot(r.Context()) {
@@ -547,7 +582,7 @@ func (a *API) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	// An administrator may have disabled signup during provider I/O.
 	live, err := a.oauthConfig()
 	if err != nil || live.validate() != nil || live.hash() != state.ConfigHash {
-		finish("state")
+		stateFailure("config_changed_during_exchange")
 		return
 	}
 	var nu *store.NewUser

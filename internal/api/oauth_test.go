@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -8,11 +9,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -807,5 +810,49 @@ func TestEmailChangeViaOAuth(t *testing.T) {
 				t.Fatal("unexpected rebind result", mode, count, result.Header().Get("Location"))
 			}
 		})
+	}
+}
+
+func TestOAuthCallbackDiagnostics(t *testing.T) {
+	f := newOAuthFixture(t)
+	state, cookie := f.start(t)
+	t.Setenv("QZ_OAUTH_DIAGNOSTICS", "")
+	if f.callback(state).Header().Get("X-QZ-Login-Trace") != "" {
+		t.Fatal("unexpected trace with diagnostics off")
+	}
+	t.Setenv("QZ_OAUTH_DIAGNOSTICS", "1")
+	prev := log.Writer()
+	var output bytes.Buffer
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	seen := map[string]bool{}
+	check := func(w *httptest.ResponseRecorder, reason string) {
+		t.Helper()
+		trace := w.Header().Get("X-QZ-Login-Trace")
+		if !regexp.MustCompile("^[0-9a-f]{24}$").MatchString(trace) || seen[trace] {
+			t.Fatal("trace must be opaque and unique")
+		}
+		seen[trace] = true
+		if w.Code != http.StatusSeeOther || !strings.HasSuffix(w.Header().Get("Location"), "?error=state") ||
+			!strings.HasSuffix(output.String(), "trace="+trace+" reason="+reason+"\n") {
+			t.Fatalf("unexpected failure classification for %s", reason)
+		}
+		for _, v := range []string{state, cookie.Value, cookie.Name, f.c.ClientSecret, "single-use-code", f.c.RedirectURL} {
+			if v != "" && strings.Contains(output.String(), v) {
+				t.Fatal("sensitive value in diagnostics")
+			}
+		}
+		output.Reset()
+	}
+	check(f.callback(state), "missing_cookie")
+	wrong := *cookie
+	wrong.Value = strings.Repeat("x", 43)
+	check(f.callback(state, &wrong), "unmatched_or_consumed")
+	f.c.Name = "changed"
+	f.save(t)
+	check(f.callback(state, cookie), "config_changed")
+	check(f.callback(state, cookie), "unmatched_or_consumed")
+	if f.exchanges != 0 {
+		t.Fatal("invalid attempt reached provider")
 	}
 }
