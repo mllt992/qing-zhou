@@ -12,12 +12,12 @@ vi.mock('qrcode', () => ({ default: { toDataURL: m.qr } }))
 const base = 'https://fixture.invalid/sub/not-live-fixture'
 const clash = base + '?profile=proxy-all&format=clash'
 const base64 = base + '?format=base64'
-function open(historyCount = 0, extended = false, plan = {}) {
+function open(historyCount = 0, extended = false, plan = {}, credsResetEnabled = true) {
   m.qr.mockResolvedValue('data:image/png;base64,fixture-only')
   m.copy.mockResolvedValue(true)
   m.get.mockImplementation(async (path: string) => {
     if (path === '/api/user/subscription') return {
-      url: base, formats: { default: base, base64 }, creds_reset_enabled: true,
+      url: base, formats: { default: base, base64 }, creds_reset_enabled: credsResetEnabled,
       profiles: {
         cn_direct: { url: base + '?profile=cn-direct', formats: { base64 } },
         proxy_all: { url: base + '?profile=proxy-all', formats: { clash, base64 } },
@@ -111,6 +111,38 @@ it('历史套餐在独立抽屉分页，不把过长历史列表挂到正在使�
   fireEvent.click(drawer.getByRole('button',{name:'关闭抽屉'}))
   await waitFor(() => expect(trigger).toHaveFocus())
   expect(screen.queryByText('历史计划 25')).not.toBeInTheDocument()
+})
+
+it('重置订阅地址和节点凭据前后都有可展开的问号说明', async () => {
+  open()
+  const subHelp = await screen.findByRole('button', { name: '重置订阅地址说明' })
+  expect(subHelp).toHaveAttribute('aria-expanded', 'false')
+  expect(screen.queryByRole('note')).not.toBeInTheDocument()
+  fireEvent.click(subHelp)
+  expect(subHelp).toHaveAttribute('aria-expanded', 'true')
+  const note = screen.getByRole('note')
+  expect(note).toHaveTextContent('只作废当前账号已有的订阅链接')
+  expect(note).toHaveTextContent('已下载到客户端的节点配置和节点凭据仍然有效')
+  expect(note).toHaveTextContent('再操作「重置节点凭据」')
+  fireEvent.keyDown(window, { key: 'Escape' })
+  expect(subHelp).toHaveAttribute('aria-expanded', 'false')
+  expect(screen.queryByRole('note')).not.toBeInTheDocument()
+
+  const credsHelp = screen.getByRole('button', { name: '重置节点凭据说明' })
+  fireEvent.click(credsHelp)
+  expect(screen.getByRole('note')).toHaveTextContent('30 天内只能重置一次')
+})
+
+it('未开启自助重置节点凭据时，问号说明引导联系管理员', async () => {
+  open(0, false, {}, false)
+  expect(await screen.findByRole('button', { name: '重置订阅地址说明' })).toBeVisible()
+  expect(screen.queryByRole('button', { name: '重置节点凭据' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: '重置节点凭据说明' })).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '重置订阅地址说明' }))
+  const note = screen.getByRole('note')
+  expect(note).toHaveTextContent('节点凭据仍然有效')
+  expect(note).toHaveTextContent('未开启用户自助「重置节点凭据」')
+  expect(note).toHaveTextContent('请联系管理员处理')
 })
 
 it('TLS details can be copied individually and proxy edit needs an explicit expiry selection', async () => {

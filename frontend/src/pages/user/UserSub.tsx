@@ -13,6 +13,7 @@ import {
   EyeOff,
   FileCode2,
   GitBranch,
+  HelpCircle,
   History,
   Save,
   KeyRound,
@@ -225,6 +226,37 @@ function PlanSpeed({ plan, reload }: { plan: UserPlan; reload: () => Promise<voi
       <Button type="button" size="sm" disabled={saving} onClick={save}><Save aria-hidden="true" className="size-4" />保存限速</Button>
     </div>
   </Disclosure>
+}
+
+function InlineHelp({ label, children }: { label: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  const id = useId()
+  useEffect(() => {
+    if (!open) return
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false) }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open])
+  return (
+    <>
+      <button
+        type="button"
+        className="inline-flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        aria-label={label}
+        aria-expanded={open}
+        aria-controls={id}
+        title={label}
+        onClick={() => setOpen(value => !value)}
+      >
+        <HelpCircle aria-hidden="true" className="size-4" />
+      </button>
+      {open && (
+        <p id={id} role="note" className="basis-full rounded-md border border-border bg-muted/40 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+          {children}
+        </p>
+      )}
+    </>
+  )
 }
 
 export function UserSub() {
@@ -729,13 +761,21 @@ export function UserSub() {
 
             <div className="flex flex-wrap items-center justify-start gap-2 border-t border-border pt-3">
               {sub?.creds_reset_enabled && (
-                <Button variant="outline" size="sm" onClick={() => setResetCredsOpen(true)}>
-                  <KeyRound className="h-3.5 w-3.5" /> 重置节点凭据
-                </Button>
+                <>
+                  <Button variant="outline" size="sm" onClick={() => setResetCredsOpen(true)}>
+                    <KeyRound className="h-3.5 w-3.5" /> 重置节点凭据
+                  </Button>
+                  <InlineHelp label="重置节点凭据说明">
+                    「重置节点凭据」会更换本账号的节点登录凭据，已下载的旧客户端将停止连接，需要重新导入订阅；操作后需等待节点配置同步，且 30 天内只能重置一次。
+                  </InlineHelp>
+                </>
               )}
               <Button variant="outline" size="sm" onClick={() => setResetSubOpen(true)}>
                 <RotateCcw className="h-3.5 w-3.5" /> 重置订阅地址
               </Button>
+              <InlineHelp label="重置订阅地址说明">
+                {`「重置订阅地址」只作废当前账号已有的订阅链接，客户端需要重新导入或生成新地址。已下载到客户端的节点配置和节点凭据仍然有效；${sub?.creds_reset_enabled ? '如需让旧节点凭据也立即失效，请再操作「重置节点凭据」。' : '当前站点未开启用户自助「重置节点凭据」，如需让旧节点凭据失效，请联系管理员处理。'}`}
+              </InlineHelp>
             </div>
           </> : sectionErrors.sub ? (
             <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/30 p-3 text-xs">
