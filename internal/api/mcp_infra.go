@@ -281,7 +281,7 @@ func (a *API) registerMCPInfraTools(srv *mcp.Server) {
 	// 7. upgrade_server_singbox
 	addMCPTool(a, srv, &mcp.Tool{
 		Name:        "upgrade_server_singbox",
-		Description: "异步触发指定节点（server_id=0 为本机）重装/升级为轻舟发布的 sing-box 构建（含 with_v2ray_api）。",
+		Description: "异步触发指定节点（server_id=0 为本机）重装/升级为轻舟发布的限速内核（含 with_v2ray_api 与 qz_bandwidth）。",
 	}, "mcp:servers", func(_ context.Context, _ mcpAuthInfo, in mcpServerIDIn) (any, error) {
 		id := in.ServerID
 		if id == store.LocalNodeID {
@@ -292,9 +292,6 @@ func (a *API) registerMCPInfraTools(srv *mcp.Server) {
 				return nil, errLinuxOnly
 			}
 		} else if err := a.checkRemoteUpgradable(id); err != nil {
-			return nil, err
-		}
-		if err := a.checkBandwidthDowngrade(id); err != nil {
 			return nil, err
 		}
 		if !a.claimUpgrade(id) {

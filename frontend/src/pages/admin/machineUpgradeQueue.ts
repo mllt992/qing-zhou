@@ -11,6 +11,17 @@ export function compareCoreRelease(version?: string, release?: string): -1 | 0 |
   return 0
 }
 
+// A different build marker on the same upstream version is still a different
+// kernel: the standard core and the bandwidth-enabled release share 1.14.11,
+// but only the exact target build has the qz_bandwidth extension.
+export function coreNeedsUpgrade(version?: string, release?: string): boolean {
+  const cmp = compareCoreRelease(version, release)
+  if (cmp === null) return false
+  const normalize = (v?: string) => v?.trim().replace(/^v/, '')
+  if (cmp !== 0) return cmp < 0
+  return normalize(version) !== normalize(release)
+}
+
 export async function runMachineUpgrades<T extends UpgradeTarget>(options: {
   rows: T[]; signal: AbortSignal
   read: () => Promise<ReadonlyMap<number, UpgradeJob>>

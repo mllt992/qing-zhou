@@ -201,9 +201,12 @@ jobs:
       # a node reinstall does not silently lose protocol support relative to
       # upstream's own linux build.
       #
-      # Shared with CI: official sing-box 1.14.11 plus the qing-zhou Trojan
-      # handshake patch. Vision and the WS/HTTPUpgrade buffer fix are already
-      # in that upstream tag. The binary is not an official sing-box release.
+      # Official sing-box 1.14.11 plus the qing-zhou Trojan handshake patch and
+      # the bandwidth-limit extension. Vision and the WS/HTTPUpgrade buffer fix
+      # are already in that upstream tag. The binary is not an official
+      # sing-box release. The managed node upgrade installs this exact build
+      # from the release assets, so every published sing-box-linux-* asset must
+      # be the bandwidth-enabled kernel (sbver.BandwidthVersion).
       # sing-box 1.14.11 requires Go 1.26. The panel binaries above were built
       # with Go 1.25.14; switch only for the node core and the tests that
       # compile it. Upstream CI uses 1.26.12.
@@ -224,8 +227,11 @@ jobs:
         env:
           QZ_TRANSPORT_STRESS_ROUNDS: "100"
         run: bash scripts/test-transport-buffer.sh --check-baseline
-      - name: Build sing-box with reviewed Vision, transport repair and v2ray_api
-        run: bash scripts/build-singbox.sh --output-dir "$GITHUB_WORKSPACE/out" --arch amd64,arm64
+      - name: Build sing-box with reviewed Vision, transport repair, v2ray_api and bandwidth limits
+        run: bash scripts/build-singbox.sh --bandwidth --output-dir "$GITHUB_WORKSPACE/out" --arch amd64,arm64
+
+      - name: Verify bandwidth extension in the published node core
+        run: python3 scripts/test-plan-bandwidth.py "$GITHUB_WORKSPACE/out/sing-box-linux-amd64"
 
       # Check exactly the metering-enabled binary that will be published, against
       # the panel's generated server configuration (including v2ray_api).

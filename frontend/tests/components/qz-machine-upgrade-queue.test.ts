@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { compareCoreRelease, runMachineUpgrades, type UpgradeJob } from '@/pages/admin/machineUpgradeQueue'
+import { compareCoreRelease, coreNeedsUpgrade, runMachineUpgrades, type UpgradeJob } from '@/pages/admin/machineUpgradeQueue'
 
 describe('scoped machine upgrades',()=>{
   it('compares known release numbers separately from compatibility and does not order build metadata',()=>{
@@ -7,6 +7,9 @@ describe('scoped machine upgrades',()=>{
     expect(compareCoreRelease('1.14.10','1.14.10+qz-trojan.hash')).toBe(0)
     expect(compareCoreRelease('1.14.10-rc.1','1.14.10')).toBeNull()
     expect(compareCoreRelease(undefined,'1.14.10')).toBeNull()
+    expect(coreNeedsUpgrade('1.14.11+qz-trojan.b85be9da','1.14.11+qz-trojan.b85be9da-bw.8ed0c18a')).toBe(true)
+    expect(coreNeedsUpgrade('1.14.11+qz-trojan.b85be9da-bw.8ed0c18a','1.14.11+qz-trojan.b85be9da-bw.8ed0c18a')).toBe(false)
+    expect(coreNeedsUpgrade('1.15.0+qz-custom','1.14.11+qz-trojan.b85be9da-bw.8ed0c18a')).toBe(false)
   })
   it('waits for changed completion timestamp before it starts another selected server',async()=>{
     const events:string[]=[]

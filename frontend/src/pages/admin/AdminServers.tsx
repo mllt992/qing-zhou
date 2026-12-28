@@ -51,7 +51,7 @@ import { MachineTrafficHistory } from './MachineTrafficHistory'
 import { ServerCycleTraffic } from './ServerCycleTraffic'
 import { safeMachineFailure } from './machineFailure'
 
-import { compareCoreRelease, runMachineUpgrades, type UpgradeJob, type UpgradeState } from './machineUpgradeQueue'
+import { compareCoreRelease, coreNeedsUpgrade, runMachineUpgrades, type UpgradeJob, type UpgradeState } from './machineUpgradeQueue'
 
 type MachineUpdateKind = 'core' | 'probe'
 const updateTypeLabel = { core: 'sing-box 内核', probe: '资源探针' }
@@ -569,7 +569,7 @@ export function AdminServers() {
   const probeEnabledCount = servers.filter((s) => s.probe_enabled).length
 
   const coreEligible = (server: ServerItem, version?: NodeVersion, release?: string) =>
-    server.enabled !== false && server.status === 'online' && version?.upgradable === true && !version.error && !!version.checked_at && compareCoreRelease(version.version,release) === -1
+    server.enabled !== false && server.status === 'online' && version?.upgradable === true && !version.error && !!version.checked_at && coreNeedsUpgrade(version.version,release)
   const probeEligible = (server: ServerItem) => isRemoteProbe(server) && server.enabled !== false && server.status === 'online' && server.probe_enabled === true && !!server.probe_version && !!server.probe_target_version && server.probe_outdated === true
   const eligibleUpdates = updateKind === 'core'
     ? monitorServers.filter(row=>servers.some(s=>s.id===row.id&&s.enabled!==false)&&coreEligible(row,versions?.nodes?.find(v=>v.server_id===row.id),versions?.current_release_version)&&!versions?.nodes?.find(v=>v.server_id===row.id)?.upgrading)
@@ -894,7 +894,7 @@ export function AdminServers() {
                         <dt>内核</dt>
                         <dd className="flex flex-wrap items-center gap-1.5 font-mono">
                           <span>{version?.version || s.singbox_version || '暂无版本记录'}</span>
-                          {version?.upgrading ? <span className="font-sans text-xs">正在安装</span> : s.enabled !== false && !version?.error && !!version?.checked_at && compareCoreRelease(version?.version,versions?.current_release_version) === -1 ? <UpgradeChip description={`已检查的 sing-box 内核 ${version?.version} 低于发布目标 ${versions?.current_release_version}`}/> : null}
+                          {version?.upgrading ? <span className="font-sans text-xs">正在安装</span> : s.enabled !== false && !version?.error && !!version?.checked_at && coreNeedsUpgrade(version?.version,versions?.current_release_version) ? <UpgradeChip description={compareCoreRelease(version?.version,versions?.current_release_version) === -1 ? `已检查的 sing-box 内核 ${version?.version} 低于发布目标 ${versions?.current_release_version}` : `已检查的 sing-box 内核 ${version?.version} 与发布目标 ${versions?.current_release_version} 构建不同`}/> : null}
                         </dd>
                       </div>
                       <div>

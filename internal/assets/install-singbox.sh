@@ -7,7 +7,7 @@
 #   1. 已装 sing-box → 直接检测并打印版本/路径（不重装，除非 --force）
 #   2. 未装 → 安装 sing-box 到 /usr/local/bin/sing-box，建
 #      /etc/sing-box/config.json 占位配置 + systemd。
-#      装的是面板发布页那份：基于官方稳定版本，含已审定的 Vision 分片修复及 with_v2ray_api ——
+#      装的是面板发布页那份：基于官方稳定版本，含已审定的 Vision 分片修复、with_v2ray_api 与套餐限速扩展 ——
 #      官方 release 不含该插件，而面板的流量统计与配额全靠它。
 #   3. 应用网络内核调优（BBR + fq + 缓冲区 + somaxconn 等）
 #   4. 最后打印一段「服务器」信息，照着填进面板即可接管
@@ -97,6 +97,7 @@ QZ_SB_RELEASE_1145_VERSION=1.14.5+qz-trojan.b85be9da
 QZ_SB_RELEASE_1148_VERSION=1.14.8+qz-trojan.b85be9da
 QZ_SB_PREVIOUS_RELEASE_VERSION=1.14.10+qz-trojan.b85be9da
 QZ_SB_TROJAN_FIXED_VERSION=1.14.11+qz-trojan.b85be9da
+QZ_SB_BANDWIDTH_VERSION=1.14.11+qz-trojan.b85be9da-bw.8ed0c18a
 
 qz_marker_is() {
   local version=$1; shift
@@ -111,7 +112,7 @@ report_vision_capability() {
   local core=$1 output version
   output=$("$core" version 2>/dev/null || true)
   version=$(printf '%s\n' "$output" | awk '$1=="sing-box" && $2=="version" { sub(/^[vV]/,"",$3); print $3; exit }')
-  if qz_marker_is "$version" "$QZ_SB_VISION_FIXED_VERSION" "$QZ_SB_TRANSPORT_FIXED_VERSION" "$QZ_SB_LEGACY_TROJAN_FIXED_VERSION" "$QZ_SB_RELEASE_1144_VERSION" "$QZ_SB_RELEASE_1145_VERSION" "$QZ_SB_RELEASE_1148_VERSION" "$QZ_SB_PREVIOUS_RELEASE_VERSION" "$QZ_SB_TROJAN_FIXED_VERSION"; then
+  if qz_marker_is "$version" "$QZ_SB_VISION_FIXED_VERSION" "$QZ_SB_TRANSPORT_FIXED_VERSION" "$QZ_SB_LEGACY_TROJAN_FIXED_VERSION" "$QZ_SB_RELEASE_1144_VERSION" "$QZ_SB_RELEASE_1145_VERSION" "$QZ_SB_RELEASE_1148_VERSION" "$QZ_SB_PREVIOUS_RELEASE_VERSION" "$QZ_SB_TROJAN_FIXED_VERSION" "$QZ_SB_BANDWIDTH_VERSION"; then
     ok "内核版本标记包含已审定的 Vision 分片修复（9b95ab8c9478）"
     info "P1 Vision 启用前仍需确认各节点实际运行此修复内核，并在面板重新检测"
   else
@@ -119,14 +120,14 @@ report_vision_capability() {
     warn "官方稳定版不含 with_v2ray_api，也不含 Trojan 维护补丁；请安装轻舟发布内核：$QZ_SB_TROJAN_FIXED_VERSION"
     warn "本脚本不会为此自动替换已有内核；如需更换，请明确使用 --force 并重新检测。"
   fi
-  if qz_marker_is "$version" "$QZ_SB_TRANSPORT_FIXED_VERSION" "$QZ_SB_LEGACY_TROJAN_FIXED_VERSION" "$QZ_SB_RELEASE_1144_VERSION" "$QZ_SB_RELEASE_1145_VERSION" "$QZ_SB_RELEASE_1148_VERSION" "$QZ_SB_PREVIOUS_RELEASE_VERSION" "$QZ_SB_TROJAN_FIXED_VERSION"; then
+  if qz_marker_is "$version" "$QZ_SB_TRANSPORT_FIXED_VERSION" "$QZ_SB_LEGACY_TROJAN_FIXED_VERSION" "$QZ_SB_RELEASE_1144_VERSION" "$QZ_SB_RELEASE_1145_VERSION" "$QZ_SB_RELEASE_1148_VERSION" "$QZ_SB_PREVIOUS_RELEASE_VERSION" "$QZ_SB_TROJAN_FIXED_VERSION" "$QZ_SB_BANDWIDTH_VERSION"; then
     ok "内核版本标记包含已审定的 WebSocket/HTTPUpgrade 缓冲修复（07512b10）"
     info "P1 WebSocket/HTTPUpgrade 启用前仍需在面板确认实际运行内核的能力"
   else
     warn "该内核未确认包含 WebSocket/HTTPUpgrade 缓冲修复，不能用于相应 P1 逐用户机器观测。"
     warn "所需轻舟内核标记：$QZ_SB_TROJAN_FIXED_VERSION；本脚本不会为此自动替换已有内核。"
   fi
-  if qz_marker_is "$version" "$QZ_SB_LEGACY_TROJAN_FIXED_VERSION" "$QZ_SB_RELEASE_1144_VERSION" "$QZ_SB_RELEASE_1145_VERSION" "$QZ_SB_RELEASE_1148_VERSION" "$QZ_SB_PREVIOUS_RELEASE_VERSION" "$QZ_SB_TROJAN_FIXED_VERSION"; then
+  if qz_marker_is "$version" "$QZ_SB_LEGACY_TROJAN_FIXED_VERSION" "$QZ_SB_RELEASE_1144_VERSION" "$QZ_SB_RELEASE_1145_VERSION" "$QZ_SB_RELEASE_1148_VERSION" "$QZ_SB_PREVIOUS_RELEASE_VERSION" "$QZ_SB_TROJAN_FIXED_VERSION" "$QZ_SB_BANDWIDTH_VERSION"; then
     ok "内核版本标记包含 Trojan 分段握手修复（轻舟项目维护补丁 b85be9da，非上游官方修复）"
     info "P1 Trojan 路径启用前仍需在面板确认实际运行内核的能力"
   else

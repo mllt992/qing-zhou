@@ -48,9 +48,6 @@ func TestPlanBandwidthAndScopedSubscription(t *testing.T) {
 	if err := st.SetNodeSingbox(sid, sbver.Info{Version: sbver.BandwidthVersion, HasV2RayAPI: true}); err != nil {
 		t.Fatal(err)
 	}
-	if a.checkBandwidthDowngrade(sid) == nil {
-		t.Fatal("allowed downgrade")
-	}
 	p, err := st.GetPackage(b.PackageID)
 	if err != nil {
 		t.Fatal(err)

@@ -113,7 +113,10 @@ func (a *API) handleAdminNodeVersions(w http.ResponseWriter, r *http.Request) {
 		"vision_fixed_version":    sbver.VisionFramingFixVersion,
 		"transport_fixed_version": sbver.TransportReadBufferFixVersion,
 		"trojan_fixed_version":    sbver.TrojanHandshakeFixVersion,
-		"current_release_version": sbver.CurrentReleaseVersion,
+		// The managed installer now ships the bandwidth-enabled qing-zhou core.
+		// This is also the frontend's upgrade target, so it must be the exact
+		// kernel the upgrade endpoint downloads and verifies.
+		"current_release_version": sbver.BandwidthVersion,
 		"realm_min_version":       sbver.HysteriaRealmMinVersion,
 	})
 }
@@ -171,18 +174,6 @@ func (a *API) upgradeSnapshot() map[int64]nodeUpgradeJob {
 		out[id] = *j
 	}
 	return out
-}
-
-// The standard release cannot load the optional bandwidth configuration.
-func (a *API) checkBandwidthDowngrade(id int64) error {
-	versions, err := a.st.NodeSingboxAll()
-	if err != nil {
-		return errors.New("无法核对节点内核能力，请重新检测")
-	}
-	if n := versions[id]; n != nil && n.Version == sbver.BandwidthVersion {
-		return errors.New("此节点使用限速内核，普通版会丢失限速能力，请手动更新限速版本")
-	}
-	return nil
 }
 
 // claimUpgrade reserves the job slot for one node, reporting false when a
@@ -260,10 +251,6 @@ func (a *API) handleAdminNodeSingboxUpgrade(w http.ResponseWriter, r *http.Reque
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := a.checkBandwidthDowngrade(id); err != nil {
-		fail(w, http.StatusConflict, err.Error())
-		return
-	}
 	if _, err := managedUpgradeRelease(); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
@@ -339,7 +326,7 @@ func (a *API) upgradeRemoteSingBox(ctx context.Context, id int64) (string, error
 	if err != nil {
 		return "", err
 	}
-	return rm.UpgradeSingBox(ctx, sbctl.SSHConfigFor(sv), assets.ManagedUpgradeScript(), tag, sbver.CurrentReleaseVersion)
+	return rm.UpgradeSingBox(ctx, sbctl.SSHConfigFor(sv), assets.ManagedUpgradeScript(), tag, sbver.BandwidthVersion)
 }
 
 // localSingboxBinDir is where the install script puts the binary — it must stay
@@ -357,7 +344,7 @@ func upgradeLocalSingBox(ctx context.Context) (string, error) {
 		return "", err
 	}
 	systemdRun, _ := exec.LookPath("systemd-run")
-	argv := localInstallArgv(dirReadOnly(localSingboxBinDir), systemdRun, tag, sbver.CurrentReleaseVersion)
+	argv := localInstallArgv(dirReadOnly(localSingboxBinDir), systemdRun, tag, sbver.BandwidthVersion)
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Stdin = strings.NewReader(assets.ManagedUpgradeScript())
 	out, err := cmd.CombinedOutput()

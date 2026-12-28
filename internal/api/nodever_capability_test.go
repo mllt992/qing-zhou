@@ -56,7 +56,7 @@ func TestNodeVersionsIncludeSeparatePublishedFixVersions(t *testing.T) {
 	if response.Data.Vision != sbver.VisionFramingFixVersion || response.Data.Transport != sbver.TransportReadBufferFixVersion || response.Data.Vision == response.Data.Transport {
 		t.Fatalf("missing independent fix versions: %+v", response.Data)
 	}
-	if response.Data.Trojan != sbver.TrojanHandshakeFixVersion || response.Data.Current != sbver.CurrentReleaseVersion || response.Data.Current != response.Data.Trojan {
+	if response.Data.Trojan != sbver.TrojanHandshakeFixVersion || response.Data.Current != sbver.BandwidthVersion {
 		t.Fatalf("current release version missing or drifted: %+v", response.Data)
 	}
 }
