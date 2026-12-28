@@ -244,8 +244,11 @@ func relayFixtureCore(t *testing.T) (string, sbver.Info) {
 		t.Fatalf("read actual fixture core version: %v %s", err, output)
 	}
 	info := sbver.Parse(string(output))
-	if info.Version != sbver.TrojanHandshakeFixVersion || !info.HasV2RayAPI || !info.HasTransportReadBufferFix || !info.HasTrojanHandshakeFix || !info.HasVisionFramingFix {
-		t.Fatalf("fixture requires the fixed %s core with with_v2ray_api, Vision, transport buffered-read and Trojan handshake capability; got %+v", sbver.TrojanHandshakeFixVersion, info)
+	// The published bandwidth core carries the same reviewed fixes plus the
+	// qz_bandwidth extension, so it is a valid fixture for these traffic tests.
+	fixedBuild := info.Version == sbver.TrojanHandshakeFixVersion || info.Version == sbver.BandwidthVersion
+	if !fixedBuild || !info.HasV2RayAPI || !info.HasTransportReadBufferFix || !info.HasTrojanHandshakeFix || !info.HasVisionFramingFix {
+		t.Fatalf("fixture requires the fixed %s or bandwidth %s core with with_v2ray_api, Vision, transport buffered-read and Trojan handshake capability; got %+v", sbver.TrojanHandshakeFixVersion, sbver.BandwidthVersion, info)
 	}
 	t.Logf("actual integration core: %s", strings.TrimSpace(string(output)))
 	return bin, info
