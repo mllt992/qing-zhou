@@ -1,4 +1,17 @@
+export interface RoutingAudience {
+  kind: 'all' | 'user_group' | 'package'
+  id?: number
+  name?: string
+}
+
+export function audienceLabel(audience?: RoutingAudience) {
+  if (!audience || audience.kind === 'all') return '全体用户'
+  const kind = audience.kind === 'user_group' ? '用户组' : '套餐'
+  return `${kind} · ${audience.name || '目标已删除'} (#${audience.id})`
+}
+
 export interface EffectiveRule {
+  audience?: RoutingAudience
   policy_id: number
   name: string
   action: string
@@ -24,6 +37,7 @@ export function formatEffectiveRule(item: EffectiveRule) {
   return [
     item.policy_id ? `#${item.policy_id} ${item.name}` : item.name,
     tierLabels[item.tier] ?? item.tier,
+    item.audience && audienceLabel(item.audience),
     item.before_block ? '模板拦截前放行' : '模板后',
     match,
     actionLabels[item.action] ?? item.action,

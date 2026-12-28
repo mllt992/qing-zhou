@@ -15,6 +15,7 @@ import (
 
 // RoutingImport is a confirmed preview ready to store.
 type RoutingImport struct {
+	Audience        *routing.Audience
 	CreatorUserID   int64 // admin actor only; not content-supplied
 	Version         int64
 	Name            string
@@ -74,7 +75,7 @@ func (s *Store) ImportRoutingRule(in RoutingImport) (int64, int64, error) {
 			return err
 		}
 		policyID, err := insertPolicy(tx, setID, RoutingWrite{
-			CreatorUserID: in.CreatorUserID, Name: in.Name, Action: in.Action, UserControl: in.UserControl,
+			CreatorUserID: in.CreatorUserID, Audience: in.Audience, Name: in.Name, Action: in.Action, UserControl: in.UserControl,
 			UserCanToggle: in.UserCanToggle, DefaultOn: in.DefaultOn, Enabled: in.Enabled,
 		}, "")
 		if err != nil {

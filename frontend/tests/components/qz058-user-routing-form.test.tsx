@@ -72,3 +72,15 @@ it('shows each system rule action alongside the strategy default', async () => {
   const pre = await screen.findByText(/完整域名 · app\.example\.test → 走代理/)
   expect(pre).toHaveTextContent(/域名后缀 · example\.test → 直连/)
 })
+
+it('identifies the source of both mandatory and optional rules', async () => {
+  const admin_rules = [
+    { id: 1, name: '办公策略', action: 'direct', control: 'locked', enabled: true, audience: { kind: 'user_group', id: 8, name: '办公' } },
+    { id: 2, name: '视频规则', action: 'proxy', control: 'optional', enabled: true, audience: { kind: 'package', id: 4, name: '视频' } },
+  ]
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ data: { enabled: true, admin_rules, my_rules: [], permissions: {} } }))))
+  render(<ToastProvider><UserRouting /></ToastProvider>)
+  expect(await screen.findByText('适用范围 · 用户组 · 办公 (#8)')).toBeVisible()
+  expect(screen.getByText('适用范围 · 套餐 · 视频 (#4)')).toBeVisible()
+  expect(screen.getByText(/强制系统规则、个人规则、可关闭系统规则/)).toBeVisible()
+})

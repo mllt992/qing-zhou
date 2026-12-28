@@ -1,3 +1,4 @@
+import { audienceLabel, type RoutingAudience } from '@/lib/routingPreview'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Route } from 'lucide-react'
 import { apiPost } from '@/api'
@@ -7,6 +8,7 @@ import { Select } from '@/components/ui/select'
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 
 interface Result {
+  audience?: RoutingAudience
   rule: number
   tier: string
   policy_id?: number
@@ -100,6 +102,7 @@ export function RoutingTrace({admin=false}: {admin?:boolean}) {
                 {result.unresolved.length ? '预计动作' : '最终动作'} · {result.action === 'reject' ? '拒绝' : (outbounds[result.outbound ?? ''] ?? result.outbound ?? '默认出站')}
               </h3>
               <p>{layers[result.tier] ?? result.tier} · {result.name}{result.policy_id && ' #' + result.policy_id}</p>
+              {result.audience && <p>适用范围 · {audienceLabel(result.audience)}</p>}
               <p>{result.rule > 0 ? '第 ' + result.rule + ' 条' : '默认出站'}{result.before_block && ' · 模板拦截前放行'}</p>
               <p>{result.reason}</p>
               {result.unresolved.length > 0 && (
