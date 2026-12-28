@@ -218,9 +218,29 @@ func (s *Store) RecordSubscriptionFetch(userID, fetchedAt int64, format, client 
 // UUID/password — see RotateNodeCredentials for the half that cuts them off.
 // Callers must not describe this as making the old links stop working.
 func (s *Store) RotateSubToken(userID int64, subToken string) error {
-	_, err := s.db.Exec(`UPDATE users SET sub_token=?, updated_at=? WHERE id=?`,
-		subToken, time.Now().Unix(), userID)
-	return err
+	return s.RotateSubTokens(userID, subToken, "")
+}
+
+// RotateSubTokens rotates the account's aggregate subscription token and
+// revokes every plan-exclusive address, except the optional keepPlanToken that
+// a plan reset just minted for the selected scope. Rotating one subscription
+// address must not leave another old address for the same account usable.
+func (s *Store) RotateSubTokens(userID int64, subToken, keepPlanToken string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	if _, err := tx.Exec(`UPDATE users SET sub_token=?, updated_at=? WHERE id=?`,
+		subToken, now, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE plan_identities SET sub_token='', updated_at=? WHERE user_id=? AND sub_token<>'' AND sub_token<>?`,
+		now, userID, keepPlanToken); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // RotateNodeCredentials replaces the user's stable sing-box credential, which

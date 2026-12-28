@@ -35,6 +35,7 @@ func (a *API) handlePlanPreference(w http.ResponseWriter, r *http.Request) {
 	}
 	var rate *store.Bandwidth
 	var token string
+	var userToken string
 	if r.Method == http.MethodPut {
 		var input struct {
 			Up   *int `json:"upload_mbps"`
@@ -52,6 +53,14 @@ func (a *API) handlePlanPreference(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		token = "p_" + t
+		// A reset must revoke every old subscription address on the account.
+		// Mint the new aggregate token before changing anything so random
+		// generation failures cannot leave a half-applied reset.
+		userToken, err = idgen.RandToken(24)
+		if err != nil {
+			fail(w, 500, "生成订阅地址失败")
+			return
+		}
 	}
 	if a.subRL != nil && !a.subRL.allow(fmt.Sprintf("preference:%s:%d", r.Method, u.ID)) {
 		fail(w, 429, "操作频繁，请稍后再试")
@@ -82,6 +91,12 @@ func (a *API) handlePlanPreference(w http.ResponseWriter, r *http.Request) {
 			fail(w, 500, "套餐设置保存失败")
 		}
 		return
+	}
+	if rate == nil {
+		if err := a.st.RotateSubTokens(u.ID, userToken, token); err != nil {
+			fail(w, 500, "套餐设置保存失败")
+			return
+		}
 	}
 	a.sbRebuildLog()
 	w.Header().Set("Cache-Control", "no-store")

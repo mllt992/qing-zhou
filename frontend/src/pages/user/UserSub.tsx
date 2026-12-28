@@ -1246,7 +1246,7 @@ export function UserSub() {
         open={resetSubOpen}
         onOpenChange={setResetSubOpen}
         title={selectedPlan ? `确认重置「${selectedPlan.name}」专属订阅地址？` : "确认重置订阅地址？"}
-        description="重置后仅当前范围的旧地址失效，使用该地址的客户端需要重新导入。已下载的节点凭据不变。"
+        description="重置后该账号的综合订阅及全部套餐专属订阅旧地址都会失效；重新进入对应范围可获取或生成新地址。已下载的节点凭据不变，如需作废旧节点凭据请使用「重置节点凭据」。"
         confirmText="确认重置"
         destructive
         onConfirm={handleResetSub}

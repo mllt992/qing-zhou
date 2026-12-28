@@ -113,7 +113,11 @@ func TestPlanBandwidthAndScopedSubscription(t *testing.T) {
 	if !strings.Contains(scoped, "vless://") || strings.Contains(scoped, b.ClientUUID) || !strings.Contains(scoped, "trojan://") {
 		t.Fatal("bad scoped links")
 	}
-	if !strings.Contains(getSubFormat(t, a, "base64"), b.ClientUUID) {
+	uAfterPlanReset, _ := st.UserByID(uid)
+	if uAfterPlanReset == nil || uAfterPlanReset.SubToken.String == "DISABLE_TOKEN" || read("DISABLE_TOKEN", 404) != "" {
+		t.Fatal("aggregate address was not rotated by the plan reset")
+	}
+	if !strings.Contains(read(uAfterPlanReset.SubToken.String, 200), b.ClientUUID) {
 		t.Fatal("aggregate changed")
 	}
 	byTag, err := st.BuildUsersByTag(time.Now().Unix())
