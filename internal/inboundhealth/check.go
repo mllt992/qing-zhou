@@ -30,18 +30,26 @@ type Result struct {
 	CheckedAt int64  `json:"checked_at"`
 }
 
-func loopback(listen string) string {
+func loopbackHosts(listen string) []string {
 	switch strings.TrimSpace(listen) {
 	case "", "localhost", "0.0.0.0":
-		return "127.0.0.1"
+		return []string{"127.0.0.1"}
 	case "::", "::0":
-		return "::1"
+		return []string{"::1", "127.0.0.1"}
 	}
 	ip, err := netip.ParseAddr(listen)
 	if err != nil || ip.Zone() != "" || !ip.Unmap().IsLoopback() {
+		return nil
+	}
+	return []string{ip.Unmap().String()}
+}
+
+func loopback(listen string) string {
+	hosts := loopbackHosts(listen)
+	if len(hosts) == 0 {
 		return ""
 	}
-	return ip.Unmap().String()
+	return hosts[0]
 }
 
 // CheckLocal has no address or port parameters. A missing result or an
@@ -87,13 +95,20 @@ func check(parent context.Context, target store.LocalInboundTarget) (string, str
 	if target.Skip != "" {
 		return Unknown, target.Skip
 	}
-	host := loopback(target.Listen)
-	if host == "" || target.Port < 1 || target.Port > 65535 {
+	hosts := loopbackHosts(target.Listen)
+	if len(hosts) == 0 || target.Port < 1 || target.Port > 65535 {
 		return Unknown, "仅自检本机回环或通配监听"
 	}
-	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(target.Port)))
+	var conn net.Conn
+	var err error
+	for _, host := range hosts {
+		conn, err = (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(target.Port)))
+		if err == nil {
+			break
+		}
+	}
 	if err != nil {
 		return Failed, "TCP 连接失败，请检查进程与监听端口"
 	}

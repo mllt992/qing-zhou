@@ -42,8 +42,21 @@ func TestPlanBandwidthAndScopedSubscription(t *testing.T) {
 	if b.Rate() != (store.Bandwidth{}) {
 		t.Fatal("not unlimited by default")
 	}
-	if got := call(uid, "PUT", `{"upload_mbps":1,"download_mbps":0}`); got != 409 {
-		t.Fatalf("unknown core %d", got)
+	// User self-service bandwidth endpoint must be removed from the router
+	// (either 404/405 or caught by the SPA HTML fallback, never a JSON API 200).
+	{
+		w := httptest.NewRecorder()
+		a.Router().ServeHTTP(w, httptest.NewRequest("PUT", "/api/user/plans/"+itoa(b.ID)+"/bandwidth", strings.NewReader(`{"upload_mbps":1,"download_mbps":0}`)))
+		ct := w.Header().Get("Content-Type")
+		if w.Code != 404 && w.Code != 405 && !strings.Contains(ct, "text/html") {
+			t.Fatalf("expected user bandwidth PUT disabled, got %d (%s)", w.Code, ct)
+		}
+	}
+	if err := st.UpdatePlanPreference(uid, b.ID, &store.Bandwidth{Download: 10}, ""); err != store.ErrUserBandwidthDisabled {
+		t.Fatalf("expected ErrUserBandwidthDisabled, got %v", err)
+	}
+	if got := call(uid, "PUT", `{"upload_mbps":1,"download_mbps":0}`); got != 405 {
+		t.Fatalf("expected direct PUT rejected 405, got %d", got)
 	}
 	if err := st.SetNodeSingbox(sid, sbver.Info{Version: sbver.BandwidthVersion, HasV2RayAPI: true}); err != nil {
 		t.Fatal(err)
@@ -57,18 +70,14 @@ func TestPlanBandwidthAndScopedSubscription(t *testing.T) {
 		t.Fatal(err)
 	}
 	if line(0).Rate() != p.Bandwidth {
-		t.Fatal("default user must inherit")
+		t.Fatal("user must follow admin package bandwidth")
 	}
-	for _, bad := range []string{`{"upload_mbps":0,"download_mbps":81}`, `{"upload_mbps":-1,"download_mbps":2}`, `{"upload_mbps":21,"download_mbps":2}`} {
-		if got := call(uid, "PUT", bad); got != 400 {
-			t.Fatalf("invalid %s status %d", bad, got)
-		}
+	// Legacy personal overrides stored in plan_identities must be ignored.
+	if _, err := st.DB().Exec("UPDATE plan_identities SET upload_mbps=5,download_mbps=15 WHERE user_id=? AND package_id=?", uid, b.PackageID); err != nil {
+		t.Fatal(err)
 	}
-	if got := call(uid, "PUT", `{"upload_mbps":0,"download_mbps":30}`); got != 200 {
-		t.Fatalf("save %d", got)
-	}
-	if r := line(0).Rate(); r.Upload != 20 || r.Download != 30 {
-		t.Fatalf("rate %+v", r)
+	if r := line(0).Rate(); r != p.Bandwidth {
+		t.Fatalf("legacy personal rate leaked: %+v != %+v", r, p.Bandwidth)
 	}
 	p.Download = 10
 	if err = st.UpdatePackage(*p); err != nil {
@@ -81,7 +90,7 @@ func TestPlanBandwidthAndScopedSubscription(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = st.UpdatePlanPreference(other, b.ID, &store.Bandwidth{}, ""); err != store.ErrBucketNotFound {
+	if err = st.UpdatePlanPreference(other, b.ID, nil, "cross-token"); err != store.ErrBucketNotFound {
 		t.Fatal("cross-account write", err)
 	}
 	if got := call(uid, "POST", ""); got != 200 {
@@ -155,7 +164,7 @@ func TestPlanBandwidthAndScopedSubscription(t *testing.T) {
 	alt := *p
 	alt.Name = "second"
 	alt.DurationDays = 60
-	alt.Bandwidth = store.Bandwidth{}
+	alt.Bandwidth = store.Bandwidth{Upload: 9}
 	alt.ID, err = st.CreatePackage(alt)
 	if err != nil {
 		t.Fatal(err)
@@ -168,9 +177,6 @@ func TestPlanBandwidthAndScopedSubscription(t *testing.T) {
 	}
 	second := line(alt.ID)
 	if err = st.UpdatePlanPreference(uid, second.ID, nil, "another-line"); err != nil {
-		t.Fatal(err)
-	}
-	if err = st.UpdatePlanPreference(uid, second.ID, &store.Bandwidth{Upload: 9}, ""); err != nil {
 		t.Fatal(err)
 	}
 	group2, err := st.CreateGroup(store.NodeGroup{Name: "only second"})

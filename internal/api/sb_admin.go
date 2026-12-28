@@ -1836,12 +1836,16 @@ func (a *API) handleAdminSaveSbInbound(w http.ResponseWriter, r *http.Request) {
 			cur, _ = a.st.GetSbInbound(cur.UpstreamInboundID)
 		}
 	}
-	// Capture the pre-save upstream so a rebuild also reaches the OLD landing
-	// server when the upstream is changed or cleared.
+	// Capture the pre-save server and upstream so moving an inbound cleans up
+	// the OLD server and changing/clearing upstream rebuilds the OLD landing.
 	var oldUpstream int64
+	var oldServerID int64
+	hasOldServer := false
 	if n.ID != 0 {
 		if prev, _ := a.st.GetSbInbound(n.ID); prev != nil {
 			oldUpstream = prev.UpstreamInboundID
+			oldServerID = prev.ServerID
+			hasOldServer = true
 		}
 	}
 	var newID int64
@@ -1862,15 +1866,48 @@ func (a *API) handleAdminSaveSbInbound(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "保存失败（tag 可能重复）")
 		return
 	}
-	// Push config asynchronously: a synchronous per-server SSH push can exceed the
-	// reverse proxy timeout on a slow/unreachable node, and the admin then sees a
-	// save error even though the row is committed (「第一次报错第二次成功」). The
-	// scheduler applies in the background; the 入站/拓扑 page polls sync status.
-	// A relay inbound's landing lives on another server that must also rebuild to
-	// inject (or drop) the relay credential in its users[].
-	a.sbScheduleServer(append([]int64{n.ServerID}, a.landingServerIDs(n.UpstreamInboundID, oldUpstream)...)...)
+	// Push config asynchronously: include the current server, previous server
+	// (if moved), old/new landing servers, and any relay entry servers pointing
+	// at this inbound so stale listeners/outbounds are never left running.
+	targets := []int64{n.ServerID}
+	if hasOldServer && oldServerID != n.ServerID {
+		targets = append(targets, oldServerID)
+	}
+	targets = append(targets, a.landingServerIDs(n.UpstreamInboundID, oldUpstream)...)
+	targets = append(targets, a.relayServerIDsForLanding(newID)...)
+	a.sbScheduleServer(targets...)
 	saved, _ := a.st.GetSbInbound(newID)
 	ok(w, saved)
+}
+
+// relayServerIDsForLanding returns server IDs of any inbound or self-built
+// logical node that routes traffic through landingID.
+func (a *API) relayServerIDsForLanding(landingID int64) []int64 {
+	if landingID <= 0 {
+		return nil
+	}
+	var out []int64
+	inbounds, err := a.st.ListSbInbounds()
+	if err != nil {
+		return nil
+	}
+	serverByTag := map[string]int64{}
+	for _, ib := range inbounds {
+		serverByTag[ib.Tag] = ib.ServerID
+		if ib.UpstreamInboundID == landingID {
+			out = append(out, ib.ServerID)
+		}
+	}
+	if nodes, nerr := a.st.ListNodes(); nerr == nil {
+		for _, n := range nodes {
+			if n.Type == "self_built" && !n.RouteUpstreamBroken && n.RouteUpstreamInboundID == landingID {
+				if sid, ok := serverByTag[n.InboundTag]; ok {
+					out = append(out, sid)
+				}
+			}
+		}
+	}
+	return out
 }
 
 // PUT /api/admin/sb/inbounds/{id}/landing attaches a reviewed new landing

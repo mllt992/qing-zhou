@@ -136,3 +136,50 @@ func TestManagedBusinessAcceptanceAndRollback(t *testing.T) {
 		})
 	}
 }
+
+func TestLoopbackFallbackAndPermanentErrors(t *testing.T) {
+	addrs := loopbackAddrs("::", 443)
+	if len(addrs) != 2 || addrs[0] != "[::1]:443" || addrs[1] != "127.0.0.1:443" {
+		t.Fatalf("unexpected loopbackAddrs: %v", addrs)
+	}
+	var tried []string
+	target := ManagedListener{ID: 9, Listen: "::", Port: 443, Kind: "vless"}
+	err := target.check(context.Background(), func(_ context.Context, _, addr string) (net.Conn, error) {
+		tried = append(tried, addr)
+		if addr == "[::1]:443" {
+			return nil, errors.New("network is unreachable")
+		}
+		a, b := net.Pipe()
+		go func() { _ = b.Close() }()
+		return a, nil
+	})
+	if err != nil || len(tried) != 2 || tried[0] != "[::1]:443" || tried[1] != "127.0.0.1:443" {
+		t.Fatalf("fallback failed: tried=%v err=%v", tried, err)
+	}
+
+	var calls int
+	err = verifyListeners(context.Background(), []ManagedListener{target}, func(_ context.Context, _, _ string) (net.Conn, error) {
+		calls++
+		return nil, &ssh.OpenChannelError{Reason: ssh.Prohibited, Message: "administratively prohibited"}
+	})
+	if err == nil || calls != 1 || !strings.Contains(err.Error(), "AllowTcpForwarding") {
+		t.Fatalf("expected single permanent prohibited error, calls=%d err=%v", calls, err)
+	}
+}
+
+func TestFilterRestoredListenersDropsNewAndUpdatesChangedCert(t *testing.T) {
+	oldCfg := []byte(`{"inbounds":[{"type":"mixed","listen":"::","listen_port":1080}]}`)
+	candidates := []ManagedListener{
+		{ID: 1, Kind: "mixed", Listen: "::", Port: 1080},
+		{ID: 2, Kind: "vless", Listen: "::", Port: 8443},
+	}
+	got := filterRestoredListeners(oldCfg, candidates)
+	if len(got) != 1 || got[0].ID != 1 {
+		t.Fatalf("expected only old listener 1, got %+v", got)
+	}
+	// Non-sing-box fixture keeps legacy behavior.
+	fixture := filterRestoredListeners([]byte(`{"version":1}`), candidates)
+	if len(fixture) != 2 {
+		t.Fatalf("expected legacy fixture to keep all listeners, got %+v", fixture)
+	}
+}

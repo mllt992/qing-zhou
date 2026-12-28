@@ -176,16 +176,19 @@ func (a *API) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Otherwise provision immediately.
-	if err := a.provisionClient(u); err != nil {
-		_ = a.st.DeleteUser(id) // a user without a working node is useless
-		log.Printf("register: provision failed for %q: %v", req.Username, err)
-		fail(w, http.StatusBadGateway, "开通节点失败，请稍后重试")
-		return
-	}
+	// Finalize the registration code before provisioning so a consumed/expired
+	// code never leaves a user identity pushed to sing-box.
 	if !finalizeRegCode() {
 		_ = a.st.DeleteUser(id)
 		fail(w, http.StatusBadRequest, "注册码已被用完，请重试")
+		return
+	}
+	// Otherwise provision immediately (async node rebuild avoids blocking
+	// registration or deleting valid users when an unrelated node is offline).
+	if err := a.provisionClient(u); err != nil {
+		_ = a.st.DeleteUser(id) // a user without a working identity is useless
+		log.Printf("register: provision failed for %q: %v", req.Username, err)
+		fail(w, http.StatusBadGateway, "开通节点失败，请稍后重试")
 		return
 	}
 
@@ -195,13 +198,14 @@ func (a *API) handleRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 // provisionClient creates the user's proxy identity: it mints and stores
-// credentials, seeds the user's traffic-pool bucket, then rebuilds the sing-box
-// config so the client goes live.
+// credentials, seeds the user's traffic-pool bucket, then schedules an async
+// sing-box rebuild so an unreachable node never blocks signup/verification.
 func (a *API) provisionClient(u *store.User) error {
 	if err := a.prepareClientIdentity(u); err != nil {
 		return err
 	}
-	return a.sbRebuild()
+	a.sbRebuildLog()
+	return nil
 }
 
 // prepareClientIdentity persists credentials and buckets without applying an
@@ -616,11 +620,15 @@ func (a *API) handleUpdateUserProxy(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
+	if a.subRL != nil && !a.subRL.allow("proxycred:"+itoa(u.ID)) {
+		fail(w, http.StatusTooManyRequests, "操作频繁，请稍后再试")
+		return
+	}
 	if err := a.st.SetBucketProxyCred(bucketID, u.ID, strings.TrimSpace(req.Username), req.Password, req.ExpiresAt); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	a.sbRebuildLog()
+	a.sbScheduleMixedServers()
 	ok(w, nil)
 }
 
@@ -665,11 +673,15 @@ func (a *API) handleUpdateUserProxyAccount(w http.ResponseWriter, r *http.Reques
 		fail(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
+	if a.subRL != nil && !a.subRL.allow("proxycred:"+itoa(u.ID)) {
+		fail(w, http.StatusTooManyRequests, "操作频繁，请稍后再试")
+		return
+	}
 	if err := a.st.SetUserProxyCred(u.ID, strings.TrimSpace(req.Username), req.Password, req.ExpiresAt); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	a.sbRebuildLog()
+	a.sbScheduleMixedServers()
 	ok(w, nil)
 }
 
@@ -1015,7 +1027,9 @@ func buildPlanViews(buckets []*store.Bucket, pkgNames map[int64]string) []planVi
 				name = live
 			}
 		}
-		pv := planView{AdminRate: b.AdminRate, PersonalRate: b.PersonalRate, EffectiveRate: b.Rate(), ID: b.ID, Kind: b.Kind, PackageID: b.PackageID, QueueKey: b.QueueKey, Name: name, TrafficLimit: b.TrafficLimit,
+		// Read-only admin ceiling; user self-service overrides are disabled.
+		var emptyRate store.Bandwidth
+		pv := planView{AdminRate: b.AdminRate, PersonalRate: emptyRate, EffectiveRate: b.Rate(), ID: b.ID, Kind: b.Kind, PackageID: b.PackageID, QueueKey: b.QueueKey, Name: name, TrafficLimit: b.TrafficLimit,
 			Used: b.Used(), ExpiryAt: b.ExpiryAt, Remaining: 0, CreatedAt: b.CreatedAt, OrderID: b.OrderID,
 			DurationDays: b.DurationDays, AutoRenew: b.AutoRenew, StartedAt: startedAt(b),
 			AdvanceOverride: b.AdvanceOverride}

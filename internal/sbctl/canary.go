@@ -73,10 +73,12 @@ func pinRegisteredCertificate(st registeredInbounds, ib *store.SbInbound, target
 			return errors.New("登记的 TLS 档案格式无效")
 		}
 		var client struct {
-			Name string `json:"server_name"`
+			Name     string `json:"server_name"`
+			Insecure bool   `json:"insecure"`
 		}
 		if json.Unmarshal([]byte(profile.ClientJSON), &client) == nil {
 			name = client.Name
+			target.Insecure = client.Insecure
 		}
 		if profile.CertID > 0 {
 			certs, ok := st.(interface {
@@ -99,12 +101,7 @@ func pinRegisteredCertificate(st registeredInbounds, ib *store.SbInbound, target
 	if err != nil {
 		return errors.New("登记的 TLS 证书无效")
 	}
-	if name == "" {
-		name = expected.TLS.Name
-	}
-	if name == "" && leaf != nil && len(leaf.DNSNames) > 0 {
-		name = leaf.DNSNames[0]
-	}
+	name = selectTLSServerName(leaf, expected.TLS.Name, name)
 	if name == "" {
 		return errors.New("登记的 TLS 验证名称缺失")
 	}

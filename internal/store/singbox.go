@@ -1850,11 +1850,11 @@ func (s *Store) BuildUsersByTag(now int64) (map[string][]singbox.User, error) {
 	}
 
 	out := map[string][]singbox.User{}
-	emit := func(ib *SbInbound, b *Bucket, routeNodeID int64, scoped bool) {
+	emit := func(ib *SbInbound, b *Bucket, rate Bandwidth, routeNodeID int64, scoped bool) {
 		addRaw := func(u singbox.User) {
 			u.OwnerID = b.UserID
-			if r := b.Rate(); r != (Bandwidth{}) {
-				u.Limit = singbox.RateLimit{Group: b.ClientName, Upload: r.Upload, Download: r.Download}
+			if rate != (Bandwidth{}) {
+				u.Limit = singbox.RateLimit{Group: b.ClientName, Upload: rate.Upload, Download: rate.Download}
 			}
 			key := inboundUser{ib.Tag, u.Name}
 			if seen[key] {
@@ -1928,9 +1928,33 @@ func (s *Store) BuildUsersByTag(now int64) (map[string][]singbox.User, error) {
 
 	// Keep the aggregate owner unchanged. Opted-in lines get a separate
 	// wire credential even when several products cover the same inbound.
+	// When a non-plan bucket (welcome grant package_id=-1, admin manual grant
+	// package_id=0, or fallback traffic pool) wins ownership of an inbound that
+	// is unlocked by a paid plan, inherit that covering paid plan's admin rate
+	// limit so grants/pool never silently bypass package bandwidth limits.
+	effectiveRateForInbound := func(owner *Bucket, ord []ownedBucket, groups []int64) Bandwidth {
+		r := owner.Rate()
+		if r != (Bandwidth{}) || (owner.Kind == "plan" && owner.PackageID > 0) {
+			return r
+		}
+		for _, ob := range ord {
+			if ob.b.Kind != "plan" || ob.b.PackageID <= 0 {
+				continue
+			}
+			for _, gid := range groups {
+				if ob.groups[gid] {
+					if pr := ob.b.Rate(); pr != (Bandwidth{}) {
+						return pr
+					}
+					break
+				}
+			}
+		}
+		return Bandwidth{}
+	}
 	emitOwners := func(ib *SbInbound, ord []ownedBucket, groups []int64, nodeID int64) {
 		if b := pickOwner(ord, groups, groupCount); b != nil {
-			emit(ib, b, nodeID, false)
+			emit(ib, b, effectiveRateForInbound(b, ord, groups), nodeID, false)
 		}
 		if ib.Type == "mixed" {
 			return
@@ -1941,7 +1965,7 @@ func (s *Store) BuildUsersByTag(now int64) (map[string][]singbox.User, error) {
 			}
 			for _, gid := range groups {
 				if ob.groups[gid] {
-					emit(ib, ob.b, nodeID, true)
+					emit(ib, ob.b, ob.b.Rate(), nodeID, true)
 					break
 				}
 			}

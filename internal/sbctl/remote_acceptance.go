@@ -76,6 +76,52 @@ func (r renderedListener) certificate() (*x509.Certificate, error) {
 	return x509.ParseCertificate(block.Bytes)
 }
 
+func stripBrackets(name string) string {
+	return strings.TrimPrefix(strings.TrimSuffix(strings.TrimSpace(name), "]"), "[")
+}
+
+// selectTLSServerName picks the best hostname/IP literal for TLS verification.
+// When a leaf certificate is available, prefer a candidate that actually
+// validates against the leaf so stale ClientJSON.server_name overrides do not
+// cause false failures after cert rotation.
+func selectTLSServerName(leaf *x509.Certificate, candidates ...string) string {
+	cleaned := make([]string, 0, len(candidates))
+	for _, raw := range candidates {
+		if s := stripBrackets(raw); s != "" {
+			cleaned = append(cleaned, s)
+		}
+	}
+	if leaf != nil {
+		for _, c := range cleaned {
+			if leaf.VerifyHostname(c) == nil {
+				return c
+			}
+		}
+		for _, dns := range leaf.DNSNames {
+			dns = strings.TrimSpace(dns)
+			if dns == "" {
+				continue
+			}
+			if !strings.Contains(dns, "*") {
+				return dns
+			}
+			if suffix := strings.TrimPrefix(dns, "*."); suffix != dns && suffix != "" {
+				probe := "qz-check." + suffix
+				if leaf.VerifyHostname(probe) == nil {
+					return probe
+				}
+			}
+		}
+		if len(leaf.IPAddresses) > 0 {
+			return leaf.IPAddresses[0].String()
+		}
+	}
+	if len(cleaned) > 0 {
+		return cleaned[0]
+	}
+	return ""
+}
+
 // Restrict checks to the intersection of the registered server and the exact
 // candidate. Discard quarantined listeners and never target addresses provided
 // solely by a base config, protocol options or a request parameter.
@@ -115,30 +161,31 @@ func registeredListenersFor(st registeredInbounds, serverID int64, raw []byte, i
 		}
 		if r.TLS.Enabled {
 			target.TLS = true
-			target.Name = strings.TrimSpace(r.TLS.Name)
+			clientName := ""
 			if ib.TlsID > 0 {
 				profile, err := st.GetSbTls(ib.TlsID)
 				if err != nil || profile == nil || profile.DecryptFailed {
 					return nil, fmt.Errorf("入站 %d 无法读取客户端 TLS 档案", ib.ID)
 				}
 				var client struct {
-					Name string `json:"server_name"`
+					Name     string `json:"server_name"`
+					Insecure bool   `json:"insecure"`
 				}
-				if json.Unmarshal([]byte(profile.ClientJSON), &client) == nil && strings.TrimSpace(client.Name) != "" {
-					target.Name = strings.TrimSpace(client.Name)
+				if json.Unmarshal([]byte(profile.ClientJSON), &client) == nil {
+					clientName = strings.TrimSpace(client.Name)
+					target.Insecure = client.Insecure
 				}
 			}
 			target.Leaf, err = r.certificate()
 			if err != nil {
 				return nil, fmt.Errorf("入站 %d TLS 证书解析失败", ib.ID)
 			}
-			if target.Name == "" && target.Leaf != nil && len(target.Leaf.DNSNames) > 0 && !strings.Contains(target.Leaf.DNSNames[0], "*") {
-				target.Name = target.Leaf.DNSNames[0]
-			}
+			target.Name = selectTLSServerName(target.Leaf, r.TLS.Name, clientName)
 			// A Reality fallback handshake is not an authenticated client
 			// session. Check only its local TCP listener, never the decoy host.
 			if r.TLS.Reality.Enabled {
 				target.TLS = false
+				target.Insecure = false
 				target.Kind = "reality-listener"
 			} else if target.Name == "" {
 				return nil, fmt.Errorf("入站 %d 缺少 TLS 验证名称", ib.ID)

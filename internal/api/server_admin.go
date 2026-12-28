@@ -233,6 +233,9 @@ func (a *API) handleAdminDeleteServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.sshPool.Evict(id)
+	if a.sbctl != nil {
+		a.sbctl.ForgetServer(id)
+	}
 	ok(w, nil)
 }
 

@@ -185,9 +185,9 @@ func (a *API) sbSyncInterval() time.Duration {
 }
 
 // sbScheduleServer queues an async rebuild of specific servers (0 = local panel),
-// deduplicating and skipping zero ids. Used by save/delete paths that previously
-// blocked on a synchronous per-server SSH push and could time out.
+// deduplicating and invalidating the subscription link cache.
 func (a *API) sbScheduleServer(serverIDs ...int64) {
+	a.invalidateAllLinks()
 	if a.sbctl == nil {
 		return
 	}
@@ -199,6 +199,27 @@ func (a *API) sbScheduleServer(serverIDs ...int64) {
 		seen[id] = true
 		a.sbctl.ScheduleRebuildServer(id)
 	}
+}
+
+// sbScheduleMixedServers schedules rebuilds only for servers that host enabled
+// mixed (HTTP/SOCKS5) inbounds, avoiding restarts on unrelated proxy servers.
+func (a *API) sbScheduleMixedServers() {
+	inbounds, err := a.st.ListSbInbounds()
+	if err != nil {
+		a.sbRebuildLog()
+		return
+	}
+	var ids []int64
+	for _, ib := range inbounds {
+		if ib.Enabled && ib.Type == "mixed" {
+			ids = append(ids, ib.ServerID)
+		}
+	}
+	if len(ids) == 0 {
+		a.invalidateAllLinks()
+		return
+	}
+	a.sbScheduleServer(ids...)
 }
 
 func New(st *store.Store, secret []byte, mail *mailer.Mailer) *API {
@@ -353,7 +374,6 @@ func (a *API) Router() http.Handler {
 		pr.Post("/api/user/oauth2/unbind", a.handleOAuthUnbind)
 		pr.Get("/api/user/plans", a.handleUserPlans)
 		pr.Put("/api/user/plans/{id}/auto-renew", a.handleUserPlanAutoRenew)
-		pr.Put("/api/user/plans/{id}/bandwidth", a.handlePlanPreference)
 		pr.Post("/api/user/plans/{id}/subscription", a.handlePlanPreference)
 		pr.Get("/api/user/subscription", a.handleSubscription)
 		pr.Get("/api/user/subscription/content", a.handleSubscriptionContent)

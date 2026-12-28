@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5/middleware"
@@ -12,7 +13,28 @@ import (
 	"qingzhou/internal/safehttp"
 )
 
-const themeUploadTimeout = 2 * time.Minute
+const (
+	themeUploadTimeout = 2 * time.Minute
+	longOpTimeout      = 5 * time.Minute
+)
+
+func isLongRunningRequest(r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
+	p := r.URL.Path
+	switch p {
+	case "/api/admin/certs/acme",
+		"/api/admin/sb/tls/acme",
+		"/api/admin/setup/acme/install",
+		"/mcp":
+		return true
+	}
+	if strings.HasPrefix(p, "/api/admin/certs/") && (strings.HasSuffix(p, "/renew") || strings.HasSuffix(p, "/reissue")) {
+		return true
+	}
+	return false
+}
 
 // isInternalIP reports whether ip is loopback, private, link-local, unspecified,
 // or CGNAT — addresses an admin-supplied fetch URL must not be allowed to reach
@@ -48,17 +70,24 @@ func safeFetchDialContext(lookup func(context.Context, string) ([]net.IPAddr, er
 }
 
 // requestTimeoutMiddleware applies the standard API request timeout to every
-// route except POST /api/admin/themes/upload, which needs a matching upload
-// budget for 32 MiB ZIP payloads over slow links.
+// route except POST /api/admin/themes/upload (2m) and long-running ACME / setup
+// / MCP routes (5m), extending the HTTP server write deadline accordingly.
 func requestTimeoutMiddleware(defaultTimeout, uploadTimeout time.Duration) func(http.Handler) http.Handler {
 	defaultMW := middleware.Timeout(defaultTimeout)
 	uploadMW := middleware.Timeout(uploadTimeout)
+	longMW := middleware.Timeout(longOpTimeout)
 	return func(next http.Handler) http.Handler {
 		defNext := defaultMW(next)
 		upNext := uploadMW(next)
+		longNext := longMW(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodPost && r.URL.Path == "/api/admin/themes/upload" {
 				upNext.ServeHTTP(w, r)
+				return
+			}
+			if isLongRunningRequest(r) {
+				_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(longOpTimeout + 15*time.Second))
+				longNext.ServeHTTP(w, r)
 				return
 			}
 			defNext.ServeHTTP(w, r)

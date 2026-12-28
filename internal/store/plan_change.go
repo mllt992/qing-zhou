@@ -165,7 +165,7 @@ func (s *Store) ChangePlan(uid, bid, actor int64, in PlanChange) (*ChangePreview
 	if next.TrafficLimit <= next.Used() {
 		return nil, ErrChangeQuota
 	}
-	rate := b.PersonalRate.Effective(p.Bandwidth)
+	rate := p.Bandwidth
 	preview := &ChangePreview{
 		Name: p.Name, Used: next.Used(), Limit: next.TrafficLimit,
 		Remaining: next.TrafficLimit - next.Used(), Expiry: b.ExpiryAt,
@@ -199,9 +199,6 @@ func (s *Store) ChangePlan(uid, bid, actor int64, in PlanChange) (*ChangePreview
 	}
 	// Never give a previously shared URL access to another product.
 	if _, err = tx.Exec("UPDATE plan_identities SET sub_token='' WHERE user_id=? AND package_id IN (?,?)", uid, b.PackageID, p.ID); err != nil {
-		return nil, err
-	}
-	if _, err = tx.Exec("UPDATE plan_identities SET upload_mbps=?,download_mbps=?,updated_at=? WHERE user_id=? AND package_id=?", b.PersonalRate.Upload, b.PersonalRate.Download, now, uid, p.ID); err != nil {
 		return nil, err
 	}
 	if _, err = tx.Exec(`INSERT INTO plan_changes(user_id,bucket_id,order_id,operator_id,from_package,to_package,target_days,previous_limit,new_limit,used,expiry_at,previous_period_days,created_at)

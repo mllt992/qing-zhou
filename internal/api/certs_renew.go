@@ -138,6 +138,7 @@ func (a *API) renewOneCert(ctx context.Context, c *store.Cert, cfToken, certDir 
 // pushCertServers re-pushes config to the servers whose inbounds reference the
 // given cert. An unbound cert (no referencing inbound) needs no push.
 func (a *API) pushCertServers(certID int64) {
+	a.invalidateAllLinks()
 	ids, err := a.st.CertServerIDs(certID)
 	if err != nil {
 		a.sbRebuildLog() // fall back to a full rebuild on lookup error

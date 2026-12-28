@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"qingzhou/internal/sbver"
@@ -43,13 +44,20 @@ func (r Bandwidth) Effective(admin Bandwidth) Bandwidth {
 	}
 	return Bandwidth{capRate(r.Upload, admin.Upload), capRate(r.Download, admin.Download)}
 }
-func (b *Bucket) Rate() Bandwidth { return b.PersonalRate.Effective(b.AdminRate) }
+// Effective rate follows the administrator's package ceiling only.
+// User self-service bandwidth overrides are disabled to preserve stability
+// (avoiding per-user sing-box rebuilds), while legacy DB columns stay intact.
+func (b *Bucket) Rate() Bandwidth { return b.AdminRate }
 
 var ErrPlanBandwidth = errors.New("请填写 0 至 1000000 的整数，且不能超过管理员上限")
+var ErrUserBandwidthDisabled = errors.New("当前已停用用户自设限速功能")
 
-// Keep user choices on the stable line so queue promotion preserves them.
-// The validation and write share a transaction with the current administrator ceiling.
+// UpdatePlanPreference keeps the exclusive plan subscription link flow.
+// User-side bandwidth preference writes are disabled.
 func (s *Store) UpdatePlanPreference(uid, id int64, rate *Bandwidth, token string) error {
+	if rate != nil {
+		return ErrUserBandwidthDisabled
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -62,18 +70,10 @@ func (s *Store) UpdatePlanPreference(uid, id int64, rate *Bandwidth, token strin
 	if b == nil || b.Kind != "plan" || b.PackageID <= 0 || b.Status != "active" || !b.Active(time.Now().Unix()) {
 		return ErrBucketNotFound
 	}
-	var result sql.Result
-	if rate != nil {
-		if !rate.Valid() || (b.AdminRate.Upload > 0 && rate.Upload > b.AdminRate.Upload) || (b.AdminRate.Download > 0 && rate.Download > b.AdminRate.Download) {
-			return ErrPlanBandwidth
-		}
-		result, err = tx.Exec("UPDATE plan_identities SET upload_mbps=?,download_mbps=? WHERE user_id=? AND package_id=?", rate.Upload, rate.Download, uid, b.PackageID)
-	} else {
-		if token == "" {
-			return ErrBucketNotFound
-		}
-		result, err = tx.Exec("UPDATE plan_identities SET sub_token=? WHERE user_id=? AND package_id=?", token, uid, b.PackageID)
+	if token == "" {
+		return ErrBucketNotFound
 	}
+	result, err := tx.Exec("UPDATE plan_identities SET sub_token=? WHERE user_id=? AND package_id=?", token, uid, b.PackageID)
 	if err != nil {
 		return err
 	}
@@ -142,6 +142,12 @@ func (s *Store) CheckPlanBandwidth(pid int64, groups []int64) error {
 	if err != nil {
 		return err
 	}
+	serversByID := map[int64]*Server{}
+	if servers, serr := s.ListServers(); serr == nil {
+		for _, sv := range servers {
+			serversByID[sv.ID] = sv
+		}
+	}
 	for _, ib := range inbounds {
 		if !ib.Enabled || !tags[ib.Tag] {
 			continue
@@ -150,8 +156,70 @@ func (s *Store) CheckPlanBandwidth(pid int64, groups []int64) error {
 		if core == nil || core.Error != "" || core.Version != sbver.BandwidthVersion || !core.HasV2RayAPI {
 			return ErrBandwidthCore
 		}
+		if ib.ServerID > 0 {
+			if sv := serversByID[ib.ServerID]; sv != nil && strings.TrimSpace(sv.V2rayListen) == "" {
+				return ErrBandwidthCore
+			}
+		}
 	}
 	return nil
 }
 
-var ErrBandwidthCore = errors.New("套餐入口尚未确认支持限速，请管理员升级限速内核并重新检测")
+// CheckInboundBandwidthCompatibility verifies that binding a self-built inbound
+// into groupIDs will not expose a non-bandwidth node to a rate-limited package.
+func (s *Store) CheckInboundBandwidthCompatibility(inboundTag string, groupIDs []int64) error {
+	if inboundTag == "" || len(groupIDs) == 0 {
+		return nil
+	}
+	pkgs, err := s.ListPackages()
+	if err != nil {
+		return err
+	}
+	limited := false
+	target := map[int64]bool{}
+	for _, g := range groupIDs {
+		target[g] = true
+	}
+	for _, p := range pkgs {
+		if p.Type != "plan" || p.Bandwidth == (Bandwidth{}) {
+			continue
+		}
+		gs, gerr := s.PlanGroupIDs(p.ID)
+		if gerr != nil {
+			continue
+		}
+		for _, g := range gs {
+			if target[g] {
+				limited = true
+				break
+			}
+		}
+		if limited {
+			break
+		}
+	}
+	if !limited {
+		return nil
+	}
+	ib, err := s.GetSbInboundByTag(inboundTag)
+	if err != nil || ib == nil || !ib.Enabled {
+		return nil
+	}
+	cores, err := s.NodeSingboxAll()
+	if err != nil {
+		return err
+	}
+	core := cores[ib.ServerID]
+	if core == nil || core.Error != "" || core.Version != sbver.BandwidthVersion || !core.HasV2RayAPI {
+		return ErrBandwidthCore
+	}
+	if ib.ServerID > 0 {
+		sv, serr := s.GetServer(ib.ServerID)
+		if serr == nil && sv != nil && strings.TrimSpace(sv.V2rayListen) == "" {
+			return ErrBandwidthCore
+		}
+	}
+	return nil
+}
+
+var ErrBandwidthCore = errors.New("套餐入口尚未确认支持限速（需限速内核且配置 V2Ray 统计地址），请升级并重新检测")

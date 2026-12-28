@@ -139,10 +139,17 @@ func main() {
 	defer shcancel()
 	_ = srv.Shutdown(shctx)
 
-	// Drain the controller loop (bounded) before returning, so the deferred
-	// st.Close() doesn't fire while a rebuild is still querying the DB.
+	// Drain the controller loop and any async rebuild goroutine (bounded)
+	// before returning, so the deferred st.Close() doesn't fire while a rebuild
+	// is still querying the DB.
 	drained := make(chan struct{})
-	go func() { bgWG.Wait(); close(drained) }()
+	go func() {
+		bgWG.Wait()
+		if ctrl != nil {
+			ctrl.Wait()
+		}
+		close(drained)
+	}()
 	select {
 	case <-drained:
 	case <-time.After(10 * time.Second):

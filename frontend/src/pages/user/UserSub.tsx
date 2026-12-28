@@ -1,4 +1,4 @@
-import { RateFields, rateDraft, rateSummary, parseRate, type Rate } from '@/components/shared/PlanBandwidth'
+import { rateSummary, type Rate } from '@/components/shared/PlanBandwidth'
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import QRCode from 'qrcode'
@@ -15,7 +15,6 @@ import {
   GitBranch,
   HelpCircle,
   History,
-  Save,
   KeyRound,
   Link2,
   LockKeyhole,
@@ -220,30 +219,6 @@ function proxyFieldClass(label: string, tls: boolean) {
   }
 }
 
-function PlanSpeed({ plan, reload }: { plan: UserPlan; reload: () => Promise<void> }) {
-  const toast = useToast()
-  const [draft, setDraft] = useState(rateDraft(plan.personal_rate))
-  const [saving, setSaving] = useState(false)
-  const save = async () => {
-    const rate = parseRate(draft, plan.admin_rate)
-    if (!rate) return toast.error('请输入非负整数，且不能超过管理员上限')
-    setSaving(true)
-    try {
-      await apiPut(`/api/user/plans/${plan.id}/bandwidth`, rate)
-      await reload()
-      toast.success('限速已保存，节点同步后生效')
-    } catch (e: any) {
-      toast.error(e?.message || '保存限速失败')
-    } finally { setSaving(false) }
-  }
-  return <Disclosure title={'限速设置 · ' + rateSummary(plan.effective_rate)} className="qz-plan-speed">
-    <div className="space-y-2 p-2">
-      <RateFields value={draft} onChange={setDraft} admin={plan.admin_rate} />
-      <Button type="button" size="sm" disabled={saving} onClick={save}><Save aria-hidden="true" className="size-4" />保存限速</Button>
-    </div>
-  </Disclosure>
-}
-
 function InlineHelp({ label, children }: { label: string; children: ReactNode }) {
   const [open, setOpen] = useState(false)
   const id = useId()
@@ -281,11 +256,10 @@ function planTone(status: string) {
   return 'graphite'
 }
 
-function PlanCard({ plan: p, renewing, onToggleAutoRenew, reload }: {
+function PlanCard({ plan: p, renewing, onToggleAutoRenew }: {
   plan: UserPlan
   renewing: boolean
   onToggleAutoRenew: (plan: UserPlan, next: boolean) => void | Promise<void>
-  reload: () => Promise<void>
 }) {
   const pct =
     p.traffic_limit > 0
@@ -293,7 +267,7 @@ function PlanCard({ plan: p, renewing, onToggleAutoRenew, reload }: {
       : 0
   const tone = planTone(p.status)
   const artId = 'qz-plan-art-' + useId().replace(/[^a-zA-Z0-9_-]/g, '')
-  const showSpeed = p.kind === 'plan' && p.status === 'active' && !!p.package_id && !!p.admin_rate
+  const hasLimit = !!(p.effective_rate?.upload_mbps || p.effective_rate?.download_mbps)
   const showAutoRenew = p.can_manage_auto_renew ?? (p.kind === 'plan' && p.status === 'active')
   return (
     <div className="qz-plan-card">
@@ -364,9 +338,11 @@ function PlanCard({ plan: p, renewing, onToggleAutoRenew, reload }: {
           </div>
         </dl>
       </div>
-      {(showSpeed || showAutoRenew) && (
+      {(hasLimit || showAutoRenew) && (
         <div className="qz-plan-tray">
-          {showSpeed && <PlanSpeed plan={p} reload={reload} />}
+          {hasLimit && (
+            <p className="px-3 py-2 text-xs text-muted-foreground">套餐限速：{rateSummary(p.effective_rate)}</p>
+          )}
           {showAutoRenew && (
             <div className="qz-plan-renew">
               <div className="min-w-0 space-y-0.5">
@@ -982,7 +958,7 @@ export function UserSub() {
         ) : (
           <div className="grid grid-cols-1 gap-x-4 gap-y-5 md:grid-cols-2 xl:grid-cols-3 2xl:gap-x-5">
             {activePlans.map((p) => (
-              <PlanCard key={p.id} plan={p} renewing={renewing.includes(p.id)} onToggleAutoRenew={toggleAutoRenew} reload={load} />
+              <PlanCard key={p.id} plan={p} renewing={renewing.includes(p.id)} onToggleAutoRenew={toggleAutoRenew} />
             ))}
           </div>
         )}

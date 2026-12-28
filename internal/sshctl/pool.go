@@ -51,7 +51,7 @@ func (m *RemoteManager) Close() { m.pool.Close() }
 // credentials in the pool or making secrets part of loggable map keys.
 func fingerprint(c *ServerConfig) [sha256.Size]byte {
 	h := sha256.New()
-	for _, field := range []string{netAddr(c.Host, c.Port), c.SSHUser, c.SSHKey, c.SSHKeyPass, c.SSHPassword} {
+	for _, field := range []string{netAddr(c.Host, c.Port), c.SSHUser, c.SSHKey, c.SSHKeyPass, c.SSHPassword, c.SSHKeyPath} {
 		fmt.Fprintf(h, "%d:", len(field))
 		io.WriteString(h, field)
 	}
@@ -205,7 +205,7 @@ func (m *RemoteManager) connect(ctx context.Context, t *transport, c *ServerConf
 		return nil, net.ErrClosed
 	}
 	if client != nil {
-		timeout := 5 * time.Second
+		timeout := 8 * time.Second
 		if m.timeout > 0 {
 			timeout = min(timeout, m.timeout)
 		}
@@ -216,6 +216,16 @@ func (m *RemoteManager) connect(ctx context.Context, t *transport, c *ServerConf
 			return nil, ctx.Err()
 		}
 		if ok {
+			return client, nil
+		}
+		// Never close a shared transport while another active session/deploy
+		// holds a lease on it. A brief keepalive timeout on a busy link must
+		// not tear down an in-flight ApplyConfigForce.
+		p.mu.Lock()
+		users := t.users
+		stillCurrent := p.servers[t.id] == t
+		p.mu.Unlock()
+		if stillCurrent && users > 1 {
 			return client, nil
 		}
 		_ = client.Close()

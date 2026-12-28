@@ -61,6 +61,7 @@ func (a *API) saveCatalogOrder(w http.ResponseWriter, r *http.Request, groups bo
 	}
 	switch err := a.st.SaveCatalogOrder(groups, req.GroupID, req.Expected, req.IDs); err {
 	case nil:
+		a.invalidateAllLinks()
 		ok(w, J{"count": len(req.IDs)})
 	case store.ErrNodeOrderChanged:
 		fail(w, http.StatusConflict, err.Error())
@@ -105,6 +106,12 @@ func (a *API) handleAdminCreateNode(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, msg)
 		return
 	}
+	if n.Type == "self_built" {
+		if err := a.st.CheckInboundBandwidthCompatibility(n.InboundTag, n.GroupIDs); err != nil {
+			fail(w, http.StatusConflict, err.Error())
+			return
+		}
+	}
 	id, err := a.st.CreateNode(n)
 	if err != nil {
 		if failRelayTopology(w, err) {
@@ -141,6 +148,12 @@ func (a *API) handleAdminUpdateNode(w http.ResponseWriter, r *http.Request) {
 	if msg := a.validateNodeRoute(n); msg != "" {
 		fail(w, http.StatusBadRequest, msg)
 		return
+	}
+	if n.Type == "self_built" {
+		if err := a.st.CheckInboundBandwidthCompatibility(n.InboundTag, n.GroupIDs); err != nil {
+			fail(w, http.StatusConflict, err.Error())
+			return
+		}
 	}
 	if err := a.st.UpdateNode(*n); err != nil {
 		if failRelayTopology(w, err) {
@@ -288,6 +301,9 @@ func (a *API) handleAdminImportNodes(w http.ResponseWriter, r *http.Request) {
 			n++
 		}
 	}
+	if n > 0 {
+		a.invalidateAllLinks()
+	}
 	ok(w, J{"imported": n})
 }
 
@@ -356,6 +372,7 @@ func (a *API) handleAdminUpdateGroup(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "更新分组失败")
 		return
 	}
+	a.invalidateAllLinks()
 	ok(w, nil)
 }
 
@@ -364,6 +381,7 @@ func (a *API) handleAdminDeleteGroup(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "删除分组失败")
 		return
 	}
+	a.sbRebuildLog()
 	ok(w, nil)
 }
 
@@ -428,6 +446,7 @@ func (a *API) handleAdminDeleteSource(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "删除订阅源失败")
 		return
 	}
+	a.invalidateAllLinks()
 	ok(w, nil)
 }
 
@@ -518,6 +537,7 @@ func (a *API) fetchSource(ctx context.Context, src *store.NodeSource, groupIDs [
 	if err := a.st.ReplaceSourceNodes(src.ID, nodes, groupIDs, ""); err != nil {
 		return failed(err)
 	}
+	a.invalidateAllLinks()
 	return len(nodes), ""
 }
 

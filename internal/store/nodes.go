@@ -305,6 +305,49 @@ func (s *Store) DeleteGroup(id int64) error {
 			return err
 		}
 	}
+	// Scrub the deleted group id from node_sources.group_ids so periodic source
+	// refreshes do not re-insert dangling rows into node_group_members.
+	rows, err := tx.Query(`SELECT id, group_ids FROM node_sources WHERE group_ids<>''`)
+	if err != nil {
+		return err
+	}
+	type sourceUpdate struct {
+		id  int64
+		raw string
+	}
+	var updates []sourceUpdate
+	for rows.Next() {
+		var sid int64
+		var raw string
+		if err := rows.Scan(&sid, &raw); err != nil {
+			rows.Close()
+			return err
+		}
+		ids := unmarshalGroupIDs(raw)
+		if len(ids) == 0 {
+			continue
+		}
+		kept := make([]int64, 0, len(ids))
+		changed := false
+		for _, gid := range ids {
+			if gid == id {
+				changed = true
+				continue
+			}
+			kept = append(kept, gid)
+		}
+		if changed {
+			updates = append(updates, sourceUpdate{id: sid, raw: marshalGroupIDs(kept)})
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, u := range updates {
+		if _, err := tx.Exec(`UPDATE node_sources SET group_ids=? WHERE id=?`, u.raw, u.id); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}

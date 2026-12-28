@@ -154,6 +154,7 @@ type Controller struct {
 	// in-flight pass + at most one queued follow-up) and records a per-target
 	// SyncStatus the UI can poll. See schedule.go.
 	schedMu            sync.Mutex
+	drainWG            sync.WaitGroup
 	schedRunning       bool
 	pendingAll         bool
 	pendingCanary      int64
@@ -552,8 +553,56 @@ func (c *Controller) statsListenFor(sv *store.Server) string {
 	return c.statsListenForContext(context.Background(), sv)
 }
 
+// effectiveBaseConfig reads sb_base_config live from the store so admin edits
+// take effect immediately instead of staying pinned to the boot-time snapshot.
+func (c *Controller) effectiveBaseConfig() string {
+	if gs, ok := c.st.(interface{ GetSetting(string) (string, error) }); ok {
+		if v, err := gs.GetSetting("sb_base_config"); err == nil && strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	if strings.TrimSpace(c.baseConfig) != "" {
+		return c.baseConfig
+	}
+	return singbox.DefaultBaseConfig
+}
+
+// ForgetServer purges all in-memory orchestration state for a deleted server so
+// it stops appearing in sync-status or leaving stale caches behind.
+func (c *Controller) ForgetServer(serverID int64) {
+	c.desiredMu.Lock()
+	delete(c.desiredHash, serverID)
+	delete(c.restoredRejectedHash, serverID)
+	delete(c.visionRetry, serverID)
+	c.desiredMu.Unlock()
+
+	c.restartMu.Lock()
+	delete(c.restartFailed, serverID)
+	c.restartMu.Unlock()
+
+	c.capMu.Lock()
+	delete(c.statsCap, serverID)
+	c.capMu.Unlock()
+
+	c.schedMu.Lock()
+	delete(c.pendingServer, serverID)
+	delete(c.pendingStrictRetry, serverID)
+	delete(c.syncStatus, serverID)
+	c.schedMu.Unlock()
+
+	if c.remoteMgr != nil {
+		c.remoteMgr.ForgetSingBoxBin(serverID)
+	}
+}
+
 func (c *Controller) statsListenForContext(ctx context.Context, sv *store.Server) string {
-	if sv.ID == 0 || isLocalHostContext(ctx, sv.Host) {
+	if sv.ID == 0 {
+		return c.v2rayListen
+	}
+	if isLocalHostContext(ctx, sv.Host) {
+		if listen := strings.TrimSpace(sv.V2rayListen); listen != "" {
+			return listen
+		}
 		return c.v2rayListen
 	}
 	listen := sv.V2rayListen
@@ -717,16 +766,17 @@ func (c *Controller) rebuildWithCanary(periodic, forceHealth bool, canary int64)
 	// they generate the same bytes.
 	var panelCfg []byte
 	applyPanel := func() {}
+	baseCfg := c.effectiveBaseConfig()
 	if c.LocalManaged() {
 		if err := c.visionBlocked[store.LocalNodeID]; err != nil {
 			record(store.LocalNodeID, err)
-		} else if cfg, err := c.st.BuildSingboxConfig(c.baseConfig, c.v2rayListen, byTag); err != nil {
+		} else if cfg, err := c.st.BuildSingboxConfig(baseCfg, c.v2rayListen, byTag); err != nil {
 			lastErr = fmt.Errorf("local build config: %w", err)
 			log.Printf("sbctl: local rebuild error: %v", err)
 			record(0, lastErr)
 		} else {
 			cfg, note, qerr := c.stabilizeCertPaths(store.LocalNodeID, nil, cfg, func() ([]byte, error) {
-				return c.st.BuildSingboxConfig(c.baseConfig, c.v2rayListen, byTag)
+				return c.st.BuildSingboxConfig(baseCfg, c.v2rayListen, byTag)
 			})
 			if qerr != nil {
 				lastErr = fmt.Errorf("local cert path: %w", qerr)
@@ -791,7 +841,7 @@ func (c *Controller) rebuildWithCanary(periodic, forceHealth bool, canary int64)
 				record(sv.ID, err)
 				continue
 			}
-			cfg, err := c.st.BuildSingboxConfigForServer(sv.ID, c.baseConfig, c.statsListenFor(sv), byTag)
+			cfg, err := c.st.BuildSingboxConfigForServer(sv.ID, baseCfg, c.statsListenFor(sv), byTag)
 			if err != nil {
 				log.Printf("sbctl: server %d (%s) build config error: %v", sv.ID, sv.Name, err)
 				e := fmt.Errorf("生成配置失败: %w", err)
@@ -805,7 +855,11 @@ func (c *Controller) rebuildWithCanary(periodic, forceHealth bool, canary int64)
 				record(sv.ID, err)
 				continue
 			}
-			if !c.desiredNeedsApply(sv.ID, cfg, forceHealth) {
+			// Do not skip a server whose last status is still "failed" (unless this
+			// exact candidate was already rejected on rollback during a periodic pass),
+			// otherwise a recovered landing node stays stuck failed and blocks entries.
+			staleFailure := c.status(sv.ID).State == "failed" && !c.periodicRejectedConfig(sv.ID, cfg, periodic)
+			if !staleFailure && !c.desiredNeedsApply(sv.ID, cfg, forceHealth) {
 				// Do not turn a previous health-check failure green merely because
 				// this cheap minute pass intentionally skipped the node. Certificate
 				// paths are checked only when a push is actually due, so a quiet
@@ -813,7 +867,7 @@ func (c *Controller) rebuildWithCanary(periodic, forceHealth bool, canary int64)
 				continue
 			}
 			cfg, note, qerr := c.stabilizeCertPaths(sv.ID, sv, cfg, func() ([]byte, error) {
-				return c.st.BuildSingboxConfigForServer(sv.ID, c.baseConfig, c.statsListenFor(sv), byTag)
+				return c.st.BuildSingboxConfigForServer(sv.ID, baseCfg, c.statsListenFor(sv), byTag)
 			})
 			if qerr != nil {
 				log.Printf("sbctl: server %d (%s) cert path: %v", sv.ID, sv.Name, qerr)
@@ -955,11 +1009,18 @@ func (c *Controller) rebuildServer(serverID int64, allowFullRebuild bool) error 
 		return err
 	}
 
+	baseCfg := c.effectiveBaseConfig()
 	if serverID == 0 {
 		// Local server (legacy server_id=0).
-		cfg, err := c.st.BuildSingboxConfig(c.baseConfig, c.v2rayListen, byTag)
+		cfg, err := c.st.BuildSingboxConfig(baseCfg, c.v2rayListen, byTag)
 		if err != nil {
 			return fmt.Errorf("local build config: %w", err)
+		}
+		cfg, _, err = c.stabilizeCertPaths(store.LocalNodeID, nil, cfg, func() ([]byte, error) {
+			return c.st.BuildSingboxConfig(baseCfg, c.v2rayListen, byTag)
+		})
+		if err != nil {
+			return fmt.Errorf("local cert path: %w", err)
 		}
 		if _, err := c.applyPanel(cfg); err != nil {
 			c.rememberRejectedConfig(store.LocalNodeID, cfg, err)
@@ -981,14 +1042,24 @@ func (c *Controller) rebuildServer(serverID int64, allowFullRebuild bool) error 
 	if sv == nil {
 		return fmt.Errorf("服务器 %d 不存在（可能已被删除）", serverID)
 	}
-	cfg, err := c.st.BuildSingboxConfigForServer(sv.ID, c.baseConfig, c.statsListenFor(sv), byTag)
+	if !sv.Enabled {
+		log.Printf("sbctl: server %d (%s) is disabled, skipping targeted rebuild", sv.ID, sv.Name)
+		return nil
+	}
+	cfg, err := c.st.BuildSingboxConfigForServer(sv.ID, baseCfg, c.statsListenFor(sv), byTag)
 	if err != nil {
 		return fmt.Errorf("server %d build config: %w", sv.ID, err)
+	}
+	cfg, _, err = c.stabilizeCertPaths(sv.ID, sv, cfg, func() ([]byte, error) {
+		return c.st.BuildSingboxConfigForServer(sv.ID, baseCfg, c.statsListenFor(sv), byTag)
+	})
+	if err != nil {
+		return fmt.Errorf("server %d cert path: %w", sv.ID, err)
 	}
 
 	// If the server is on the local machine, apply directly (no SSH).
 	if isLocalHost(sv.Host) {
-		panelCfg, err := c.st.BuildSingboxConfig(c.baseConfig, c.v2rayListen, byTag)
+		panelCfg, err := c.st.BuildSingboxConfig(baseCfg, c.v2rayListen, byTag)
 		if err != nil {
 			return fmt.Errorf("local build config: %w", err)
 		}
@@ -1086,6 +1157,49 @@ func (c *Controller) CollectStats(ctx context.Context) (int, error) {
 			c.recordTrafficFailure(store.LocalNodeID, "unavailable")
 		} else {
 			sources[store.LocalNodeID] = trafficDeltas(m)
+		}
+	}
+
+	// Collect local server rows (id > 0 pointing at this host) directly over
+	// loopback so turning off panel-managed local sing-box (server_id=0) does not
+	// silently stop metering traffic on a local server row.
+	if servers, listErr := c.st.ListServers(); listErr == nil {
+		polledLocal := map[string]bool{}
+		if c.LocalManaged() && strings.TrimSpace(c.v2rayListen) != "" {
+			polledLocal[strings.TrimSpace(c.v2rayListen)] = true
+		}
+		for _, sv := range servers {
+			if ctx.Err() != nil {
+				break
+			}
+			if !sv.Enabled || !isLocalHostContext(ctx, sv.Host) {
+				continue
+			}
+			listen := strings.TrimSpace(sv.V2rayListen)
+			if listen == "" {
+				listen = strings.TrimSpace(c.v2rayListen)
+			}
+			if listen == "" || polledLocal[listen] {
+				continue
+			}
+			polledLocal[listen] = true
+			client := sbstats.New(listen)
+			sctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			if _, ok := c.st.(trafficJournal); ok {
+				n, serr := c.collectTrafficSnapshot(sctx, sv.ID, sv, client)
+				applied += n
+				if serr != nil {
+					errs = append(errs, fmt.Errorf("server %d local stats: %w", sv.ID, serr))
+					c.recordTrafficFailure(sv.ID, "unavailable")
+				}
+			} else if m, serr := client.QueryUserTraffic(sctx); serr != nil {
+				errs = append(errs, fmt.Errorf("server %d (%s) local stats: %w", sv.ID, sv.Name, serr))
+				c.recordTrafficFailure(sv.ID, "unavailable")
+			} else {
+				sources[sv.ID] = trafficDeltas(m)
+			}
+			cancel()
+			_ = client.Close()
 		}
 	}
 

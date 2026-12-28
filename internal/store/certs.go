@@ -155,25 +155,46 @@ func (s *Store) SetCertVerifyError(id int64, msg string) error {
 	return err
 }
 
-// DeleteCert refuses deletion while any sb_tls profile still references the cert:
-// nulling it out would strip TLS from live inbounds. Mirrors DeleteSbTls.
+// DeleteCert refuses deletion while any sb_tls profile or sb_egresses trust
+// anchor still references the cert: nulling it out would strip TLS or break
+// HTTPS egress verification. Mirrors DeleteSbTls.
 func (s *Store) DeleteCert(id int64) error {
 	var n int
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM sb_tls WHERE cert_id=?`, id).Scan(&n)
 	if n > 0 {
 		return fmt.Errorf("%w：仍有 %d 个 TLS 配置在使用此证书", ErrInUse, n)
 	}
+	var en int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM sb_egresses WHERE tls_cert_id=?`, id).Scan(&en)
+	if en > 0 {
+		return fmt.Errorf("%w：仍有 %d 个代理出站在使用此证书", ErrInUse, en)
+	}
 	_, err := s.db.Exec(`DELETE FROM certificates WHERE id=?`, id)
 	return err
 }
 
-// CertServerIDs returns the distinct sb_inbounds.server_id of every inbound
-// whose TLS profile references this certificate. Used after a renewal to
-// re-push config only to the servers that actually carry the cert.
+// CertServerIDs returns the distinct server_id of every server affected by a
+// certificate change: direct inbound TLS bindings, HTTPS egress trust anchors,
+// and relay entry servers targeting any of those landing inbounds.
 func (s *Store) CertServerIDs(certID int64) ([]int64, error) {
-	rows, err := s.db.Query(`SELECT DISTINCT i.server_id
-		FROM sb_inbounds i JOIN sb_tls t ON i.tls_id = t.id
-		WHERE t.cert_id = ?`, certID)
+	rows, err := s.db.Query(`
+		WITH affected AS (
+			SELECT i.id, i.server_id
+			FROM sb_inbounds i JOIN sb_tls t ON i.tls_id = t.id
+			WHERE t.cert_id = ?
+			UNION
+			SELECT i.id, i.server_id
+			FROM sb_inbounds i JOIN sb_egresses e ON i.egress_id = e.id
+			WHERE e.tls_cert_id = ?
+		)
+		SELECT DISTINCT server_id FROM affected
+		UNION
+		SELECT DISTINCT r.server_id FROM sb_inbounds r
+		WHERE r.upstream_inbound_id IN (SELECT id FROM affected)
+		UNION
+		SELECT DISTINCT r.server_id FROM nodes n JOIN sb_inbounds r ON r.tag = n.inbound_tag
+		WHERE n.type = 'self_built' AND n.route_upstream_broken = 0
+		  AND n.route_upstream_inbound_id IN (SELECT id FROM affected)`, certID, certID)
 	if err != nil {
 		return nil, err
 	}

@@ -203,9 +203,8 @@ it('paginates within a plan and intersects protocol with machine or location sea
   expect(group.queryByText('测试节点 22')).not.toBeInTheDocument()
 })
 
-it('专属地址、二维码、配置预览保持同一套餐，用户只能收紧两个方向的限速', async () => {
+it('专属地址、二维码、配置预览保持同一套餐，套餐限速只读展示不提供用户修改表单', async () => {
   const url = 'https://fixture.invalid/sub/only-this-line'
-  m.put.mockResolvedValue({ id: 1 })
   open(0, false, { package_id: 17, kind: 'plan', plan_url: url,
     admin_rate: { upload_mbps: 0, download_mbps: 80 },
     personal_rate: { upload_mbps: 0, download_mbps: 0 },
@@ -221,13 +220,7 @@ it('专属地址、二维码、配置预览保持同一套餐，用户只能收�
   await screen.findByRole('dialog', { name:'fixture.yml' })
   expect(m.get.mock.calls.some(([s]) => s.includes('package_id=17') && s.includes('profile=proxy-all'))).toBe(true)
   fireEvent.keyDown(document.activeElement!, {key:'Escape'})
-  fireEvent.click(await screen.findByRole('button', { name:/限速设置/ }))
-  const down = screen.getByLabelText('下载限速（Mbps）')
-  expect(down).toHaveValue(0)
-  fireEvent.change(down, {target: {value:'81'}})
-  fireEvent.click(screen.getByRole('button', { name:'保存限速' }))
-  expect(m.put).not.toHaveBeenCalled()
-  fireEvent.change(down, {target: {value:'25'}})
-  fireEvent.click(screen.getByRole('button', { name:'保存限速' }))
-  await waitFor(() => expect(m.put).toHaveBeenCalledWith('/api/user/plans/1/bandwidth', {upload_mbps:0,download_mbps:25}))
+  expect(screen.getByText(/套餐限速：下载 80 Mbps，上传 不限速/)).toBeVisible()
+  expect(screen.queryByRole('button', { name:/限速设置|保存限速/ })).not.toBeInTheDocument()
+  expect(screen.queryByLabelText('下载限速（Mbps）')).not.toBeInTheDocument()
 })

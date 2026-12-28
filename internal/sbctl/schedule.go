@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -135,9 +136,17 @@ func (c *Controller) scheduleLocked(target int64) SyncTicket {
 		return ticket
 	}
 	c.schedRunning = true
-	go c.drain()
+	c.drainWG.Add(1)
+	go func() {
+		defer c.drainWG.Done()
+		c.drain()
+	}()
 	return ticket
 }
+
+// Wait blocks until any in-flight async drain goroutine finishes. Called during
+// graceful shutdown before closing the database.
+func (c *Controller) Wait() { c.drainWG.Wait() }
 
 // drain runs queued rebuilds until nothing is pending, then exits. A full
 // rebuild subsumes any individually-queued servers, so they inherit its outcome
@@ -184,7 +193,41 @@ func (c *Controller) drain() {
 		}
 		c.deployQueued(servers, func(id int64) {
 			c.runOne(id, func() error { return c.rebuildServer(id, !strict[id]) })
+			if c.status(id).State == "ok" {
+				c.requeueBlockedEntries(id)
+			}
 		})
+	}
+}
+
+// requeueBlockedEntries automatically retries relay entry servers that were
+// previously aborted solely because landing server id had failed verification.
+func (c *Controller) requeueBlockedEntries(landingID int64) {
+	needs, err := deploymentDependencies(c.st)
+	if err != nil || len(needs) == 0 {
+		return
+	}
+	c.schedMu.Lock()
+	defer c.schedMu.Unlock()
+	if c.pendingAll {
+		return
+	}
+	for entryID, deps := range needs {
+		found := false
+		for _, d := range deps {
+			if d == landingID {
+				found = true
+				break
+			}
+		}
+		if !found || c.pendingServer[entryID] {
+			continue
+		}
+		st := c.syncStatus[entryID]
+		if st.State == "failed" && strings.Contains(st.Error, "已中止入口") {
+			c.pendingServer[entryID] = true
+			c.putStatusLocked(entryID, SyncStatus{State: "pending", At: time.Now().Unix()})
+		}
 	}
 }
 

@@ -2,6 +2,9 @@ package sshctl
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"path"
 	"strings"
@@ -13,6 +16,119 @@ import (
 )
 
 type configSnapshot struct{ file, hash string }
+
+// filterRestoredListeners adapts candidate verification targets to the config
+// actually restored on disk. When a candidate added an inbound, changed a port
+// or listen address, or rotated a TLS certificate, verifying the candidate's
+// new listener/leaf against the old config would always fail.
+func filterRestoredListeners(restoredJSON []byte, candidates []ManagedListener) []ManagedListener {
+	if len(candidates) == 0 || len(restoredJSON) == 0 {
+		return candidates
+	}
+	var parsed struct {
+		Inbounds []struct {
+			Type   string `json:"type"`
+			Listen string `json:"listen"`
+			Port   int    `json:"listen_port"`
+			TLS    struct {
+				Enabled     bool `json:"enabled"`
+				Certificate any  `json:"certificate"`
+				Reality     struct {
+					Enabled bool `json:"enabled"`
+				} `json:"reality"`
+			} `json:"tls"`
+		} `json:"inbounds"`
+	}
+	if err := json.Unmarshal(restoredJSON, &parsed); err != nil || parsed.Inbounds == nil {
+		// Non-sing-box test fixture (e.g. {"version":1}) — preserve legacy targets.
+		return candidates
+	}
+	type listenerKey struct {
+		kind   string
+		listen string
+		port   int
+	}
+	parseLeaf := func(raw any) *x509.Certificate {
+		var data string
+		switch v := raw.(type) {
+		case string:
+			data = v
+		case []any:
+			for _, line := range v {
+				if s, ok := line.(string); ok {
+					data += s + "\n"
+				}
+			}
+		}
+		if data == "" {
+			return nil
+		}
+		block, _ := pem.Decode([]byte(data))
+		if block == nil || block.Type != "CERTIFICATE" {
+			return nil
+		}
+		leaf, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil
+		}
+		return leaf
+	}
+	byKey := make(map[listenerKey]struct {
+		tlsEnabled bool
+		reality    bool
+		leaf       *x509.Certificate
+	}, len(parsed.Inbounds))
+	for _, ib := range parsed.Inbounds {
+		if ib.Port < 1 || ib.Port > 65535 {
+			continue
+		}
+		byKey[listenerKey{ib.Type, ib.Listen, ib.Port}] = struct {
+			tlsEnabled bool
+			reality    bool
+			leaf       *x509.Certificate
+		}{
+			tlsEnabled: ib.TLS.Enabled,
+			reality:    ib.TLS.Reality.Enabled,
+			leaf:       parseLeaf(ib.TLS.Certificate),
+		}
+	}
+	var out []ManagedListener
+	for _, c := range candidates {
+		kind := c.Kind
+		if kind == "reality-listener" {
+			// Cannot uniquely match type without original protocol; match by listen+port.
+			found := false
+			for k, v := range byKey {
+				if k.listen == c.Listen && k.port == c.Port && v.reality {
+					found = true
+					break
+				}
+			}
+			if found {
+				out = append(out, c)
+			}
+			continue
+		}
+		old, ok := byKey[listenerKey{kind, c.Listen, c.Port}]
+		if !ok {
+			continue
+		}
+		target := c
+		if c.TLS {
+			if !old.tlsEnabled || old.reality {
+				continue
+			}
+			if old.leaf != nil {
+				target.Leaf = old.leaf
+			} else if c.Leaf != nil {
+				// Old config did not inline this cert; do not pin candidate's new leaf.
+				target.Leaf = nil
+			}
+		}
+		out = append(out, target)
+	}
+	return out
+}
 
 func (m *RemoteManager) snapshotConfig(ctx context.Context, client *ssh.Client, cfg *ServerConfig) (configSnapshot, error) {
 	cfgPath := shellQuote(cfg.ConfigPath)
@@ -51,7 +167,7 @@ func (m *RemoteManager) removeConfigSnapshot(client *ssh.Client, cfg *ServerConf
 }
 
 func (m *RemoteManager) rollbackConfig(_ context.Context, client *ssh.Client, cfg *ServerConfig, backup configSnapshot, desired []byte, cause error, restart bool) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
 	defer cancel()
 	file := shellQuote(cfg.ConfigPath)
 	cand := configHash(remoteBytes(desired))
@@ -91,10 +207,22 @@ func (m *RemoteManager) rollbackConfig(_ context.Context, client *ssh.Client, cf
 	if err := m.restartService(ctx, client, cfg); err != nil {
 		return fmt.Errorf("%w；已恢复原配置，但不能确认服务已恢复：%v", cause, err)
 	}
-	// A previous configuration may expose a different set of listeners.
-	// Never certify it from systemd alone or dial an unregistered old port.
-	if err := verifyListeners(ctx, cfg.BusinessListeners, client.DialContext); err != nil {
-		return fmt.Errorf("%w；已恢复原配置，但当前登记入站未通过回退复验: %v", cause, err)
+	targets := cfg.BusinessListeners
+	if len(targets) > 0 {
+		if restoredRaw, readErr := m.runElevated(ctx, client, cfg, "cat "+file+" 2>/dev/null"); readErr == nil && strings.TrimSpace(restoredRaw) != "" {
+			targets = filterRestoredListeners([]byte(restoredRaw), targets)
+		}
 	}
+	// Only re-verify listeners that actually exist in the restored config.
+	// When no candidate listener existed previously (e.g. a brand-new inbound),
+	// systemd active verification above confirms the previous config is running.
+	if len(targets) > 0 {
+		if err := verifyListeners(ctx, targets, client.DialContext); err != nil {
+			return fmt.Errorf("%w；已恢复原配置，但当前登记入站未通过回退复验: %v", cause, err)
+		}
+	}
+	m.mu.Lock()
+	delete(m.restartPending, cfg.ID)
+	m.mu.Unlock()
 	return &sbproc.ConfigApplyError{Cause: cause, Restored: true}
 }

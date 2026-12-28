@@ -379,6 +379,38 @@ func (a *API) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		status = *req.Status
 	}
 
+	// Resolve and validate the manual allowance grant BEFORE any writes so an
+	// invalid grant cannot commit a password reset / session logout first.
+	var manual *store.ManualGrant
+	switch {
+	case req.ManualEnabled != nil:
+		g := store.ManualGrant{Enabled: *req.ManualEnabled}
+		if req.ManualTraffic != nil && *req.ManualTraffic >= 0 {
+			g.Traffic = *req.ManualTraffic
+		}
+		if req.ManualExpiry != nil && *req.ManualExpiry >= 0 {
+			g.Expiry = *req.ManualExpiry
+		}
+		if g.Enabled && g.Traffic <= 0 {
+			fail(w, http.StatusBadRequest, "管理员额度的流量必须大于 0")
+			return
+		}
+		manual = &g
+	case req.TrafficLimit != nil || req.ExpiryAt != nil:
+		g := store.ManualGrant{Enabled: true}
+		if req.TrafficLimit != nil && *req.TrafficLimit >= 0 {
+			g.Traffic = *req.TrafficLimit
+		}
+		if req.ExpiryAt != nil && *req.ExpiryAt >= 0 {
+			g.Expiry = *req.ExpiryAt
+		}
+		if g.Traffic <= 0 {
+			fail(w, http.StatusBadRequest, "管理员额度的流量必须大于 0")
+			return
+		}
+		manual = &g
+	}
+
 	// ---- writes ----
 
 	if !profile.Empty() && req.Password == nil && req.Email == nil && req.Remark == nil &&
@@ -423,40 +455,6 @@ func (a *API) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusInternalServerError, "保存备注失败")
 			return
 		}
-	}
-
-	// Resolve the manual allowance grant. New clients send manual_enabled explicitly;
-	// older clients send traffic_limit/expiry_at, which we map onto the grant. When
-	// none of these are present the edit only touches status/reset, so leave the grant
-	// unchanged (nil) rather than deleting it.
-	var manual *store.ManualGrant
-	switch {
-	case req.ManualEnabled != nil:
-		g := store.ManualGrant{Enabled: *req.ManualEnabled}
-		if req.ManualTraffic != nil && *req.ManualTraffic >= 0 {
-			g.Traffic = *req.ManualTraffic
-		}
-		if req.ManualExpiry != nil && *req.ManualExpiry >= 0 {
-			g.Expiry = *req.ManualExpiry
-		}
-		if g.Enabled && g.Traffic <= 0 {
-			fail(w, http.StatusBadRequest, "管理员额度的流量必须大于 0")
-			return
-		}
-		manual = &g
-	case req.TrafficLimit != nil || req.ExpiryAt != nil:
-		g := store.ManualGrant{Enabled: true}
-		if req.TrafficLimit != nil && *req.TrafficLimit >= 0 {
-			g.Traffic = *req.TrafficLimit
-		}
-		if req.ExpiryAt != nil && *req.ExpiryAt >= 0 {
-			g.Expiry = *req.ExpiryAt
-		}
-		if g.Traffic <= 0 {
-			fail(w, http.StatusBadRequest, "管理员额度的流量必须大于 0")
-			return
-		}
-		manual = &g
 	}
 
 	if err := a.st.AdminUpdateUser(id, status, req.ResetTraffic, manual); err != nil {

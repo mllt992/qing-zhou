@@ -37,7 +37,7 @@ func TestChangePlanInPlaceAndRefund(t *testing.T) {
 	if err = s.UpdatePlanPreference(uid, b.ID, nil, "old-link"); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.UpdatePlanPreference(uid, b.ID, &Bandwidth{Download: 10}, ""); err != nil {
+	if _, err = s.DB().Exec("UPDATE plan_identities SET download_mbps=10 WHERE user_id=? AND package_id=?", uid, old.ID); err != nil {
 		t.Fatal(err)
 	}
 	req := PlanChange{From: old.ID, Target: target.ID, Days: 90}
@@ -70,7 +70,7 @@ func TestChangePlanInPlaceAndRefund(t *testing.T) {
 		t.Fatal(err)
 	}
 	after := changeBucket(t, s, uid, oid)
-	if after.ID != b.ID || after.PackageID != target.ID || after.ExpiryAt != b.ExpiryAt || after.UsedUp != 15*giB || after.UsedDown != 27*giB || after.AutoRenew || after.Rate().Download != 10 || after.PlanToken != "" {
+	if after.ID != b.ID || after.PackageID != target.ID || after.ExpiryAt != b.ExpiryAt || after.UsedUp != 15*giB || after.UsedDown != 27*giB || after.AutoRenew || after.Rate() != target.Bandwidth || after.PlanToken != "" {
 		t.Fatal("replacement state")
 	}
 	if u, _, err := s.SubscriptionOwner("old-link"); err != nil || u != nil {

@@ -52,7 +52,6 @@ func (a *API) handleMonitorReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_ = a.st.TouchProbeSeen(sv.ID)
 	_ = a.st.UpdateServerStatus(sv.ID, "online")
 
 	// New probes use this response as a tiny control plane and reset their live
