@@ -1,0 +1,236 @@
+diff --git a/experimental/v2rayapi/qz_bandwidth.go b/experimental/v2rayapi/qz_bandwidth.go
+new file mode 100644
+index 0000000..e9ec0a9
+--- /dev/null
++++ b/experimental/v2rayapi/qz_bandwidth.go
+@@ -0,0 +1,123 @@
++package v2rayapi
++
++import (
++	"context"
++	"io"
++	"net"
++
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/common/buf"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++	"golang.org/x/time/rate"
++)
++
++// One budget per subscription line in the process, shared by all its TCP,
++// UDP, routed, scoped and compatibility identities. Rates are decimal Mbps.
++type duplex struct{ up, down *rate.Limiter }
++
++func planLimits(rules map[string]map[string]option.QZBandwidth) map[string]map[string]*duplex {
++	if len(rules) == 0 {
++		return nil
++	}
++	byTag := make(map[string]map[string]*duplex)
++	groups := make(map[string]*duplex)
++	for tag, users := range rules {
++		byTag[tag] = make(map[string]*duplex)
++		for user, r := range users {
++			if groups[r.Group] == nil {
++				groups[r.Group] = &duplex{direction(r.Upload), direction(r.Download)}
++			}
++			byTag[tag][user] = groups[r.Group]
++		}
++	}
++	return byTag
++}
++
++func direction(mbps int) *rate.Limiter {
++	if mbps <= 0 {
++		return nil
++	}
++	bytes := rate.Limit(mbps) * 125000
++	return rate.NewLimiter(bytes, max(65536, int(bytes/100)))
++}
++
++func waitBytes(ctx context.Context, l *rate.Limiter, n int) error {
++	if l == nil {
++		return nil
++	}
++	for n > 0 {
++		part := min(n, l.Burst())
++		if err := l.WaitN(ctx, part); err != nil {
++			return err
++		}
++		n -= part
++	}
++	return nil
++}
++
++// Preserve protocol handshake discovery through Upstream, but never allow
++// the copy loop to replace the rate-enforcing reader or writer.
++type limitedConn struct {
++	net.Conn
++	limit  *duplex
++	ctx    context.Context
++	cancel context.CancelFunc
++}
++
++func (c *limitedConn) Upstream() any { return c.Conn }
++func (c *limitedConn) Close() error  { c.cancel(); return c.Conn.Close() }
++func (c *limitedConn) Read(p []byte) (int, error) {
++	n, err := c.Conn.Read(p)
++	if e := waitBytes(c.ctx, c.limit.up, n); e != nil {
++		return 0, e
++	}
++	return n, err
++}
++func (c *limitedConn) Write(p []byte) (int, error) {
++	if c.limit.down == nil {
++		return c.Conn.Write(p)
++	}
++	written := 0
++	for len(p) > 0 {
++		part := min(len(p), c.limit.down.Burst())
++		if err := waitBytes(c.ctx, c.limit.down, part); err != nil {
++			return written, err
++		}
++		n, err := c.Conn.Write(p[:part])
++		written += n
++		if err != nil {
++			return written, err
++		}
++		if n != part {
++			return written, io.ErrShortWrite
++		}
++		p = p[n:]
++	}
++	return written, nil
++}
++
++type limitedPackets struct {
++	N.PacketConn
++	limit  *duplex
++	ctx    context.Context
++	cancel context.CancelFunc
++}
++
++func (c *limitedPackets) Upstream() any { return c.PacketConn }
++func (c *limitedPackets) Close() error  { c.cancel(); return c.PacketConn.Close() }
++func (c *limitedPackets) ReadPacket(b *buf.Buffer) (M.Socksaddr, error) {
++	before := b.Len()
++	addr, err := c.PacketConn.ReadPacket(b)
++	if err == nil {
++		err = waitBytes(c.ctx, c.limit.up, b.Len()-before)
++	}
++	return addr, err
++}
++func (c *limitedPackets) WritePacket(b *buf.Buffer, addr M.Socksaddr) error {
++	if err := waitBytes(c.ctx, c.limit.down, b.Len()); err != nil {
++		b.Release()
++		return err
++	}
++	return c.PacketConn.WritePacket(b, addr)
++}
+diff --git a/experimental/v2rayapi/qz_bandwidth_test.go b/experimental/v2rayapi/qz_bandwidth_test.go
+new file mode 100644
+index 0000000..55bc255
+--- /dev/null
++++ b/experimental/v2rayapi/qz_bandwidth_test.go
+@@ -0,0 +1,34 @@
++package v2rayapi
++
++import (
++	"context"
++	"github.com/sagernet/sing-box/option"
++	"io"
++	"net"
++	"testing"
++	"time"
++)
++
++func TestQZBandwidth(t *testing.T) {
++	r := option.QZBandwidth{Group: "line", Download: 1}
++	s := NewStatsService(option.V2RayStatsServiceOptions{Enabled: true, QZBandwidth: map[string]map[string]option.QZBandwidth{"a": {"one": r}, "b": {"two": r}}})
++	first, second := s.limits["a"]["one"], s.limits["b"]["two"]
++	if first != second || first.up != nil || first.down == nil || first.down.Limit() != 125000 {
++		t.Fatal("shared budget")
++	}
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	a, b := net.Pipe()
++	defer b.Close()
++	c := &limitedConn{a, first, ctx, cancel}
++	defer c.Close()
++	go io.Copy(io.Discard, b)
++	start := time.Now()
++	if n, err := c.Write(make([]byte, first.down.Burst()+31250)); err != nil || n != first.down.Burst()+31250 || time.Since(start) < 230*time.Millisecond {
++		t.Fatalf("write n=%d error=%v elapsed=%v", n, err, time.Since(start))
++	}
++	cancel()
++	if waitBytes(ctx, second.down, 65536) == nil {
++		t.Fatal("ignored cancellation")
++	}
++}
+diff --git a/experimental/v2rayapi/stats.go b/experimental/v2rayapi/stats.go
+index 6f38fdd..7d6e424 100644
+--- a/experimental/v2rayapi/stats.go
++++ b/experimental/v2rayapi/stats.go
+@@ -28,6 +28,7 @@ var (
+ )
+ 
+ type StatsService struct {
++	limits    map[string]map[string]*duplex
+ 	createdAt time.Time
+ 	inbounds  map[string]bool
+ 	outbounds map[string]bool
+@@ -53,6 +54,7 @@ func NewStatsService(options option.V2RayStatsServiceOptions) *StatsService {
+ 		users[user] = true
+ 	}
+ 	return &StatsService{
++		limits:    planLimits(options.QZBandwidth),
+ 		createdAt: time.Now(),
+ 		inbounds:  inbounds,
+ 		outbounds: outbounds,
+@@ -87,6 +89,10 @@ func (s *StatsService) RoutedConnection(ctx context.Context, conn net.Conn, meta
+ 		writeCounter = append(writeCounter, s.loadOrCreateCounter("user>>>"+user+">>>traffic>>>downlink"))
+ 	}
+ 	s.access.Unlock()
++	if l := s.limits[inbound][user]; l != nil {
++		ctx, cancel := context.WithCancel(ctx)
++		conn = &limitedConn{conn, l, ctx, cancel}
++	}
+ 	return bufio.NewInt64CounterConn(conn, readCounter, writeCounter)
+ }
+ 
+@@ -116,6 +122,10 @@ func (s *StatsService) RoutedPacketConnection(ctx context.Context, conn N.Packet
+ 		writeCounter = append(writeCounter, s.loadOrCreateCounter("user>>>"+user+">>>traffic>>>downlink"))
+ 	}
+ 	s.access.Unlock()
++	if l := s.limits[inbound][user]; l != nil {
++		ctx, cancel := context.WithCancel(ctx)
++		conn = &limitedPackets{conn, l, ctx, cancel}
++	}
+ 	return bufio.NewInt64CounterPacketConn(conn, readCounter, nil, writeCounter, nil)
+ }
+ 
+diff --git a/option/experimental.go b/option/experimental.go
+index 5cf6f51..66d65be 100644
+--- a/option/experimental.go
++++ b/option/experimental.go
+@@ -46,9 +46,16 @@ type V2RayAPIOptions struct {
+ 	Stats  *V2RayStatsServiceOptions `json:"stats,omitempty"`
+ }
+ 
++type QZBandwidth struct {
++	Group    string `json:"group"`
++	Upload   int    `json:"upload_mbps"`
++	Download int    `json:"download_mbps"`
++}
++
+ type V2RayStatsServiceOptions struct {
+-	Enabled   bool     `json:"enabled,omitempty"`
+-	Inbounds  []string `json:"inbounds,omitempty"`
+-	Outbounds []string `json:"outbounds,omitempty"`
+-	Users     []string `json:"users,omitempty"`
++	QZBandwidth map[string]map[string]QZBandwidth `json:"qz_bandwidth,omitempty"`
++	Enabled     bool                              `json:"enabled,omitempty"`
++	Inbounds    []string                          `json:"inbounds,omitempty"`
++	Outbounds   []string                          `json:"outbounds,omitempty"`
++	Users       []string                          `json:"users,omitempty"`
+ }

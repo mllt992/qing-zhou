@@ -149,3 +149,45 @@ func TestServerAlertArchiveHistoryPlanAndBatch(t *testing.T) {
 		}
 	}
 }
+
+func TestUpgradeFromPlanChangesPreservesHistory(t *testing.T) {
+	st := openUnmigrated(t)
+	chain := st.migrations()
+	want := []string{
+		"000037_plan_subscriptions_and_bandwidth", "000038_plan_changes",
+		"000039_routing_audience", "000040_admin_access_and_write_audit", "000041_server_alert_archive",
+	}
+	for i, version := range want {
+		if len(chain) <= 36+i || chain[36+i].version() != version {
+			t.Fatalf("missing or reordered migration %s", version)
+		}
+	}
+	if err := st.runMigrations(chain[:38]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`
+		INSERT INTO routing_policies(rule_set_id,owner_type,action,tier,sort_order,created_at,updated_at)
+		VALUES(1,'admin','direct','admin_locked',17,1,1);
+		INSERT INTO mcp_audit_logs(tool_name,created_at) VALUES('historical_read',2);
+		INSERT INTO server_alerts(server_id,type,message,ts,first_ts,hits,read,resolved)
+		VALUES(1,'offline','old outage',3,3,1,1,1);`); err != nil {
+		t.Fatal(err)
+	}
+	for pass := 1; pass <= 2; pass++ {
+		if err := st.Migrate(); err != nil {
+			t.Fatalf("pass %d: %v", pass, err)
+		}
+		if n, err := st.ArchiveServerAlerts(time.Now()); err != nil || n != 0 {
+			t.Fatalf("archived %d events with unknown recovery date: %v", n, err)
+		}
+		for _, query := range []string{
+			"SELECT COUNT(*) FROM routing_policies WHERE sort_order=17 AND audience_kind='all' AND audience_id=0",
+			"SELECT COUNT(*) FROM mcp_audit_logs WHERE tool_name='historical_read' AND auth_kind='mcp'",
+			"SELECT COUNT(*) FROM server_alerts WHERE message='old outage' AND resolved=1 AND resolved_at=0",
+		} {
+			if n := scalar(t, st, query); n != 1 {
+				t.Fatalf("pass %d: %s returned %d", pass, query, n)
+			}
+		}
+	}
+}

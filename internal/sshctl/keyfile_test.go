@@ -89,7 +89,11 @@ func TestReadKeyFile_RefusesAWorldReadableKey(t *testing.T) {
 		t.Skip("Unix permission bits are not meaningful here")
 	}
 	dir := t.TempDir()
-	writeKey(t, dir, "loose", "key", 0o644)
+	// A restrictive process umask can remove the unsafe bits on creation.
+	name := writeKey(t, dir, "loose", "key", 0o600)
+	if err := os.Chmod(name, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	_, err := ReadKeyFile(dir, "loose")
 	if err == nil {
 		t.Fatal("a group/world-readable key was accepted")

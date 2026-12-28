@@ -594,10 +594,18 @@ func (a *API) handleHostedRuleSet(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	u, err := a.st.UserBySubToken(token)
+	u, pid, err := a.st.SubscriptionOwner(token)
 	if err != nil || u == nil || u.Status == "banned" {
 		http.NotFound(w, r)
 		return
+	}
+	if pid > 0 {
+		buckets, err := a.st.ListBuckets(u.ID)
+		b := activeLine(buckets, pid)
+		if err != nil || b == nil || b.PlanToken != token || !a.userMayReadNodes(u) {
+			http.NotFound(w, r)
+			return
+		}
 	}
 	set, err := a.st.HostedRuleSetFor(u.ID, setID)
 	if err != nil {

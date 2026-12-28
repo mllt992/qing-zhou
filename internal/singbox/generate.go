@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"sort"
 	"strings"
 )
@@ -33,14 +34,21 @@ const DefaultBaseConfig = `{
   "route": {"rules": [], "final": "direct"}
 }`
 
+type RateLimit struct {
+	Group    string `json:"group"`
+	Upload   int    `json:"upload_mbps"`
+	Download int    `json:"download_mbps"`
+}
+
 // User is one 轻舟 user's proxy credentials. A single user can appear in several
 // inbounds; each inbound renders only the fields its protocol needs.
 type User struct {
-	Name     string // identity used in users[] AND as the v2ray stats key
-	UUID     string // vless / vmess / tuic
-	Password string // hysteria2 / tuic / trojan
-	OwnerID  int64  `json:"-"` // panel ownership; internal metadata, never rendered on the wire
-	Relay    bool   `json:"-"` // received from a managed proxy; never a quota-debit authority
+	Limit    RateLimit `json:"-"`
+	Name     string    // identity used in users[] AND as the v2ray stats key
+	UUID     string    // vless / vmess / tuic
+	Password string    // hysteria2 / tuic / trojan
+	OwnerID  int64     `json:"-"` // panel ownership; internal metadata, never rendered on the wire
+	Relay    bool      `json:"-"` // received from a managed proxy; never a quota-debit authority
 }
 
 // Inbound is one sing-box inbound: its protocol Type, the pre-rendered body
@@ -202,6 +210,7 @@ func GenerateConfigWithOptions(base json.RawMessage, inbounds []Inbound, opt Opt
 	}
 
 	names := []string{}
+	limits := map[string]map[string]RateLimit{}
 	seen := map[string]bool{}
 	ibList := []interface{}{}
 	// Tags of the inbounds that actually make it into the config. Not the same
@@ -227,6 +236,16 @@ func GenerateConfigWithOptions(base json.RawMessage, inbounds []Inbound, opt Opt
 		users := []interface{}{}
 		for _, u := range su {
 			users = append(users, renderUser(ib.Type, u, m))
+			if !u.Relay && (u.Limit.Upload > 0 || u.Limit.Download > 0) {
+				tag, _ := m["tag"].(string)
+				if v2rayListen == "" || tag == "" || u.Limit.Group == "" {
+					return nil, errors.New("套餐限速需要支持限速的轻舟内核并启用 V2Ray 统计接口")
+				}
+				if limits[tag] == nil {
+					limits[tag] = map[string]RateLimit{}
+				}
+				limits[tag][u.Name] = u.Limit
+			}
 			if !seen[u.Name] {
 				seen[u.Name] = true
 				names = append(names, u.Name)
@@ -372,9 +391,13 @@ func GenerateConfigWithOptions(base json.RawMessage, inbounds []Inbound, opt Opt
 		if exp == nil {
 			exp = map[string]interface{}{}
 		}
+		stats := map[string]interface{}{"enabled": true, "users": names, "outbounds": meteringOutboundTags(relays)}
+		if len(limits) > 0 {
+			stats["qz_bandwidth"] = limits
+		}
 		exp["v2ray_api"] = map[string]interface{}{
 			"listen": v2rayListen,
-			"stats":  map[string]interface{}{"enabled": true, "users": names, "outbounds": meteringOutboundTags(relays)},
+			"stats":  stats,
 		}
 		cfg["experimental"] = exp
 	}

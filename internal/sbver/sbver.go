@@ -58,10 +58,11 @@ const PreviousReleaseVersion = "1.14.10+qz-trojan.b85be9da"
 // maintenance patch.
 const CurrentReleaseVersion = "1.14.11+qz-trojan.b85be9da"
 const TrojanHandshakeFixVersion = CurrentReleaseVersion
+const BandwidthVersion = CurrentReleaseVersion + "-bw.8ed0c18a"
 
 func HasVisionFramingFix(version string) bool {
 	switch version {
-	case VisionFramingFixVersion, TransportReadBufferFixVersion, LegacyTrojanHandshakeFixVersion, Release1144Version, Release1145Version, Release1148Version, PreviousReleaseVersion, CurrentReleaseVersion:
+	case VisionFramingFixVersion, TransportReadBufferFixVersion, LegacyTrojanHandshakeFixVersion, Release1144Version, Release1145Version, Release1148Version, PreviousReleaseVersion, CurrentReleaseVersion, BandwidthVersion:
 		return true
 	default:
 		return false
@@ -70,7 +71,7 @@ func HasVisionFramingFix(version string) bool {
 
 func HasTransportReadBufferFix(version string) bool {
 	switch version {
-	case TransportReadBufferFixVersion, LegacyTrojanHandshakeFixVersion, Release1144Version, Release1145Version, Release1148Version, PreviousReleaseVersion, CurrentReleaseVersion:
+	case TransportReadBufferFixVersion, LegacyTrojanHandshakeFixVersion, Release1144Version, Release1145Version, Release1148Version, PreviousReleaseVersion, CurrentReleaseVersion, BandwidthVersion:
 		return true
 	default:
 		return false
@@ -78,7 +79,7 @@ func HasTransportReadBufferFix(version string) bool {
 }
 
 func HasTrojanHandshakeFix(version string) bool {
-	return version == LegacyTrojanHandshakeFixVersion || version == Release1144Version || version == Release1145Version || version == Release1148Version || version == PreviousReleaseVersion || version == CurrentReleaseVersion
+	return version == LegacyTrojanHandshakeFixVersion || version == Release1144Version || version == Release1145Version || version == Release1148Version || version == PreviousReleaseVersion || version == CurrentReleaseVersion || version == BandwidthVersion
 }
 
 // Info is what the panel knows about one node's sing-box.

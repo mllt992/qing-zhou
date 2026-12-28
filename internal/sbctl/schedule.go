@@ -178,10 +178,9 @@ func (c *Controller) drain() {
 			}
 			continue
 		}
-		for _, id := range servers {
-			id := id
+		c.deployQueued(servers, func(id int64) {
 			c.runOne(id, func() error { return c.rebuildServer(id, !strict[id]) })
-		}
+		})
 	}
 }
 

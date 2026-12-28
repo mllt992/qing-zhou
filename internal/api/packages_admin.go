@@ -22,6 +22,9 @@ var queueKeyRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 // would credit points on "purchase"; a negative traffic would reduce quota while
 // charging; a plan with no duration never expires by accident.
 func validatePackage(p *store.Package) string {
+	if !p.Bandwidth.Valid() || (p.Type != "plan" && p.Bandwidth != (store.Bandwidth{})) {
+		return "限速仅适用于订阅套餐，请填写 0 至 1000000 的整数 Mbps"
+	}
 	p.QueueKey = strings.TrimSpace(p.QueueKey)
 	if !validPkgTypes[p.Type] {
 		return "商品类型必须为 traffic / plan"
@@ -133,6 +136,10 @@ func (a *API) handleAdminCreatePackage(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, msg)
 		return
 	}
+	if p.Bandwidth != (store.Bandwidth{}) && a.st.CheckPlanBandwidth(0, p.GroupIDs) != nil {
+		fail(w, 409, store.ErrBandwidthCore.Error())
+		return
+	}
 	if p.Stock == 0 {
 		p.Stock = -1 // default unlimited
 	}
@@ -195,6 +202,7 @@ func (a *API) handleAdminUpdatePackage(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "商品不存在")
 		return
 	}
+	previousRate := p.Bandwidth
 	if err := json.NewDecoder(r.Body).Decode(p); err != nil {
 		fail(w, http.StatusBadRequest, "请求格式错误")
 		return
@@ -209,10 +217,17 @@ func (a *API) handleAdminUpdatePackage(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, msg)
 		return
 	}
+	if p.Bandwidth != (store.Bandwidth{}) && (previousRate != p.Bandwidth || updatePlanGroups) && a.st.CheckPlanBandwidth(id, p.GroupIDs) != nil {
+		fail(w, 409, store.ErrBandwidthCore.Error())
+		return
+	}
 	p.ID = int64(id)
 	if err := a.st.UpdatePackage(*p); err != nil {
 		fail(w, http.StatusInternalServerError, "更新商品失败")
 		return
+	}
+	if previousRate != p.Bandwidth || updatePlanGroups {
+		defer a.sbRebuildLog()
 	}
 	if updatePlanGroups {
 		if err := a.st.SetPlanGroups(id, p.GroupIDs); err != nil {

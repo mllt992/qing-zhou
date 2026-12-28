@@ -1,3 +1,4 @@
+import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { refreshSidebarIndicators } from '@/utils/sidebarIndicators'
 import { useSearchParams } from 'react-router-dom'
 import React, { useEffect, useRef, useState } from 'react'
@@ -32,6 +33,20 @@ interface Announcement {
   created_at: number
 }
 
+interface InboxPage {
+  items: InAppNotice[]
+  unread_count: number
+  has_more?: boolean
+  next_before_id?: number
+}
+
+function inboxURL(unread:boolean, before:number) {
+  const params = new URLSearchParams()
+  if (unread) params.set('unread','1')
+  if (before) params.set('before_id', String(before))
+  return '/api/user/notifications' + (params.size ? '?' + params.toString() : '')
+}
+
 interface InAppNotice {
   id: number
   title: string
@@ -54,7 +69,7 @@ function readableSummary(raw: string) {
   return normalized.length > 210 ? normalized.slice(0, 210).trimEnd() + '…' : normalized
 }
 
-function NoticeCard({ item, onOpen }: { item: ReadableNotice; onOpen: (opener: HTMLButtonElement) => void }) {
+function NoticeCard({ item, onOpen, disabled }: { item: ReadableNotice; disabled?:boolean; onOpen: (opener: HTMLButtonElement) => void }) {
   const isInbox = 'read_at' in item
   const heading = `user-${isInbox ? 'inbox' : 'announcement'}-${item.id}`
   return (
@@ -68,7 +83,7 @@ function NoticeCard({ item, onOpen }: { item: ReadableNotice; onOpen: (opener: H
       <h2 id={heading} className="line-clamp-2 min-w-0 text-sm font-semibold leading-snug [overflow-wrap:anywhere]">{item.title}</h2>
       <p className="line-clamp-3 min-w-0 text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{readableSummary(item.content || '')}</p>
       <footer className="mt-auto flex min-w-0 border-t border-border pt-2">
-        <Button size="sm" variant="ghost" className="after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring" aria-label={`查看详情：${item.title}`} onClick={(event) => onOpen(event.currentTarget)}>
+        <Button size="sm" disabled={disabled} variant="ghost" className="after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring" aria-label={`查看详情：${item.title}`} onClick={(event) => onOpen(event.currentTarget)}>
           查看详情 <ArrowRight className="size-3.5" />
         </Button>
       </footer>
@@ -119,6 +134,32 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
   const [items, setItems] = useState<Announcement[]>([])
   const [inbox, setInbox] = useState<InAppNotice[]>([])
   const [unreadInbox, setUnreadInbox] = useState(0)
+  const [unreadOnly,setUnreadOnly] = useState(false)
+  const [cursors,setCursors] = useState([0])
+  const [nextCursor,setNextCursor] = useState(0)
+  const [inboxBusy,setInboxBusy] = useState(false)
+  const [confirmAll,setConfirmAll] = useState(false)
+  const inboxRequest = useRef(0)
+
+  const applyPage = (data:InboxPage, unread:boolean, history:number[]) => {
+    setInbox(data.items ?? [])
+    setUnreadInbox(data.unread_count)
+    setUnreadOnly(unread)
+    setCursors(history)
+    setNextCursor(data.has_more ? data.next_before_id ?? 0 : 0)
+  }
+  const changePage = async (unread:boolean, history:number[]) => {
+    const request = ++inboxRequest.current
+    setInboxBusy(true)
+    try {
+      const data = await apiGet<InboxPage>(inboxURL(unread, history[history.length-1]))
+      if (request === inboxRequest.current) applyPage(data,unread,history)
+    } catch(e:any) {
+      if (request === inboxRequest.current) toast.error(e?.message || '加载通知失败，请重试。')
+    } finally {
+      if (request === inboxRequest.current) setInboxBusy(false)
+    }
+  }
   const [tickets, setTickets] = useState<Ticket[]>([])
   const [loading, setLoading] = useState(true)
   const [errors, setErrors] = useState<{ announcements?: string; inbox?: string; tickets?: string }>({})
@@ -140,12 +181,13 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
   const [replyBody, setReplyBody] = useState('')
 
   const load = async () => {
+    const request = ++inboxRequest.current
     setLoading(true)
     setErrors({})
     try {
       const [aRes, iRes, tRes] = await Promise.allSettled([
         ticketsOnly ? Promise.resolve(undefined) : apiGet<Announcement[] | { announcements?: Announcement[] }>('/api/user/announcements'),
-        ticketsOnly ? Promise.resolve(undefined) : apiGet<{ items?: InAppNotice[]; unread_count?: number }>('/api/user/notifications'),
+        ticketsOnly ? Promise.resolve(undefined) : apiGet<InboxPage>(inboxURL(unreadOnly, 0)),
         ticketsOnly ? apiGet<{ items?: Ticket[] }>('/api/user/tickets') : Promise.resolve(undefined),
       ])
       setErrors({
@@ -156,10 +198,7 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
       if (aRes.status === 'fulfilled') {
         setItems(Array.isArray(aRes.value) ? aRes.value : aRes.value?.announcements || [])
       }
-      if (iRes.status === 'fulfilled') {
-        setInbox(iRes.value?.items || [])
-        setUnreadInbox(iRes.value?.unread_count || 0)
-      }
+      if (request === inboxRequest.current && iRes.status === 'fulfilled' && iRes.value) applyPage(iRes.value,unreadOnly,[0])
       if (tRes.status === 'fulfilled') {
         setTickets(tRes.value?.items || [])
       }
@@ -192,29 +231,39 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
   const markAllRead = async () => {
     try {
       if (tab === 'inbox') {
-        await apiPost('/api/user/notifications/read', { all: true })
-      refreshSidebarIndicators()
+        setInboxBusy(true)
+        const data = await apiPost<{unread_count:number}>('/api/user/notifications/read', { all: true })
+        refreshSidebarIndicators()
         setInbox((prev) => prev.map((n) => ({ ...n, read_at: Date.now() / 1000 })))
-        setUnreadInbox(0)
+        setUnreadInbox(data.unread_count)
+        setConfirmAll(false)
+        if (unreadOnly) await changePage(true,[0])
       } else {
         await apiPost('/api/user/announcements/read', {})
-      refreshSidebarIndicators()
+        refreshSidebarIndicators()
         setItems((prev) => prev.map((a) => ({ ...a, read: true })))
       }
       toast.success('已全部标为已读')
     } catch (e: any) {
       toast.error(e?.message || '操作失败')
+    } finally {
+      setInboxBusy(false)
     }
   }
 
   const markOneInboxRead = async (n: InAppNotice) => {
     if (n.read_at > 0) return
     try {
-      await apiPost('/api/user/notifications/read', { ids: [n.id] })
+      setInboxBusy(true)
+      const data = await apiPost<{unread_count?:number}>('/api/user/notifications/read', { ids: [n.id] })
       refreshSidebarIndicators()
       setInbox((prev) => prev.map((x) => (x.id === n.id ? { ...x, read_at: Math.floor(Date.now() / 1000) } : x)))
-      setUnreadInbox((v) => Math.max(0, v - 1))
-    } catch {}
+      setUnreadInbox((v) => data?.unread_count ?? Math.max(0, v - 1))
+    } catch {
+      toast.error('标记已读失败，请重新打开通知。')
+    } finally {
+      setInboxBusy(false)
+    }
   }
 
   const openNotice = (item: ReadableNotice, opener: HTMLButtonElement) => {
@@ -300,6 +349,7 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
     return <LoadingState text="加载公告通知与工单…" />
   }
   const error = errors[tab]
+  const visibleInbox = unreadOnly ? inbox.filter(item => !item.read_at) : inbox
 
   return (
     <div className="min-w-0 max-w-full space-y-4 max-sm:px-0.5">
@@ -314,11 +364,11 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
               <Plus className="h-3.5 w-3.5" /> 提交工单
             </Button>
           ) : (
-            <Button variant="outline" size="sm" onClick={markAllRead}>
+            <Button variant="outline" size="sm" disabled={loading || inboxBusy} onClick={() => tab === 'inbox' ? setConfirmAll(true) : void markAllRead()}>
               <CheckCheck className="h-3.5 w-3.5" /> 全部已读
             </Button>
           )}
-          <Button variant="outline" size="icon" onClick={load} aria-label="刷新">
+          <Button variant="outline" size="icon" disabled={loading || inboxBusy} onClick={load} aria-label="刷新">
             <RefreshCw className="h-4 w-4" />
           </Button>
         </div>
@@ -357,14 +407,28 @@ export function UserNotices({ ticketsOnly = false }: { ticketsOnly?: boolean }) 
         )
       )}
 
+      <ConfirmDialog open={confirmAll} onOpenChange={setConfirmAll} title="将全部站内通知标为已读？"
+        description="包括未加载的历史通知和当前筛选之外的通知。不会删除通知、工单或退款记录。"
+        confirmText="全部标为已读" loading={inboxBusy} onConfirm={markAllRead} />
       {!error && tab === 'inbox' && (
-        inbox.length === 0 ? (
-          <EmptyState title="暂无站内通知" description="工单回复、退款进度和管理员通知会出现在这里。" />
-        ) : (
-          <div className="grid min-w-0 max-w-full grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-3">
-            {inbox.map(item => <NoticeCard key={item.id} item={item} onOpen={opener => openNotice(item, opener)} />)}
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant={unreadOnly ? 'default' : 'outline'} size="sm" aria-pressed={unreadOnly} disabled={loading || inboxBusy}
+              onClick={() => changePage(!unreadOnly,[0])}>仅看未读</Button>
+            <span className="text-xs text-muted-foreground">第 {cursors.length} 页 · 未读 {unreadInbox}</span>
           </div>
-        )
+          {visibleInbox.length === 0 ? (
+            <EmptyState title={unreadOnly ? '本页暂无未读通知' : '暂无站内通知'} description="工单回复、退款进度和管理员通知会出现在这里。" />
+          ) : (
+            <div className="grid min-w-0 max-w-full grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-3">
+              {visibleInbox.map(item => <NoticeCard key={item.id} item={item} disabled={inboxBusy || loading} onOpen={opener => openNotice(item, opener)} />)}
+            </div>
+          )}
+          {(nextCursor > 0 || cursors.length > 1) && <nav aria-label="站内通知分页" className="flex flex-wrap justify-end gap-2">
+            <Button variant="outline" size="sm" disabled={loading || inboxBusy || cursors.length === 1} onClick={() => changePage(unreadOnly, cursors.slice(0,-1))}>上一页</Button>
+            <Button variant="outline" size="sm" disabled={loading || inboxBusy || !nextCursor} onClick={() => changePage(unreadOnly, [...cursors,nextCursor])}>下一页</Button>
+          </nav>}
+        </>
       )}
 
       {!error && tab === 'tickets' && (

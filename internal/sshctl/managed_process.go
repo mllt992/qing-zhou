@@ -16,11 +16,11 @@ func (m *RemoteManager) InspectManagedProcess(ctx context.Context, cfg *ServerCo
 	if err != nil {
 		return sbproc.ManagedProcess{}, err
 	}
-	client, err := m.dial(ctx, cfg)
+	client, release, err := m.acquire(ctx, cfg, false)
 	if err != nil {
 		return sbproc.ManagedProcess{}, err
 	}
-	defer client.Close()
+	defer release()
 	out, err := m.runElevated(ctx, client, cfg, "sh -c "+shellQuote(script))
 	if err != nil {
 		return sbproc.ManagedProcess{}, err

@@ -113,7 +113,7 @@ func (s *Store) CreateRefundRequest(orderID, userID int64, reason string) (*Refu
 	defer tx.Rollback()
 	var ownerID, price, pkgID int64
 	var status, snapStr string
-	err = tx.QueryRow(`SELECT user_id,price_points,status,package_snapshot,package_id FROM orders WHERE id=?`, orderID).
+	err = tx.QueryRow(`SELECT user_id,price_points,status,package_snapshot,entitlement_package_id FROM entitlement_orders WHERE id=?`, orderID).
 		Scan(&ownerID, &price, &status, &snapStr, &pkgID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrOrderNotFound
