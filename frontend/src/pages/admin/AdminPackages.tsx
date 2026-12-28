@@ -1,3 +1,4 @@
+import { RateFields, rateDraft, rateSummary, parseRate } from '@/components/shared/PlanBandwidth'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Edit3, Plus, Power, Trash2 } from 'lucide-react'
 import { apiDelete, apiGet, apiList, apiPost, apiPut } from '@/api'
@@ -52,6 +53,8 @@ interface AdminPackage {
   sort_order?: number
   queue_key?: string
   monthly_bytes?: number
+  upload_mbps?: number
+  download_mbps?: number
   allow_advance?: boolean
   group_ids?: number[]
   user_group_ids?: number[]
@@ -80,6 +83,7 @@ export function AdminPackages() {
   const [options, setOptions] = useState<PlanOption[]>([])
   const [saving, setSaving] = useState(false)
 
+  const [rate, setRate] = useState(rateDraft())
   const [stock, setStock] = useState('-1')
   const [monthly, setMonthly] = useState(true)
   const [monthlyGb, setMonthlyGb] = useState('0')
@@ -119,6 +123,7 @@ export function AdminPackages() {
     setEditing(null)
     setHighlights([])
     setOptions([])
+    setRate(rateDraft())
     setStock('-1'); setMonthly(true); setMonthlyGb('0'); setAdvance(false); setQueue('')
     setBuyerIds([]); setNodeIds([]); setGroupsTouched({ buyers: false, nodes: false })
     setName('')
@@ -134,6 +139,7 @@ export function AdminPackages() {
     setEditing(p)
     setHighlights((p.highlights ?? []).map(text => createHighlight(text)))
     setOptions(p.options ?? [])
+    setRate(rateDraft(p))
     setStock(String(p.stock ?? -1)); setMonthly(p.monthly_reset ?? false); setMonthlyGb(String((p.monthly_bytes || 0) / GiB)); setAdvance(p.allow_advance ?? false); setQueue(p.queue_key || '')
     setBuyerIds(p.user_group_ids ?? []); setNodeIds(p.group_ids ?? []); setGroupsTouched({ buyers: false, nodes: false })
     setName(p.name)
@@ -150,6 +156,8 @@ export function AdminPackages() {
       toast.error('请填写商品名称')
       return
     }
+    const limits = parseRate(isTrafficPack ? rateDraft() : rate)
+    if (!limits) return toast.error('请填写 0 至 1000000 的整数 Mbps')
     const bytes = Math.round(Number(trafficGb) * GiB)
     const duration = Number(durationDays)
     const unitPoints = Number(points)
@@ -171,6 +179,7 @@ export function AdminPackages() {
         type: isTrafficPack ? 'traffic' : 'plan',
         traffic_bytes: bytes,
         stock: stockLimit,
+        ...limits,
         monthly_reset: !isTrafficPack && monthly,
         monthly_bytes: !isTrafficPack && monthly ? monthBytes : 0,
         allow_advance: !isTrafficPack && monthly && advance,
@@ -332,6 +341,7 @@ export function AdminPackages() {
                     <div className="g88-product-info text-xs text-muted-foreground">
                       <p className="leading-relaxed">{pkg.description || '暂无描述'}</p>
                       <p className="text-foreground">{isTraffic ? '流量包' : '订阅计划'} · 库存 {pkg.stock == null ? '—' : pkg.stock < 0 ? '不限' : pkg.stock} · {pkg.subscribers ?? 0} 人订阅</p>
+                      {!isTraffic && <p>套餐限速为{rateSummary(pkg)}</p>}
                       <p>{pkg.user_group_ids?.length ? '专属用户组：' + pkg.user_group_ids.map(id => groups.buyers?.find(row => row.id === id)?.name || '#' + id).join('、') : '公开购买'}
                         {!!pkg.group_ids?.length && ' · 节点：' + pkg.group_ids.map(id => groups.nodes?.find(row => row.id === id)?.name || '#' + id).join('、')}
                         {pkg.queue_key && ' · 续期组 ' + pkg.queue_key}
@@ -441,6 +451,7 @@ export function AdminPackages() {
               <label className="grid gap-1 text-xs">库存（-1 为不限）<Input type="number" min="-1" value={stock} onChange={e => setStock(e.target.value)} /></label>
               {!isTrafficPack && <label className="grid gap-1 text-xs">续期组<Input value={queue} maxLength={64} onChange={e => setQueue(e.target.value)} /></label>}
             </div>
+            {!isTrafficPack && <RateFields value={rate} onChange={setRate} />}
             {!isTrafficPack && <div className="space-y-2 rounded-md border border-border p-3 text-xs">
               <label className="flex items-center justify-between gap-2">按月重置<Switch aria-label="按月重置" checked={monthly} onCheckedChange={setMonthly} /></label>
               {monthly && <>

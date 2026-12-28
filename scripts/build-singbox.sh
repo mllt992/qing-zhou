@@ -17,8 +17,9 @@ GO=${GO:-go}
 export GOWORK=off GOTOOLCHAIN=local
 output_dir=
 architectures=amd64,arm64
+bandwidth=0
 source_dir=
-usage() { echo "Usage: $0 --output-dir DIR [--arch amd64,arm64] [--source-dir LOCAL_GIT_REPO]"; }
+usage() { echo "Usage: $0 --output-dir DIR [--bandwidth] [--arch amd64,arm64] [--source-dir LOCAL_GIT_REPO]"; }
 while (($#)); do
   case "$1" in
     --output-dir|--arch|--source-dir)
@@ -29,6 +30,7 @@ while (($#)); do
         --source-dir) source_dir=$2 ;;
       esac
       shift 2 ;;
+    --bandwidth) bandwidth=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -78,6 +80,15 @@ if origin:
 VMESSCHK
 # Transport buffer fix shipped in official 1.14.3+; do not re-apply the 1.14.2 backport.
 bash "$script_root/apply-trojan-handshake-patch.sh" "$PWD"
+if ((bandwidth)); then
+  patch_file="$script_root/plan-bandwidth.patch"
+  echo "$BANDWIDTH_PATCH_SHA256  $patch_file" | sha256sum -c -
+  git apply --check "$patch_file"
+  git apply "$patch_file"
+  CORE_VERSION="$CORE_VERSION-bw.${BANDWIDTH_PATCH_SHA256:0:8}"
+  "$GO" test -mod=readonly -tags with_v2ray_api ./experimental/v2rayapi -run '^TestQZBandwidth' -count=1
+  echo "$BANDWIDTH_PATCH_SHA256" > "$work/bandwidth.sha256"
+fi
 cp go.mod "$work/expected.go.mod"
 printf 'Verified sing-box %s (%s), sing-vmess %s (%s)\n' "$SB_TAG" "$SB_COMMIT" "$VMESS_VERSION" "$VMESS_SUM"
 IFS=, read -r -a arches <<< "$architectures"
@@ -131,6 +142,8 @@ data = {
     'build_tags': sys.argv[10].split(','),
     'binaries': [],
 }
+if (work / 'bandwidth.sha256').exists():
+    data['bandwidth_patch_sha256'] = (work / 'bandwidth.sha256').read_text().strip()
 for arch in dict.fromkeys(sys.argv[9].split(',')):
     name = 'sing-box-linux-' + arch
     info = (work / ('buildinfo-' + arch + '.txt')).read_text()

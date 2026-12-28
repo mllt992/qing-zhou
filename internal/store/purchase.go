@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"math"
@@ -12,6 +14,7 @@ import (
 )
 
 var (
+	ErrPurchaseMismatch  = errors.New("该请求编号已用于其他购买条件，请重新选择")
 	ErrPackageDisabled   = errors.New("商品已下架")
 	ErrPackageNotAllowed = errors.New("该商品仅限指定用户组购买")
 	ErrOutOfStock        = errors.New("商品库存不足")
@@ -59,18 +62,46 @@ func (s *Store) Purchase(userID int64, pkg *Package, idemKey string, sync func(u
 	return s.PurchaseDuration(userID, pkg, 0, idemKey, sync)
 }
 
-// PurchaseDuration is Purchase for a package that sells several durations:
-// days picks one of pkg.Options (0 = the default one). The choice is re-resolved
-// against the fresh in-tx package, so the price charged and the quota granted are
-// the ones currently published for that duration — never the ones the client saw.
-func (s *Store) PurchaseDuration(userID int64, pkg *Package, days int64, idemKey string, sync func(updated *User, resetUsed bool) error) (*PurchaseResult, error) {
-	if !pkg.Enabled {
-		return nil, ErrPackageDisabled
-	}
-	if pkg.Stock == 0 {
-		return nil, ErrOutOfStock
-	}
+// ShopOffer carries a version per duration. Selling another unit does not
+// invalidate the buyer's quote; changing a material term does.
+type ShopOffer struct {
+	*Package
+	QuoteVersions map[int64]string `json:"quote_versions"`
+}
 
+func (p *Package) Offer() ShopOffer {
+	offer := ShopOffer{Package: p, QuoteVersions: map[int64]string{p.DurationDays: p.quoteVersion()}}
+	for _, o := range p.Options {
+		if resolved, err := p.forDuration(o.Days); err == nil {
+			offer.QuoteVersions[o.Days] = resolved.quoteVersion()
+		}
+	}
+	return offer
+}
+
+func (p *Package) quoteVersion() string {
+	terms, _ := json.Marshal([]any{p.ID, p.Name, p.Type, p.QueueKey, p.DurationDays, p.PricePoints, p.TrafficBytes, p.MonthlyReset, p.MonthlyBytes, p.AllowAdvance})
+	version := sha256.Sum256(terms)
+	return hex.EncodeToString(version[:])
+}
+
+type QuoteChanged struct{ Offer ShopOffer }
+
+func (*QuoteChanged) Error() string {
+	return "请刷新商城后重新确认最新报价，本次未扣款"
+}
+
+func (s *Store) PurchaseDuration(userID int64, pkg *Package, days int64, idemKey string, sync func(updated *User, resetUsed bool) error) (*PurchaseResult, error) {
+	var version string
+	if selected, err := pkg.forDuration(days); err == nil {
+		version = selected.quoteVersion()
+	}
+	return s.PurchaseQuoted(userID, pkg.ID, days, idemKey, version, sync)
+}
+
+// PurchaseQuoted checks a shop quote inside the same transaction as the debit.
+// Missing or stale versions require confirmation unless this is a replay.
+func (s *Store) PurchaseQuoted(userID, packageID, days int64, idemKey, version string, sync func(updated *User, resetUsed bool) error) (*PurchaseResult, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -96,61 +127,70 @@ func (s *Store) PurchaseDuration(userID int64, pkg *Package, days int64, idemKey
 	// double-charge. The BEGIN IMMEDIATE lock serializes a concurrent duplicate; the
 	// unique (user_id, idempotency_key) index is the backstop if two race past here.
 	if idemKey != "" {
-		var oid int64
-		qerr := tx.QueryRow(`SELECT id FROM orders WHERE user_id=? AND idempotency_key=?`, userID, idemKey).Scan(&oid)
+		var o Order
+		var snapshot string
+		qerr := tx.QueryRow(`SELECT id,package_id,package_snapshot,price_points,status,created_at,refunded_points,refunded_at,refund_ratio,refunded_traffic FROM orders WHERE user_id=? AND idempotency_key=?`, userID, idemKey).
+			Scan(&o.ID, &o.PackageID, &snapshot, &o.PricePoints, &o.Status, &o.CreatedAt, &o.RefundedPoints, &o.RefundedAt, &o.RefundRatio, &o.RefundedTraffic)
 		if qerr == nil {
-			_ = tx.Rollback() // no writes yet — release the lock
-			o, _ := s.GetOrder(oid)
-			entStatus, planID, planExp := s.lookupOrderPurchaseEntitlement(userID, o)
-			return &PurchaseResult{
-				Order:             o,
-				User:              u,
-				EntitlementStatus: entStatus,
-				PlanID:            planID,
-				PlanExpiryAt:      planExp,
-			}, nil
+			var original orderSnapshot
+			if err := json.Unmarshal([]byte(snapshot), &original); err != nil {
+				return nil, err
+			}
+			if o.PackageID != packageID || (original.RequestedDays != nil && days != *original.RequestedDays) ||
+				(original.RequestedDays == nil && days != 0 && days != original.DurationDays) {
+				return nil, ErrPurchaseMismatch
+			}
+			o.UserID, o.Name, o.Type = userID, original.Name, original.Type
+			res := &PurchaseResult{Order: &o, User: u}
+			if o.Status == "refunded" {
+				res.EntitlementStatus = "refunded"
+			} else if o.Type == "traffic" {
+				res.EntitlementStatus = "pool"
+			} else {
+				err = tx.QueryRow(`SELECT p.id,p.status,p.expiry_at FROM user_plans p JOIN entitlement_orders o
+ ON o.id=p.order_id AND o.user_id=p.user_id AND p.package_id=o.entitlement_package_id WHERE p.user_id=? AND o.package_id=? AND p.order_id=?`, userID, packageID, o.ID).
+					Scan(&res.PlanID, &res.EntitlementStatus, &res.PlanExpiryAt)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return nil, err
+				}
+			}
+			return res, nil
 		}
 		if !errors.Is(qerr, sql.ErrNoRows) {
 			return nil, qerr
 		}
 	}
 
-	// Re-read the package INSIDE the transaction. The pkg the handler passed was
-	// loaded before the tx and may be stale — disabled, repriced, or sold out by
-	// a concurrent buyer. Authoritative price/stock/traffic come from here; the
-	// BEGIN IMMEDIATE write lock keeps a competing buyer from racing the stock.
-	fresh, err := scanPackage(tx.QueryRow(`SELECT `+pkgCols+` FROM packages WHERE id=?`, pkg.ID))
+	// Read sale conditions only for a new purchase, after idempotent replay.
+	fresh, err := scanPackage(tx.QueryRow(`SELECT `+pkgCols+` FROM packages WHERE id=?`, packageID))
 	if err != nil {
 		return nil, err
 	}
-	if fresh == nil {
+	if fresh == nil || !fresh.Enabled {
 		return nil, ErrPackageDisabled
 	}
-	fresh.GroupIDs = pkg.GroupIDs // not a column; preserve caller-supplied bindings
-	// Apply the buyer's duration choice to the fresh row: from here on pkg carries
-	// the price, traffic and duration of the selected option, so the funds check,
-	// the bucket, the snapshot and the ledger all agree on one combination.
-	if pkg, err = fresh.forDuration(days); err != nil {
-		return nil, err
-	}
-	if pkg.TrafficBytes <= 0 {
-		return nil, ErrPackageNoTraffic
-	}
-	if !pkg.Enabled {
-		return nil, ErrPackageDisabled
-	}
-	if pkg.Stock == 0 {
+	if fresh.Stock == 0 {
 		return nil, ErrOutOfStock
 	}
 	// Group gate, checked in-tx alongside enabled/stock for the same reason: the
 	// shop listing hides restricted packages, but a client can POST any id, and
 	// membership may be revoked between the listing and this call.
-	allowed, err := canBuyPackageTx(tx, userID, pkg.ID)
+	allowed, err := canBuyPackageTx(tx, userID, packageID)
 	if err != nil {
 		return nil, err
 	}
 	if !allowed {
 		return nil, ErrPackageNotAllowed
+	}
+	pkg, err := fresh.forDuration(days)
+	if err != nil && version == "" {
+		return nil, err
+	}
+	if err != nil || version != pkg.quoteVersion() {
+		return nil, &QuoteChanged{Offer: fresh.Offer()}
+	}
+	if pkg.TrafficBytes <= 0 {
+		return nil, ErrPackageNoTraffic
 	}
 	if u.Points < pkg.PricePoints {
 		return nil, ErrInsufficientFunds
@@ -174,7 +214,13 @@ func (s *Store) PurchaseDuration(userID int64, pkg *Package, days int64, idemKey
 	}
 
 	// Order (with package snapshot).
-	snap, _ := json.Marshal(pkg)
+	snap, err := json.Marshal(struct {
+		*Package
+		RequestedDays int64 `json:"requested_days"`
+	}{pkg, days})
+	if err != nil {
+		return nil, err
+	}
 	res, err := tx.Exec(`INSERT INTO orders (user_id, package_id, package_snapshot, price_points, status, idempotency_key, created_at)
 		VALUES (?,?,?,?, 'success', ?, ?)`, userID, pkg.ID, string(snap), pkg.PricePoints, idemKey, now)
 	if err != nil {
@@ -454,6 +500,17 @@ func (s *Store) DeleteOrder(id int64) error {
 // fraction is derived per the configured basis (traffic / time / min). The
 // entitlement reversal is identical in both modes — only the points differ.
 func (s *Store) RefundOrder(orderID, operatorID int64, mode string, sync func(updated *User, resetUsed bool) error) (*User, *RefundQuote, error) {
+	return s.refundOrder(orderID, operatorID, 0, mode, "订单已直接退款", sync)
+}
+
+func (s *Store) ApproveRefundRequest(requestID, orderID, operatorID int64, mode, note string, sync func(*User, bool) error) (*User, *RefundQuote, error) {
+	if requestID <= 0 {
+		return nil, nil, ErrRefundRequestNotFound
+	}
+	return s.refundOrder(orderID, operatorID, requestID, mode, strings.TrimSpace(note), sync)
+}
+
+func (s *Store) refundOrder(orderID, operatorID, requestID int64, mode, note string, sync func(*User, bool) error) (*User, *RefundQuote, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, nil, err
@@ -469,17 +526,28 @@ func (s *Store) RefundOrder(orderID, operatorID int64, mode string, sync func(up
 		userID, pkgID, price, createdAt int64
 		snap, status                    string
 	)
-	err = tx.QueryRow(`SELECT user_id, package_id, package_snapshot, price_points, status, created_at
-		FROM orders WHERE id=?`, orderID).Scan(&userID, &pkgID, &snap, &price, &status, &createdAt)
+	err = tx.QueryRow(`SELECT user_id, entitlement_package_id, package_snapshot, price_points, status, created_at
+		FROM entitlement_orders WHERE id=?`, orderID).Scan(&userID, &pkgID, &snap, &price, &status, &createdAt)
 	if err != nil {
 		return nil, nil, ErrOrderNotFound
 	}
 	if status == "refunded" {
 		return nil, nil, ErrAlreadyRefunded
 	}
+	if requestID > 0 {
+		var pending int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM refund_requests WHERE id=? AND order_id=? AND user_id=? AND status='pending'`, requestID, orderID, userID).Scan(&pending); err != nil {
+			return nil, nil, err
+		}
+		if pending != 1 {
+			return nil, nil, ErrRefundRequestProcessed
+		}
+	}
 
 	var sp orderSnapshot
-	_ = json.Unmarshal([]byte(snap), &sp)
+	if err := json.Unmarshal([]byte(snap), &sp); err != nil {
+		return nil, nil, err
+	}
 
 	u, err := scanUser(tx.QueryRow(`SELECT `+userCols+` FROM users WHERE id=?`, userID))
 	if err != nil {
@@ -494,7 +562,10 @@ func (s *Store) RefundOrder(orderID, operatorID int64, mode string, sync func(up
 	// Compute the prorated refund from the CURRENT (pre-reversal) bucket state,
 	// inside the tx so it sees any prior uncommitted writes. Must run before the
 	// bucket reversal below, which mutates the same bucket.
-	pol := s.refundPolicy()
+	pol, err := refundPolicy(tx)
+	if err != nil {
+		return nil, nil, err
+	}
 	if mode == "full" || mode == "prorated" {
 		pol.Mode = mode
 	}
@@ -533,15 +604,20 @@ func (s *Store) RefundOrder(orderID, operatorID int64, mode string, sync func(up
 	// renewed/stacked) plan bucket, or claw the traffic top-up back out of the
 	// pool (both clamped to what's already used).
 	if sp.Type == "plan" {
-		if err = reverseOrderBucket(tx, orderID, userID, pkgID, sp.TrafficBytes, sp.DurationDays, now); err != nil {
+		if err = reverseOrderBucket(tx, quote.plan, userID, sp.TrafficBytes, sp.DurationDays, now); err != nil {
 			return nil, nil, err
 		}
 		// If the bucket was fully removed and the current-plan pointer referenced
 		// this package, clear it so it doesn't dangle. (If the bucket survives the
 		// reversal, the pointer stays valid.)
 		var stillExists int
-		_ = tx.QueryRow(`SELECT 1 FROM user_plans WHERE user_id=? AND kind='plan' AND package_id=? LIMIT 1`, userID, pkgID).Scan(&stillExists)
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM user_plans WHERE user_id=? AND kind='plan' AND package_id=?`, userID, pkgID).Scan(&stillExists); err != nil {
+			return nil, nil, err
+		}
 		if stillExists == 0 {
+			if u.CurrentPlanID.Int64 == pkgID {
+				u.CurrentPlanID = sql.NullInt64{}
+			}
 			if _, err = tx.Exec(`UPDATE users SET current_plan_id=NULL WHERE id=? AND current_plan_id=?`, userID, pkgID); err != nil {
 				return nil, nil, err
 			}
@@ -582,8 +658,8 @@ func (s *Store) RefundOrder(orderID, operatorID int64, mode string, sync func(up
 	updated.UsedUp = newUp
 	updated.UsedDown = newDown
 	updated.ExpiryAt = newExpiry
-	if sp.Type == "plan" && u.CurrentPlanID.Valid && u.CurrentPlanID.Int64 == pkgID {
-		updated.CurrentPlanID = sql.NullInt64{}
+	if err := settleRefundRequests(tx, orderID, userID, operatorID, note, quote, now); err != nil {
+		return nil, nil, err
 	}
 
 	if sync != nil {
@@ -781,22 +857,6 @@ func (s *Store) ListOrders(userID int64, limit int) ([]*Order, error) {
 		return nil
 	})
 	return out, err
-}
-
-func (s *Store) lookupOrderPurchaseEntitlement(userID int64, o *Order) (string, int64, int64) {
-	if o == nil {
-		return "", 0, 0
-	}
-	if o.Type == "traffic" {
-		return "pool", 0, 0
-	}
-	var planID, planExp int64
-	var status string
-	if err := s.db.QueryRow(`SELECT id, status, expiry_at FROM user_plans WHERE user_id=? AND order_id=? ORDER BY id LIMIT 1`,
-		userID, o.ID).Scan(&planID, &status, &planExp); err == nil {
-		return status, planID, planExp
-	}
-	return "", 0, 0
 }
 
 // UserOrderSummary holds authoritative full-history aggregates for a single user.

@@ -18,6 +18,7 @@ import (
 	"qingzhou/internal/cfdns"
 	"qingzhou/internal/mailer"
 	"qingzhou/internal/sbctl"
+	"qingzhou/internal/sshctl"
 	"qingzhou/internal/store"
 	"qingzhou/internal/telegram"
 	"qingzhou/internal/themes"
@@ -104,6 +105,7 @@ type API struct {
 	// Where server rows may keep SSH private keys as files. Empty disables the
 	// feature; see sshctl/keyfile.go.
 	sshKeyDir string
+	sshPool   sshctl.Pool
 
 	// Node restart-loop watching (restartalert.go). Both are buffered and both
 	// are written to with a non-blocking send, so neither config deployment nor
@@ -350,6 +352,8 @@ func (a *API) Router() http.Handler {
 		pr.Post("/api/user/oauth2/unbind", a.handleOAuthUnbind)
 		pr.Get("/api/user/plans", a.handleUserPlans)
 		pr.Put("/api/user/plans/{id}/auto-renew", a.handleUserPlanAutoRenew)
+		pr.Put("/api/user/plans/{id}/bandwidth", a.handlePlanPreference)
+		pr.Post("/api/user/plans/{id}/subscription", a.handlePlanPreference)
 		pr.Get("/api/user/subscription", a.handleSubscription)
 		pr.Get("/api/user/subscription/content", a.handleSubscriptionContent)
 		pr.Get("/api/user/preferences", a.handleUserGetPreferences)
@@ -383,6 +387,7 @@ func (a *API) Router() http.Handler {
 		pr.Delete("/api/user/routing/rules/{id}", a.handleUserRoutingDeleteRule)
 		pr.Get("/api/user/routing/rule-sets/{id}/entries", a.handleUserRoutingEntries)
 		pr.Get("/api/user/routing/effective", a.handleUserRoutingEffective)
+		pr.Post("/api/user/routing/trace", a.handleUserRoutingTrace)
 		pr.Get("/api/user/proxies", a.handleUserProxies)
 		pr.Get("/api/user/proxy-account", a.handleUserProxyAccount)
 		pr.Put("/api/user/proxy-account", a.handleUpdateUserProxyAccount)
@@ -491,6 +496,7 @@ func (a *API) Router() http.Handler {
 		ar.Get("/api/admin/orders", a.handleAdminListOrders)
 		ar.Get("/api/admin/users/{id}/orders", a.handleAdminUserOrders)
 		ar.Get("/api/admin/users/{id}/plans", a.handleAdminUserPlans)
+		ar.Post("/api/admin/users/{id}/plans/{planID}/change", a.handleAdminChangePlan)
 		ar.Post("/api/admin/users/{id}/plans/{planID}/entitlement", a.handleAdminEditManualEntitlement)
 		ar.Delete("/api/admin/users/{id}/plans/{planID}", a.handleAdminDeleteUserPlan)
 		ar.Post("/api/admin/users/{id}/plans/{planID}/traffic", a.handleAdminAdjustUserPlanTraffic)
@@ -624,6 +630,7 @@ func (a *API) Router() http.Handler {
 		ar.Get("/api/admin/routing/presets", a.handleAdminRoutingPresets)
 		ar.Post("/api/admin/routing/presets/{key}/enable", a.handleAdminRoutingEnablePreset)
 		ar.Post("/api/admin/routing/preview", a.handleAdminRoutingPreview)
+		ar.Post("/api/admin/routing/trace", a.handleAdminRoutingTrace)
 		ar.Get("/api/admin/routing/settings", a.handleAdminRoutingGetSettings)
 		ar.Put("/api/admin/routing/settings", a.handleAdminRoutingPutSettings)
 		ar.Get("/api/admin/nodes", a.handleAdminListNodes)
@@ -756,6 +763,7 @@ func serveInstallScript(w http.ResponseWriter, r *http.Request) {
 // Close releases background backup workers and idle source connections after
 // handlers and sync have drained.
 func (a *API) Close() {
+	a.sshPool.Close()
 	if a.remoteBackup != nil {
 		a.remoteBackup.Stop()
 	}

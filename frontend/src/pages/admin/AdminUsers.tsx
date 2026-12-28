@@ -1,8 +1,10 @@
 import { SubscriptionWatch } from './SubscriptionWatch'
+import { PlanChangeForm } from './PlanChangeForm'
 import { FilterChoices } from '@/components/shared/FilterChoices'
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import {
+  ArrowRightLeft,
   ChevronDown,
   ChevronRight,
   CreditCard,
@@ -169,8 +171,9 @@ interface UserPlan {
   order_source?: string
   source_operator_id?: number
   manual_editable?: boolean
+  duration_days?: number
 }
-type PlanAction = { userId: number; plan: UserPlan; kind: 'remove' | 'quota' | 'monthly' | 'advance' | 'convert' | 'reset-used' | 'expiry'; operationId?: string }
+type PlanAction = { userId: number; plan: UserPlan; kind: 'change' | 'remove' | 'quota' | 'monthly' | 'advance' | 'convert' | 'reset-used' | 'expiry'; operationId?: string }
 const GB = 1024 ** 3
 function bytesFromGiB(raw: string) {
   if (!raw.trim()) return null
@@ -2038,6 +2041,7 @@ export function AdminUsers() {
                 })()}
                 <fieldset disabled={planWriteBusy || !plansLoaded} className="@container min-w-0 space-y-3 rounded-md border border-border bg-muted/40 p-3">
                   <legend className="px-1 text-xs font-semibold">发放 / 赠送套餐</legend>
+                  <p className="text-xs text-muted-foreground">发放会新增一份额度。为现有套餐升级，请在下方对应套餐中选择「变更套餐」。</p>
                   <div className="flex flex-wrap items-end gap-2">
                     <div className="min-w-0 basis-full space-y-1 @min-[23rem]:grow @min-[23rem]:basis-40">
                       <Label htmlFor="grant-plan-product" className="text-xs">商品套餐</Label>
@@ -2120,6 +2124,10 @@ export function AdminUsers() {
                         {pl.status === 'queued' && !!pl.activate_by && <div><dt className="text-muted-foreground">预计最晚生效</dt><dd>{fmtDateTime(pl.activate_by)}</dd></div>}
                       </dl>
                       <div className="flex flex-wrap gap-1.5">
+                        {pl.kind === 'plan' && pl.package_id > 0 && !!pl.order_id && !!pl.duration_days && (pl.status === 'active' || pl.status === 'exhausted') &&
+                          <Button variant="outline" size="sm" disabled={planWriteBusy} onClick={() => selectPlanAction(pl, 'change')}>
+                            <ArrowRightLeft aria-hidden="true" />变更套餐
+                          </Button>}
                         {pl.kind !== 'free' && pl.status !== 'expired' && <Button variant="outline" size="sm" disabled={planWriteBusy} onClick={() => selectPlanAction(pl, 'quota')}>调整额度</Button>}
                         {pl.manual_editable && <>
                           <Button variant="outline" size="sm" disabled={planWriteBusy} onClick={() => selectPlanAction(pl, 'expiry')}>调整到期</Button>
@@ -2140,7 +2148,11 @@ export function AdminUsers() {
                           return rows.length ? <ul className="space-y-1">{rows.map(r => <li key={`${r.bucket_id}-${r.reset_at}`}>{fmtDateTime(r.reset_at)} · 原用量 {fmtBytes(r.used)} / {fmtBytes(r.quota)} · 新额度 {fmtBytes(r.next_quota)}</li>)}</ul> : <p>暂无月度重置记录</p>
                         })()}
                       </section>}
-                      {planAction?.plan.id === pl.id && planAction.userId === activeUser.id && (
+                      {planAction?.kind === 'change' && planAction.plan.id === pl.id && planAction.userId === activeUser.id &&
+                        <PlanChangeForm key={`${activeUser.id}-${pl.id}`} userId={activeUser.id} username={activeUser.username}
+                          plan={pl} packages={packages} busy={planWriteBusy} error={planWriteError} cancel={resetPlanAction}
+                          clearError={() => setPlanWriteError('')} save={runPlanWrite} />}
+                      {planAction?.kind !== 'change' && planAction?.plan.id === pl.id && planAction.userId === activeUser.id && (
                         <section aria-label="确认套餐操作" className="space-y-2 rounded-md border border-border bg-muted/40 p-2.5">
                           {planAction.kind === 'remove' && <p>确认撤销「{activeUser.username}」的「{pl.name}」？权益将移除，可能立即影响可用节点；不退还积分、不改变原订单。</p>}
                           {planAction.kind === 'reset-used' && <p>确认清零「{activeUser.username}」此份管理员额度的已用量？保留历史统计，不修改订单、月度权益或其他套餐。</p>}

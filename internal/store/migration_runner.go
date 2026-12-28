@@ -163,6 +163,9 @@ END;`)
 			return err
 		}},
 		{35, "code_batches", migrateCodeBatches},
+		{36, "refund_order_consistency", migrateRefundOrders},
+		{37, "plan_subscriptions_and_bandwidth", migratePlanBandwidth},
+		{38, "plan_changes", migratePlanChanges},
 	}
 }
 

@@ -20,11 +20,11 @@ func (m *RemoteManager) InspectManagedVersion(ctx context.Context, cfg *ServerCo
 	if err != nil {
 		return "", err
 	}
-	client, err := m.dial(ctx, cfg)
+	client, release, err := m.acquire(ctx, cfg, false)
 	if err != nil {
 		return "", err
 	}
-	defer client.Close()
+	defer release()
 	out, err := m.runElevated(ctx, client, cfg, "sh -c "+shellQuote(script))
 	if err != nil {
 		return "", err

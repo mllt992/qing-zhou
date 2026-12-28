@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Check, CreditCard, RefreshCw } from 'lucide-react'
+import { rateSummary } from '@/components/shared/PlanBandwidth'
 import { apiGet, apiPost } from '@/api'
 import { formatBytes } from '@/utils/format'
 import { useAuth } from '@/contexts/AuthContext'
@@ -32,6 +33,8 @@ interface PriceTier {
 }
 
 interface ShopPackage {
+  upload_mbps?: number
+  download_mbps?: number
   id: number
   name: string
   type?: string
@@ -45,8 +48,12 @@ interface ShopPackage {
   price_points?: number
   options?: PriceTier[]
   queue_key?: string
+  quote_versions?: Record<number, string>
+  allow_advance?: boolean
 }
 
+type Selection = { pkg: ShopPackage; tier: PriceTier }
+type Checkout = Selection & { key: string; previous?: Selection }
 type OwnedPlan = { kind?: string; status?:string; package_id?:number; queue_key?:string }
 export function UserShop() {
   const { user, fetchMe } = useAuth()
@@ -58,7 +65,7 @@ export function UserShop() {
   const [packages, setPackages] = useState<ShopPackage[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [selected, setSelected] = useState<{ pkg: ShopPackage; tier: PriceTier; key: string } | null>(null)
+  const [selected, setSelected] = useState<Checkout | null>(null)
   const [buying, setBuying] = useState(false)
   const [tab, setTab] = useState('buy')
   const [history, setHistory] = useState('orders')
@@ -152,6 +159,7 @@ export function UserShop() {
         package_id: selected.pkg.id,
         duration_days: selected.tier.days||0,
         idempotency_key: selected.key,
+        quote_version: selected.pkg.quote_versions?.[selected.tier.days ?? 0] ?? '',
       })
       if (typeof order?.order_id !== 'number'||order.order_id<=0) {
         toast.error('暂未确认订单结果，请对同一笔订单重试。')
@@ -170,6 +178,21 @@ export function UserShop() {
       await fetchMe()
       navigate('/sub')
     } catch (e: any) {
+      const offer: ShopPackage | undefined = e?.status === 409 ? e.data?.offer : undefined
+      if (offer && offer.id === selected.pkg.id) {
+        const tiers = getTiers(offer)
+        const tier = tiers.find(option => option.days === selected.tier.days)
+        setPackages(current => current.map(p => p.id === offer.id ? offer : p))
+        if (!tier) {
+          setSelected(null)
+          setChosen(current => ({ ...current, [offer.id]: 0 }))
+          toast.error('所选时长已下架，本次未扣款。请重新选择档位。')
+          return
+        }
+        setChosen(current => ({ ...current, [offer.id]: tiers.indexOf(tier) }))
+        setSelected({ pkg: offer, tier, key: selected.key, previous: { pkg: selected.pkg, tier: selected.tier } })
+        return
+      }
       toast.error(e?.message || '购买未确认，请重试。')
     } finally {
       requestPending.current = false
@@ -240,7 +263,7 @@ export function UserShop() {
                   </div>
                   <p className="my-2 text-xs text-muted-foreground">所选档位：{labelFor(pkg,tier)} · 库存 {pkg.stock == null ? '未提供' : pkg.stock < 0 ? '不限' : pkg.stock}</p>
                   <dl className="mb-2 rounded-lg bg-muted p-2">
-                    {[['流量', quotaFor(pkg,tier) || '未标明'], ['有效期', labelFor(pkg,tier)], ['适用范围', scope], ['生效规则', timing]].map(([key,value])=>
+                    {[['流量', quotaFor(pkg,tier) || '未标明'], ['有效期', labelFor(pkg,tier)], ...(pkg.type === 'plan' ? [['自建入口限速', rateSummary(pkg)]] : []), ['适用范围', scope], ['生效规则', timing]].map(([key,value])=>
                       <div key={key} className="tightline flex flex-wrap justify-between gap-x-2 py-1 text-xs"><dt className="text-muted-foreground">{key}</dt><dd className="min-w-0 text-right font-medium">{value}</dd></div>)}
                   </dl>
                   <footer className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
@@ -279,11 +302,20 @@ export function UserShop() {
             <DialogTitle>确认购买</DialogTitle>
             <DialogDescription>将扣除对应积分。{selected && selected.pkg.type !== 'traffic' && plansLoadError ? '当前未能核对已有套餐，是否立即生效或排队以服务端订单结果为准。' : selected && queues(selected.pkg) ? '预计进入排队（同续期组正在使用），实际以服务端订单结果为准。' : '实际生效或排队状态以服务端订单结果为准。'}</DialogDescription>
           </DialogHeader>
+          {selected?.previous && (
+            <div role="alert" className="space-y-1 rounded-md border border-border p-3 text-sm [overflow-wrap:anywhere]">
+              <strong>报价已变化，本次未扣款</strong>
+              <p>原报价 {selected.previous.pkg.name} · {labelFor(selected.previous.pkg, selected.previous.tier)} · {quotaFor(selected.previous.pkg, selected.previous.tier)} · {selected.previous.tier.price_points} 积分</p>
+              {selected.previous.pkg.queue_key !== selected.pkg.queue_key && <p>续期组已变更，排队规则可能不同。</p>}
+              {selected.previous.pkg.allow_advance !== selected.pkg.allow_advance && <p>流量预支已{selected.pkg.allow_advance ? '开放' : '关闭'}。</p>}
+              <p>请核对下方新报价，取消不会扣除积分。</p>
+            </div>
+          )}
           {selected && (
             <dl className="space-y-2 rounded-md bg-muted/60 p-3 text-xs">
               <div className="flex justify-between">
                 <dt className="text-muted-foreground">商品</dt>
-                <dd className="font-medium">{selected.pkg.name}</dd>
+                <dd className="min-w-0 text-right font-medium [overflow-wrap:anywhere]">{selected.pkg.name}</dd>
               </div>
               <div className="flex justify-between">
                 <dt className="text-muted-foreground">规格</dt>
@@ -306,7 +338,7 @@ export function UserShop() {
               取消
             </Button>
             <Button onClick={handlePurchase} disabled={buying || (!!selected && typeof user?.points === 'number' && user.points < selected.tier.price_points)}>
-              {buying ? '处理中…' : '确认支付'}
+              {buying ? '处理中…' : selected?.previous ? '按新报价确认支付' : '确认支付'}
             </Button>
           </DialogFooter>
         </DialogContent>

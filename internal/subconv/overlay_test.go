@@ -156,3 +156,58 @@ func TestBase64IgnoresOverlayAndSurgeAppliesIt(t *testing.T) {
 		t.Fatalf("proxy-all surge applied overlay:\n%s", all)
 	}
 }
+
+func TestExplicitPassPrecedesTemplateBlockWithoutMovingSetup(t *testing.T) {
+	entry := func(name, action string, priority bool) routing.PolicyRule {
+		return routing.PolicyRule{Action: action, BeforeBlock: priority, Doc: routing.Document{Version: 1, Rules: []routing.Rule{{Domain: []string{name}}}}}
+	}
+	bundle := &routing.Bundle{Rules: []routing.PolicyRule{
+		entry("ordinary.example", "direct", false),
+		entry("pass.example", "direct", true),
+		entry("proxy.example", "proxy", true),
+	}}
+	links := []string{"trojan://pw@1.2.3.4:443?sni=a.com#n"}
+	for _, format := range []string{FormatClash, FormatSingbox, FormatSurge} {
+		t.Run(format, func(t *testing.T) {
+			body, _, err := RenderWithOptions(format, links, nil, "", "", "", RenderOptions{Profile: ProfileCNDirect, Overlay: bundle})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ordered := []string{"DOMAIN,pass.example,", "DOMAIN,proxy.example,", "REJECT", "DOMAIN,ordinary.example,"}
+			if format == FormatSingbox {
+				var doc struct {
+					Route struct{ Rules json.RawMessage }
+				}
+				if err := json.Unmarshal([]byte(body), &doc); err != nil {
+					t.Fatal(err)
+				}
+				body = string(doc.Route.Rules)
+				ordered = []string{"hijack-dns", "pass.example", "proxy.example", "geosite-ads", "ordinary.example"}
+			}
+			last := -1
+			for _, key := range ordered {
+				at := strings.Index(body, key)
+				if at <= last {
+					t.Fatalf("missing or misplaced %s\n%s", key, body)
+				}
+				last = at
+			}
+			all, _, err := RenderWithOptions(format, links, nil, "", "", "", RenderOptions{Profile: ProfileProxyAll, Overlay: bundle})
+			if err != nil || strings.Contains(all, "pass.example") {
+				t.Fatal(err, format)
+			}
+		})
+	}
+	dns := domainPolicies(&routing.Bundle{Rules: []routing.PolicyRule{
+		entry("pass.example", "block", false), entry("pass.example", "direct", true),
+	}}, false)
+	if len(dns) != 1 || !dns[0].direct || len(dns[0].exact) != 1 || dns[0].exact[0] != "pass.example" {
+		t.Fatalf("allowlist and DNS disagree: %+v", dns)
+	}
+	doc := map[string]any{"rules": []any{"DOMAIN,keep.example,DIRECT", "IP-CIDR,192.0.2.0/24,REJECT-DROP,no-resolve", "DOMAIN,tail.example,DIRECT"}}
+	applyClashOverlay(doc, bundle, "Proxy", false)
+	rules := doc["rules"].([]any)
+	if len(rules) != 6 || rules[0] != "DOMAIN,keep.example,DIRECT" || rules[1] != "DOMAIN,pass.example,DIRECT" || rules[2] != "DOMAIN,proxy.example,Proxy" || rules[3] != "IP-CIDR,192.0.2.0/24,REJECT-DROP,no-resolve" || rules[5] != "DOMAIN,ordinary.example,DIRECT" {
+		t.Fatal(rules)
+	}
+}

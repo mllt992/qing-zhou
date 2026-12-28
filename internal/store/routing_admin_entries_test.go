@@ -107,3 +107,62 @@ func TestTypedPolicyPreviewUsesExplicitActionsWhenDefaultAIUnavailable(t *testin
 		t.Fatalf("effective renderer differs: %v", out.Clash)
 	}
 }
+
+func TestPriorityPassRequiresExplicitLockedActionAndMatchesPreview(t *testing.T) {
+	st := openUnmigrated(t)
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	uid, err := st.CreateUser(NewUser{Username: "priority-preview", PasswordHash: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := routing.AdminEntry{Type: "domain", Value: "login.example", BeforeBlock: true}
+	for _, action := range []string{"inherit", "block"} {
+		entry.Action = action
+		if _, err := routing.AdminDocument([]routing.AdminEntry{entry}); err == nil {
+			t.Fatalf("unexpected priority action %s", action)
+		}
+	}
+	entry.Action = "proxy"
+	entries := []routing.AdminEntry{{Type: "domain_suffix", Value: "example", Action: "block"}, entry, {Type: "domain", Value: "direct.example", Action: "direct", BeforeBlock: true}}
+	write := RoutingWrite{Name: "priority", Entries: &entries, Action: "block", UserControl: "optional_on"}
+	if _, _, err := st.CreateRoutingPolicy(write); err == nil {
+		t.Fatal("optional rule bypassed mandatory policies")
+	}
+	write.UserControl = "locked_on"
+	id, version, err := st.CreateRoutingPolicy(write)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpdateRoutingPolicy(id, RoutingWrite{Version: version, UserControl: "optional_off"}); err == nil {
+		t.Fatal("metadata edit retained invalid priority")
+	}
+	_, _, policies, _, err := st.ListRoutingPolicies()
+	if err != nil || len(policies) != 1 {
+		t.Fatal(err, policies)
+	}
+	setID := policies[0].RuleSetID
+	if _, _, err := st.CreateRoutingPolicy(RoutingWrite{Version: version, RuleSetID: setID, UserControl: "optional_on", Action: "direct"}); err == nil {
+		t.Fatal("reused set bypassed priority validation")
+	}
+	page, err := st.UserRoutingEntries(uid, setID, 0, 20, "")
+	if err != nil || len(page.Items) != 3 || !page.Items[1].BeforeBlock || page.Items[0].BeforeBlock {
+		t.Fatal(err, page)
+	}
+	view, err := st.UserRoutingEffective(uid, "cn-direct", false)
+	if err != nil || len(view.Items) != 3 || !view.Items[0].BeforeBlock || view.Items[0].Action != "proxy" || view.Items[0].Match != "domain login.example" || !view.Items[1].BeforeBlock || view.Items[2].BeforeBlock {
+		t.Fatal(err, view)
+	}
+	bundle, err := st.RoutingBundle(uid)
+	if err != nil || len(bundle.Rules) != 3 {
+		t.Fatal(err, bundle)
+	}
+	out := bundle.Compile(routing.Target{ClashProxy: "Proxy"})
+	if out.ClashBeforeBlock != 2 || out.SingboxBeforeBlock != 2 || out.SurgeBeforeBlock != 2 || strings.Join(out.Clash, ";") != "DOMAIN,login.example,Proxy;DOMAIN,direct.example,DIRECT;DOMAIN-SUFFIX,example,REJECT" {
+		t.Fatal(out)
+	}
+	if bundle.Rules[0].BeforeBlock {
+		t.Fatal("render changed saved order")
+	}
+}

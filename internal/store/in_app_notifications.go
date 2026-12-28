@@ -40,43 +40,78 @@ type InAppNotification struct {
 }
 
 func (s *Store) CreateInAppNotification(userID int64, title, content, category string, sourceID int64) error {
+	return createInAppNotification(s.db, userID, title, content, category, sourceID)
+}
+
+func createInAppNotification(q execer, userID int64, title, content, category string, sourceID int64) error {
 	if userID <= 0 || strings.TrimSpace(title) == "" {
 		return nil
 	}
 	if strings.TrimSpace(category) == "" {
 		category = "notice"
 	}
-	_, err := s.db.Exec(`INSERT INTO in_app_notifications (user_id, title, content, category, source_id, read_at, created_at)
+	_, err := q.Exec(`INSERT INTO in_app_notifications (user_id, title, content, category, source_id, read_at, created_at)
 		VALUES (?, ?, ?, ?, ?, 0, ?)`, userID, strings.TrimSpace(title), strings.TrimSpace(content), category, sourceID, time.Now().Unix())
 	return err
 }
 
 func (s *Store) ListInAppNotifications(userID int64, limit int) ([]*InAppNotification, int64, error) {
+	page, err := s.InAppNotificationPage(userID, 0, limit, false)
+	return page.Items, page.Unread, err
+}
+
+type NotificationPage struct {
+	Items        []*InAppNotification `json:"items"`
+	Unread       int64                `json:"unread_count"`
+	NextBeforeID int64                `json:"next_before_id"`
+	HasMore      bool                 `json:"has_more"`
+}
+
+func (s *Store) InAppNotificationPage(userID, beforeID int64, limit int, unreadOnly bool) (NotificationPage, error) {
+	page := NotificationPage{Items: []*InAppNotification{}}
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	rows, err := s.db.Query(`SELECT id, user_id, title, content, category, source_id, read_at, created_at
-		FROM in_app_notifications WHERE user_id=? ORDER BY id DESC LIMIT ?`, userID, limit)
+	where := "user_id=?"
+	args := []any{userID}
+	if beforeID > 0 {
+		where += " AND id<?"
+		args = append(args, beforeID)
+	}
+	if unreadOnly {
+		where += " AND read_at=0"
+	}
+	rows, err := s.db.Query(`SELECT id,user_id,title,content,category,source_id,read_at,created_at FROM in_app_notifications WHERE `+where+` ORDER BY id DESC LIMIT ?`, append(args, limit+1)...)
 	if err != nil {
-		return nil, 0, err
+		return page, err
 	}
 	defer rows.Close()
-	out := []*InAppNotification{}
 	for rows.Next() {
+		if len(page.Items) == limit {
+			page.HasMore = true
+			page.NextBeforeID = page.Items[limit-1].ID
+			break
+		}
 		var n InAppNotification
 		if err := rows.Scan(&n.ID, &n.UserID, &n.Title, &n.Content, &n.Category, &n.SourceID, &n.ReadAt, &n.CreatedAt); err != nil {
-			return nil, 0, err
+			return page, err
 		}
-		out = append(out, &n)
+		page.Items = append(page.Items, &n)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, err
+		return page, err
 	}
+	if err := rows.Close(); err != nil {
+		return page, err
+	}
+	page.Unread, err = s.InAppUnreadCount(userID)
+	return page, err
+}
+
+func (s *Store) InAppUnreadCount(userID int64) (int64, error) {
 	var unread int64
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM in_app_notifications WHERE user_id=? AND read_at=0`, userID).Scan(&unread); err != nil {
-		return nil, 0, err
-	}
-	return out, unread, nil
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM in_app_notifications WHERE user_id=? AND read_at=0`, userID).Scan(&unread)
+	return unread, err
 }
 
 func (s *Store) MarkInAppNotificationsRead(userID int64, ids []int64, all bool) error {

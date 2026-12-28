@@ -682,9 +682,25 @@ func (a *API) handleUserPlans(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	buckets, _ := a.st.ListBuckets(u.ID)
+	buckets, err := a.st.ListBuckets(u.ID)
+	if err != nil {
+		fail(w, 500, "读取套餐失败")
+		return
+	}
 	pkgNames, _ := a.st.PackageNames()
-	ok(w, buildPlanViews(buckets, pkgNames))
+	views := buildPlanViews(buckets, pkgNames)
+	if a.userMayReadNodes(u) {
+		for i, p := range views {
+			if p.Status != "active" || p.PackageID <= 0 {
+				continue
+			}
+			if b := activeLine(buckets, p.PackageID); b != nil && b.PlanToken != "" {
+				views[i].PlanURL = a.publicBase(r) + "/sub/" + b.PlanToken
+			}
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	ok(w, views)
 }
 
 // handleUserPlanAutoRenew updates the user-controlled renewal setting for a
@@ -723,17 +739,21 @@ func (a *API) handleUserPlanAutoRenew(w http.ResponseWriter, r *http.Request) {
 }
 
 type planView struct {
-	ManualEditable bool   `json:"manual_editable,omitempty"`
-	ID             int64  `json:"id"`
-	Kind           string `json:"kind"`
-	PackageID      int64  `json:"package_id"`
-	QueueKey       string `json:"queue_key,omitempty"`
-	Name           string `json:"name"`
-	TrafficLimit   int64  `json:"traffic_limit"`
-	Used           int64  `json:"used"`
-	Remaining      int64  `json:"remaining"`
-	ExpiryAt       int64  `json:"expiry_at"`
-	Status         string `json:"status"` // active | queued | expired | exhausted
+	PlanURL        string          `json:"plan_url,omitempty"`
+	AdminRate      store.Bandwidth `json:"admin_rate"`
+	PersonalRate   store.Bandwidth `json:"personal_rate"`
+	EffectiveRate  store.Bandwidth `json:"effective_rate"`
+	ManualEditable bool            `json:"manual_editable,omitempty"`
+	ID             int64           `json:"id"`
+	Kind           string          `json:"kind"`
+	PackageID      int64           `json:"package_id"`
+	QueueKey       string          `json:"queue_key,omitempty"`
+	Name           string          `json:"name"`
+	TrafficLimit   int64           `json:"traffic_limit"`
+	Used           int64           `json:"used"`
+	Remaining      int64           `json:"remaining"`
+	ExpiryAt       int64           `json:"expiry_at"`
+	Status         string          `json:"status"` // active | queued | expired | exhausted
 	// ActivateBy is a queued plan's estimated LATEST activation time (unix): the
 	// current head's expiry plus the durations of the queued份 ahead of it. It may
 	// activate sooner if the head's traffic runs out first. 0 = unknown (the head
@@ -754,7 +774,9 @@ type planView struct {
 	// AutoRenew is shared by every live segment in the same renewal line.
 	// It is deliberately explicit instead of inferred in the frontend so the
 	// control stays correct across queued purchases and server restarts.
-	AutoRenew bool `json:"auto_renew"`
+	AutoRenew          bool `json:"auto_renew"`
+	CanManageAutoRenew bool `json:"can_manage_auto_renew"`
+	AutoRenewRetry     bool `json:"auto_renew_retry"`
 	// StartedAt is when this份 began counting down, so the UI can draw a real
 	// period (起 → 止) instead of only an end date. Derived, not stored: promotion
 	// sets expiry = activation + duration, so the difference IS the activation
@@ -960,6 +982,25 @@ func buildPlanViews(buckets []*store.Bucket, pkgNames map[int64]string) []planVi
 	now := time.Now().Unix()
 	acts := queueActivations(buckets, now)
 	ends := store.LineEnds(buckets, now)
+	// Renewal authorization belongs to a line, even when the active bucket's
+	// traffic is exhausted or its expiry has passed while payment is retried.
+	heads := map[string]int64{}
+	queued := map[string]bool{}
+	for _, b := range buckets {
+		if b.Kind != "plan" || b.PackageID <= 0 {
+			continue
+		}
+		key := b.QueueKey
+		if key == "" {
+			key = fmt.Sprintf("pkg:%d", b.PackageID)
+		}
+		if b.Status == "queued" {
+			queued[key] = true
+		}
+		if b.Status == "active" && b.ExpiryAt > 0 && b.ID > heads[key] {
+			heads[key] = b.ID
+		}
+	}
 	out := []planView{}
 	for _, b := range buckets {
 		if b.Kind == store.KindFree {
@@ -974,7 +1015,7 @@ func buildPlanViews(buckets []*store.Bucket, pkgNames map[int64]string) []planVi
 				name = live
 			}
 		}
-		pv := planView{ID: b.ID, Kind: b.Kind, PackageID: b.PackageID, QueueKey: b.QueueKey, Name: name, TrafficLimit: b.TrafficLimit,
+		pv := planView{AdminRate: b.AdminRate, PersonalRate: b.PersonalRate, EffectiveRate: b.Rate(), ID: b.ID, Kind: b.Kind, PackageID: b.PackageID, QueueKey: b.QueueKey, Name: name, TrafficLimit: b.TrafficLimit,
 			Used: b.Used(), ExpiryAt: b.ExpiryAt, Remaining: 0, CreatedAt: b.CreatedAt, OrderID: b.OrderID,
 			DurationDays: b.DurationDays, AutoRenew: b.AutoRenew, StartedAt: startedAt(b),
 			AdvanceOverride: b.AdvanceOverride}
@@ -983,6 +1024,8 @@ func buildPlanViews(buckets []*store.Bucket, pkgNames map[int64]string) []planVi
 			if key == "" {
 				key = fmt.Sprintf("pkg:%d", b.PackageID)
 			}
+			pv.CanManageAutoRenew = b.ID > 0 && heads[key] == b.ID
+			pv.AutoRenewRetry = pv.CanManageAutoRenew && b.AutoRenew && b.ExpiryAt <= now && !queued[key]
 			if e := ends[key]; e != nil && !e.Never {
 				pv.LineEndAt, pv.LineQueued = e.EndAt, e.Queued
 			}
@@ -1055,7 +1098,7 @@ func (a *API) emailBlocksSub(u *store.User) bool {
 // format (base64 / clash / singbox) with the anti-leak template injected.
 func (a *API) handleSub(w http.ResponseWriter, r *http.Request) {
 	token := chi.URLParam(r, "token")
-	u, err := a.st.UserBySubToken(token)
+	u, packageID, err := a.st.SubscriptionOwner(token)
 	if err != nil || u == nil {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
@@ -1082,17 +1125,36 @@ func (a *API) handleSub(w http.ResponseWriter, r *http.Request) {
 	}
 	// Match the dashboard's spendable quota, not the lifetime user mirror.
 	// Expired and queued allowances remain in history but cannot be spent now.
+	var scope *store.Bucket
+	if packageID > 0 {
+		scope = activeLine(buckets, packageID)
+		if scope == nil || scope.PlanToken != token {
+			http.NotFound(w, r)
+			return
+		}
+		buckets = []*store.Bucket{scope}
+	}
 	traffic := dashboardTraffic(buckets)
 	serviceable := !a.emailBlocksSub(u)
 
 	// Build the link list plus the user's accessible AI-node set, honoring the
 	// per-node blocklist. Group membership never grants access here; it only marks
 	// an already-accessible node as eligible for the guarded AI route.
-	disabled, _ := a.st.DisabledNodeKeys(u.ID)
+	disabled, err := a.st.DisabledNodeKeys(u.ID)
+	if err != nil {
+		http.Error(w, "preferences unavailable", http.StatusInternalServerError)
+		return
+	}
 	var links []string
 	aiNodes := map[string]bool{}
 	if serviceable {
-		for _, e := range a.collectEntries(u) {
+		var entries []nodeEntry
+		if scope != nil {
+			entries = a.computeScopedEntries(u, scope)
+		} else {
+			entries = a.collectEntries(u)
+		}
+		for _, e := range entries {
 			if e.disabled(disabled) {
 				continue
 			}
@@ -1472,6 +1534,9 @@ func nodeOrderBefore(order, id, otherOrder, otherID int64) bool {
 // the inbound tags in those groups. No accessible group (no live plan and no
 // free group) means no nodes — including when the admin never created groups.
 func (a *API) computeNodeEntries(u *store.User) []nodeEntry {
+	return a.computeScopedEntries(u, nil)
+}
+func (a *API) computeScopedEntries(u *store.User, scope *store.Bucket) []nodeEntry {
 	var out []nodeEntry
 	seen := map[string]int{}
 	add := func(l string, gid int64, gname, tag string, routeUpstream int64, routeBroken, isAI bool, sortOrder, sortID int64, legacyKeys ...[]string) {
@@ -1492,8 +1557,12 @@ func (a *API) computeNodeEntries(u *store.User) []nodeEntry {
 			RouteUpstream: routeUpstream, RouteBroken: routeBroken, SortOrder: sortOrder, SortID: sortID})
 	}
 
-	groupIDs, _ := a.st.AccessibleGroupIDs(u)
-
+	var groupIDs []int64
+	if scope != nil {
+		groupIDs, _ = a.st.PlanGroupIDs(scope.PackageID)
+	} else {
+		groupIDs, _ = a.st.AccessibleGroupIDs(u)
+	}
 	if len(groupIDs) == 0 {
 		return out
 	}
@@ -1565,7 +1634,7 @@ func (a *API) computeNodeEntries(u *store.User) []nodeEntry {
 		}
 	}
 	if len(nodeGroup) > 0 || len(tagGroup) > 0 {
-		for _, l := range a.selfBuiltLinks(u) {
+		for _, l := range a.st.BuildScopedLinks(u, a.nodeHost(), scope) {
 			if l.NodeID == 0 {
 				if meta, ok := tagGroup[l.Tag]; ok {
 					add(l.Link, meta.groupID, gname[meta.groupID], l.Tag, 0, meta.routeBroken, meta.isAI, meta.sortOrder, meta.sortID, l.LegacyKeys)
