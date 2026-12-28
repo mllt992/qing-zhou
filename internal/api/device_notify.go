@@ -81,7 +81,7 @@ func (a *API) notifyDeviceExpiry(now time.Time, sv *store.Server) {
 		"设备：<b>" + telegram.Escape(sv.Name) + "</b>\n" +
 		"剩余：<b>" + left + "</b>\n" +
 		"到期：" + time.Unix(sv.ExpiryDate, 0).In(now.Location()).Format("2006-01-02 15:04")
-	if !a.sendDeviceOps(body) {
+	if !a.opsTelegramEnabled("expiring", true) || !a.sendDeviceOps(body) {
 		return
 	}
 	if err := a.st.MarkDeviceNotifySent(sv.ID, deviceNotifyExpiry, cycleKey, today, now.Unix()); err != nil {
@@ -106,7 +106,9 @@ func (a *API) notifyDeviceTraffic(now time.Time, sv *store.Server, cycleStart in
 	}
 	msg := fmt.Sprintf("服务器「%s」本周期流量已达到 %d%%：%s / %s", sv.Name, percent,
 		formatDeviceBytes(usage.Total), formatDeviceBytes(sv.TrafficLimitBytes))
-	_, _ = a.st.InsertAlert(store.ServerAlert{ServerID: sv.ID, Type: "traffic_threshold", Message: msg, Ts: now.Unix()})
+	if created, err := a.st.InsertAlert(store.ServerAlert{ServerID: sv.ID, Type: "traffic_threshold", Message: msg, Ts: now.Unix()}); err == nil && created {
+		a.queueOpsMessage(opsAlert{kind: "traffic_threshold", text: msg})
+	}
 	cycleKey := fmt.Sprintf("cycle:%d", cycleStart)
 	state, err := a.st.DeviceNotifyState(sv.ID, deviceNotifyTraffic, cycleKey)
 	if err != nil || state.SentCount > 0 {
@@ -117,7 +119,7 @@ func (a *API) notifyDeviceTraffic(now time.Time, sv *store.Server, cycleStart in
 		"设备：<b>" + telegram.Escape(sv.Name) + "</b>\n" +
 		fmt.Sprintf("用量：<b>%s / %s</b>（阈值 %d%%）\n", formatDeviceBytes(usage.Total), formatDeviceBytes(sv.TrafficLimitBytes), percent) +
 		"下次重置：" + nextReset.Format("2006-01-02 15:04")
-	if !a.sendDeviceOps(body) {
+	if !a.opsTelegramEnabled("traffic_threshold", true) || !a.sendDeviceOps(body) {
 		return
 	}
 	if err := a.st.MarkDeviceNotifySent(sv.ID, deviceNotifyTraffic, cycleKey, now.Format("2006-01-02"), now.Unix()); err != nil {

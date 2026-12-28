@@ -1,3 +1,4 @@
+import { SubscriptionWatch } from './SubscriptionWatch'
 import { PlanChangeForm } from './PlanChangeForm'
 import { FilterChoices } from '@/components/shared/FilterChoices'
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
@@ -1293,6 +1294,8 @@ export function AdminUsers() {
           </Button>
         )}
       </div>
+
+      {tab === 'users' && <SubscriptionWatch clients={subscriptionClients} />}
 
       <Tabs value={tab} onValueChange={(v) => setTab(v as any)}>
         <TabsList>

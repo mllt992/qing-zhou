@@ -295,6 +295,12 @@ func (s *Store) localAlertNode() *Server {
 }
 
 func (s *Store) CheckProbeAlerts() error {
+	return s.CheckProbeAlertsWithSink(nil)
+}
+
+// CheckProbeAlertsWithSink publishes only newly opened durable episodes.
+// The sink must be nonblocking. Repeated samples update the panel only.
+func (s *Store) CheckProbeAlertsWithSink(sink func(ServerAlert)) error {
 	servers, err := s.ListServers()
 	if err != nil {
 		return err
@@ -351,7 +357,10 @@ func (s *Store) CheckProbeAlerts() error {
 			if flappyAlertTypes[typ] && !s.observeStreak(alertStreakKey{sv.ID, typ}, streakNeeded) {
 				return
 			}
-			_, _ = s.InsertAlert(ServerAlert{ServerID: sv.ID, Type: typ, Message: msg})
+			event := ServerAlert{ServerID: sv.ID, Type: typ, Message: msg}
+			if created, err := s.InsertAlert(event); err == nil && created && sink != nil {
+				sink(event)
+			}
 		}
 
 		// Offline: last_seen older than the live cadence-aware freshness window.

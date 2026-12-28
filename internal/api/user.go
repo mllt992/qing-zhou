@@ -1197,7 +1197,7 @@ func (a *API) handleSub(w http.ResponseWriter, r *http.Request) {
 			OverQuota: len(links) == 0 && traffic.Total > 0 && traffic.Used >= traffic.Total,
 		})
 		if err == nil {
-			a.recordSubscriptionFetch(u, "info", subscriptionClientForUA(r.Header.Get("User-Agent")))
+			a.recordSubscriptionFetch(r, u, "info")
 		}
 		return
 	}
@@ -1272,7 +1272,7 @@ func (a *API) handleSub(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", "Accept-Encoding")
 
 	if ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
-		a.recordSubscriptionFetch(u, format, subscriptionClientForUA(r.Header.Get("User-Agent")))
+		a.recordSubscriptionFetch(r, u, format)
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
@@ -1285,7 +1285,7 @@ func (a *API) handleSub(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if n, err := w.Write(payload); err == nil && n == len(payload) {
-		a.recordSubscriptionFetch(u, format, subscriptionClientForUA(r.Header.Get("User-Agent")))
+		a.recordSubscriptionFetch(r, u, format)
 	}
 }
 
@@ -1410,8 +1410,17 @@ func ifNoneMatchMatches(headerVal, etag string) bool {
 // response. The User snapshot avoids even issuing an UPDATE for ordinary client
 // refreshes inside the one-hour window; the Store repeats the condition to close
 // the concurrent-request race.
-func (a *API) recordSubscriptionFetch(u *store.User, format, client string) {
+func (a *API) recordSubscriptionFetch(r *http.Request, u *store.User, format string) {
 	now := time.Now().Unix()
+	ua := r.UserAgent()
+	client := subscriptionClientForUA(ua)
+	// Count actual deliveries including 304 responses before the hourly
+	// persistence throttle, without creating a per-request database write.
+	if format != "info" {
+		for _, event := range a.subWatch.observe(u.ID, now, client, clientVersion(ua, client), a.clientIP(r)) {
+			a.queueOpsMessage(event)
+		}
+	}
 	if u.SubLastFetchedAt > 0 && now-u.SubLastFetchedAt < 3600 {
 		return
 	}

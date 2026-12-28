@@ -284,7 +284,7 @@ func (a *API) runRestartWatch(ctx context.Context) {
 				}
 				if wasOpen {
 					log.Printf("restart watch: server %d (%s) 人工下发成功，已解除熔断", ev.serverID, ev.name)
-					a.queueOpsMessage(renderRestartCircuitRecovery(ev.name))
+					a.queueOpsMessage(opsAlert{kind: store.AlertRestartLoop, text: fmt.Sprintf("节点「%s」重启熔断已解除，周期性下发已恢复", ev.name), telegram: renderRestartCircuitRecovery(ev.name)})
 				}
 				continue
 			}
@@ -321,7 +321,7 @@ func (a *API) raiseRestartCircuit(serverID int64, name string, count int, minute
 	}
 	log.Printf("restart watch: server %d (%s) 在 %d 分钟内自动重启 %d 次，已熔断并告警", serverID, name, minutes, count)
 	if created {
-		a.queueOpsMessage(renderRestartLoopAlert(name, count, minutes))
+		a.queueOpsMessage(opsAlert{kind: store.AlertRestartLoop, text: fmt.Sprintf("节点「%s」%d 分钟内自动重启 %d 次，已暂停周期性下发", name, minutes, count), telegram: renderRestartLoopAlert(name, count, minutes)})
 	}
 	return true
 }
@@ -344,14 +344,14 @@ func renderRestartCircuitRecovery(name string) string {
 		"管理员重新下发成功，重启熔断已解除，周期性配置同步恢复。"
 }
 
-func (a *API) queueOpsMessage(html string) {
+func (a *API) queueOpsMessage(event opsAlert) {
 	if a.opsCh == nil {
 		return
 	}
 	select {
-	case a.opsCh <- html:
+	case a.opsCh <- event:
 	default:
-		log.Printf("ops alert: 推送队列已满，本条只写入面板告警，未发送 Telegram")
+		log.Printf("ops alert: 推送队列已满，本条告警未向外推送")
 	}
 }
 
@@ -360,8 +360,8 @@ func (a *API) runOpsSender(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case html := <-a.opsCh:
-			a.deliverOpsMessage(html)
+		case event := <-a.opsCh:
+			a.routeOpsAlert(ctx, event)
 		}
 	}
 }

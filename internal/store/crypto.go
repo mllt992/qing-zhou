@@ -16,6 +16,7 @@ var encKeys = map[string]bool{
 	"oauth2_config":              true,
 	"smtp_pass":                  true,
 	"cf_api_token":               true,
+	"alert_webhook_url":          true,
 	"telegram_bot_token":         true,
 	"upstream_oci_config":        true,
 	"upstream_cloudflare_config": true,
