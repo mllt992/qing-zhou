@@ -1018,9 +1018,17 @@ func (s *Store) DeleteBucket(userID, bucketID int64) (*Bucket, error) {
 		return nil, ErrBucketProtected
 	}
 	if b.Kind == "plan" && b.OrderID > 0 {
+		booked := b.Used()
+		var changed bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM plan_changes WHERE order_id=? AND user_id=?)", b.OrderID, userID).Scan(&changed); err != nil {
+			return nil, err
+		}
+		if changed {
+			booked += b.LifeUsedUp + b.LifeUsedDown
+		}
 		if _, err := tx.Exec(`INSERT INTO revoked_order_plans
    (order_id,user_id,package_id,traffic_limit,used,expiry_at,status,period_days,revoked_at)
-   VALUES(?,?,?,?,?,?,?,?,?)`, b.OrderID, userID, b.PackageID, b.TrafficLimit, b.Used(), b.ExpiryAt, b.Status, b.PeriodDays, now); err != nil {
+   VALUES(?,?,?,?,?,?,?,?,?)`, b.OrderID, userID, b.PackageID, b.TrafficLimit, booked, b.ExpiryAt, b.Status, b.PeriodDays, now); err != nil {
 			return nil, err
 		}
 	}
@@ -1470,17 +1478,33 @@ func (s *Store) resolveStatsIdentity(tx txLike, statName string, acctTargets map
 	// service — that is what makes the bytes land on the right month. Preference
 	// order within the line: the usable份, else the most recent one, so traffic
 	// arriving in the moment a份 runs out is still attributed rather than dropped.
-	err = tx.QueryRow(`SELECT p.id, p.user_id, p.package_id, p.kind
+	var active bool
+	err = tx.QueryRow(`SELECT p.id, p.user_id, p.package_id, p.kind, p.status='active'
 		FROM plan_identities i
 		JOIN user_plans p ON p.user_id=i.user_id AND p.package_id=i.package_id
 		                 AND p.kind='plan' AND p.status<>'queued'
 		WHERE i.client_name=? OR (i.proxy_username<>'' AND i.proxy_username=?)
 		ORDER BY `+usableExpr("p")+` DESC, p.id DESC
-		LIMIT 1`, statName, statName).Scan(&bucketID, &userID, &packageID, &kind)
-	if err == nil {
+		LIMIT 1`, statName, statName).Scan(&bucketID, &userID, &packageID, &kind, &active)
+	if active || (err != nil && !errors.Is(err, sql.ErrNoRows)) {
 		return
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	// During node refresh the previous plan name can still report deltas.
+	// Only follow the last replacement while that exact order is still active.
+	var changedID, changedUID, changedPID int64
+	lateErr := tx.QueryRow(`SELECT p.id,p.user_id,p.package_id
+ FROM plan_identities i JOIN plan_changes c ON c.id=(
+ SELECT id FROM plan_changes WHERE user_id=i.user_id AND from_package=i.package_id ORDER BY id DESC LIMIT 1)
+ JOIN user_plans p ON p.id=c.bucket_id AND p.order_id=c.order_id AND p.user_id=i.user_id
+ WHERE (i.client_name=? OR (i.proxy_username<>'' AND i.proxy_username=?))
+ AND p.kind='plan' AND p.status='active'`, statName, statName).Scan(&changedID, &changedUID, &changedPID)
+	if lateErr == nil {
+		return changedID, changedUID, changedPID, "plan", nil
+	}
+	if !errors.Is(lateErr, sql.ErrNoRows) {
+		return 0, 0, 0, "", lateErr
+	}
+	if err == nil {
 		return
 	}
 	// Not a plan line: the pool, the free bucket and the package-less grants keep

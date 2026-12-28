@@ -495,6 +495,7 @@ func (a *API) Router() http.Handler {
 		ar.Get("/api/admin/orders", a.handleAdminListOrders)
 		ar.Get("/api/admin/users/{id}/orders", a.handleAdminUserOrders)
 		ar.Get("/api/admin/users/{id}/plans", a.handleAdminUserPlans)
+		ar.Post("/api/admin/users/{id}/plans/{planID}/change", a.handleAdminChangePlan)
 		ar.Post("/api/admin/users/{id}/plans/{planID}/entitlement", a.handleAdminEditManualEntitlement)
 		ar.Delete("/api/admin/users/{id}/plans/{planID}", a.handleAdminDeleteUserPlan)
 		ar.Post("/api/admin/users/{id}/plans/{planID}/traffic", a.handleAdminAdjustUserPlanTraffic)

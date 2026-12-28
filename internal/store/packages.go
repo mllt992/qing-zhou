@@ -491,7 +491,7 @@ func (s *Store) PlanSubscriberCounts() (map[int64]int64, error) {
 // (user, package), oldest first, so retire can refund each stacked purchase — not
 // merely the latest one.
 func (s *Store) RefundableOrdersForPackage(userID, pkgID int64) ([]int64, error) {
-	return queryInts(s.db, `SELECT id FROM orders WHERE user_id=? AND package_id=? AND status='success'
+	return queryInts(s.db, `SELECT id FROM entitlement_orders WHERE user_id=? AND entitlement_package_id=? AND status='success'
 		ORDER BY created_at, id`, userID, pkgID)
 }
 
