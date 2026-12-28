@@ -308,7 +308,7 @@ func (c *Controller) rememberDesired(serverID int64, cfg []byte) {
 // with the same bytes. Changed intent and explicit manual retries still run.
 func (c *Controller) rememberRejectedConfig(serverID int64, cfg []byte, err error) {
 	var apply *sbproc.ConfigApplyError
-	if !errors.As(err, &apply) || !apply.Restored {
+	if !errors.Is(err, sshctl.ErrRejectedBusiness) && (!errors.As(err, &apply) || !apply.Restored) {
 		return
 	}
 	c.desiredMu.Lock()
@@ -670,6 +670,15 @@ func (c *Controller) rebuild(periodic, forceHealth bool) error {
 		return err
 	}
 
+	servers, err := c.st.ListServers()
+	if err != nil {
+		return fmt.Errorf("读取下发服务器失败: %w", err)
+	}
+	needs, err := deploymentDependencies(c.st)
+	if err != nil {
+		return err
+	}
+
 	// Apply to local server (server_id=0, the legacy path).
 	var lastErr error
 	for _, err := range c.visionBlocked {
@@ -702,6 +711,7 @@ func (c *Controller) rebuild(periodic, forceHealth bool) error {
 	// and shares this file is a second writer, and the two only coexist while
 	// they generate the same bytes.
 	var panelCfg []byte
+	applyPanel := func() {}
 	if c.LocalManaged() {
 		if err := c.visionBlocked[store.LocalNodeID]; err != nil {
 			record(store.LocalNodeID, err)
@@ -722,50 +732,44 @@ func (c *Controller) rebuild(periodic, forceHealth bool) error {
 				setNote(store.LocalNodeID, note)
 			}
 			panelCfg = cfg
-			if cfg == nil {
-				// recorded above
-			} else if err := c.periodicCircuitError(periodic, store.LocalNodeID); err != nil {
-				lastErr = err
-				record(store.LocalNodeID, err)
-			} else if !c.desiredNeedsApply(store.LocalNodeID, cfg, forceHealth) {
-				// Cached desired bytes are not a fresh health result. Preserve the
-				// previous verified status, especially a failed full reconciliation.
-			} else if !c.periodicRejectedConfig(store.LocalNodeID, cfg, periodic) {
-				restarted, applyErr := c.applyPanel(cfg)
-				c.rememberRejectedConfig(store.LocalNodeID, cfg, applyErr)
-				opened := false
-				if restarted {
-					opened, _ = c.notifyRestart(periodic, store.LocalNodeID, store.LocalNodeName)
-				}
-				if applyErr != nil {
-					lastErr = fmt.Errorf("local apply: %w", applyErr)
-					if opened {
-						lastErr = errors.Join(lastErr, circuitOpenError(c.currentRestartPolicy()))
+			applyPanel = func() {
+				if cfg == nil {
+					// recorded above
+				} else if err := c.periodicCircuitError(periodic, store.LocalNodeID); err != nil {
+					lastErr = err
+					record(store.LocalNodeID, err)
+				} else if !c.desiredNeedsApply(store.LocalNodeID, cfg, forceHealth) {
+					// Cached desired bytes are not a fresh health result. Preserve the
+					// previous verified status, especially a failed full reconciliation.
+				} else if !c.periodicRejectedConfig(store.LocalNodeID, cfg, periodic) {
+					restarted, applyErr := c.applyPanel(cfg)
+					c.rememberRejectedConfig(store.LocalNodeID, cfg, applyErr)
+					opened := false
+					if restarted {
+						opened, _ = c.notifyRestart(periodic, store.LocalNodeID, store.LocalNodeName)
 					}
-					log.Printf("sbctl: local apply error: %v", lastErr)
-					record(store.LocalNodeID, lastErr)
-				} else {
-					c.rememberDesired(store.LocalNodeID, cfg)
-					if opened {
-						lastErr = circuitOpenError(c.currentRestartPolicy())
+					if applyErr != nil {
+						lastErr = fmt.Errorf("local apply: %w", applyErr)
+						if opened {
+							lastErr = errors.Join(lastErr, circuitOpenError(c.currentRestartPolicy()))
+						}
+						log.Printf("sbctl: local apply error: %v", lastErr)
 						record(store.LocalNodeID, lastErr)
 					} else {
-						record(store.LocalNodeID, nil)
+						c.rememberDesired(store.LocalNodeID, cfg)
+						if opened {
+							lastErr = circuitOpenError(c.currentRestartPolicy())
+							record(store.LocalNodeID, lastErr)
+						} else {
+							record(store.LocalNodeID, nil)
+						}
 					}
 				}
 			}
 		}
-
 	}
-
-	// Apply to each enabled server. Servers whose host is the local machine
-	// are applied directly (no SSH); remote servers are applied via SSH
-	// concurrently — an unreachable server must not stall the others.
-	servers, err := c.st.ListServers()
-	if err != nil {
-		log.Printf("sbctl: list servers error: %v", err)
-		return lastErr
-	}
+	// Keep the local config available for same-path checks, but defer applying
+	// it until any landing servers it depends on have passed verification.
 	var wg sync.WaitGroup
 	var remoteMu sync.Mutex
 	setErr := func(err error) {
@@ -773,131 +777,137 @@ func (c *Controller) rebuild(periodic, forceHealth bool) error {
 		lastErr = err
 		remoteMu.Unlock()
 	}
-	for _, sv := range servers {
-		if !sv.Enabled {
-			continue
-		}
-		if err := c.visionBlocked[sv.ID]; err != nil {
-			record(sv.ID, err)
-			continue
-		}
-		cfg, err := c.st.BuildSingboxConfigForServer(sv.ID, c.baseConfig, c.statsListenFor(sv), byTag)
-		if err != nil {
-			log.Printf("sbctl: server %d (%s) build config error: %v", sv.ID, sv.Name, err)
-			e := fmt.Errorf("生成配置失败: %w", err)
-			setErr(fmt.Errorf("server %d build config: %w", sv.ID, err))
-			record(sv.ID, e)
-			continue
-		}
-		sv := sv
-		if err := c.periodicCircuitError(periodic, sv.ID); err != nil {
-			setErr(fmt.Errorf("server %d apply: %w", sv.ID, err))
-			record(sv.ID, err)
-			continue
-		}
-		if !c.desiredNeedsApply(sv.ID, cfg, forceHealth) {
-			// Do not turn a previous health-check failure green merely because
-			// this cheap minute pass intentionally skipped the node. Certificate
-			// paths are checked only when a push is actually due, so a quiet
-			// pass does not open SSH just to stat files.
-			continue
-		}
-		cfg, note, qerr := c.stabilizeCertPaths(sv.ID, sv, cfg, func() ([]byte, error) {
-			return c.st.BuildSingboxConfigForServer(sv.ID, c.baseConfig, c.statsListenFor(sv), byTag)
-		})
-		if qerr != nil {
-			log.Printf("sbctl: server %d (%s) cert path: %v", sv.ID, sv.Name, qerr)
-			e := fmt.Errorf("证书路径检查失败: %w", qerr)
-			setErr(fmt.Errorf("server %d cert path: %w", sv.ID, qerr))
-			record(sv.ID, e)
-			continue
-		}
-		setNote(sv.ID, note)
-		if c.periodicRejectedConfig(sv.ID, cfg, periodic) {
-			continue
-		}
-		// Local server entry — apply directly without SSH.
-		if isLocalHost(sv.Host) {
-			if err := panelPathConflict(c.localConfigPath(), sv, cfg, panelCfg); err != nil {
-				log.Printf("sbctl: server %d (%s) %v", sv.ID, sv.Name, err)
+	applyServers := func(servers []*store.Server) {
+		for _, sv := range servers {
+			if !sv.Enabled {
+				continue
+			}
+			if err := c.visionBlocked[sv.ID]; err != nil {
+				record(sv.ID, err)
+				continue
+			}
+			cfg, err := c.st.BuildSingboxConfigForServer(sv.ID, c.baseConfig, c.statsListenFor(sv), byTag)
+			if err != nil {
+				log.Printf("sbctl: server %d (%s) build config error: %v", sv.ID, sv.Name, err)
+				e := fmt.Errorf("生成配置失败: %w", err)
+				setErr(fmt.Errorf("server %d build config: %w", sv.ID, err))
+				record(sv.ID, e)
+				continue
+			}
+			sv := sv
+			if err := c.periodicCircuitError(periodic, sv.ID); err != nil {
 				setErr(fmt.Errorf("server %d apply: %w", sv.ID, err))
 				record(sv.ID, err)
 				continue
 			}
-			restarted, err := c.applyLocal(sv, cfg)
-			c.rememberRejectedConfig(sv.ID, cfg, err)
-			opened := false
-			if restarted {
-				opened, _ = c.notifyRestart(periodic, sv.ID, sv.Name)
+			if !c.desiredNeedsApply(sv.ID, cfg, forceHealth) {
+				// Do not turn a previous health-check failure green merely because
+				// this cheap minute pass intentionally skipped the node. Certificate
+				// paths are checked only when a push is actually due, so a quiet
+				// pass does not open SSH just to stat files.
+				continue
 			}
-			if err != nil {
-				e := fmt.Errorf("本机下发失败: %w", err)
-				if opened {
-					e = errors.Join(e, circuitOpenError(c.currentRestartPolicy()))
-				}
-				log.Printf("sbctl: server %d (%s) local apply error: %v", sv.ID, sv.Name, e)
-				setErr(fmt.Errorf("server %d apply: %w", sv.ID, e))
+			cfg, note, qerr := c.stabilizeCertPaths(sv.ID, sv, cfg, func() ([]byte, error) {
+				return c.st.BuildSingboxConfigForServer(sv.ID, c.baseConfig, c.statsListenFor(sv), byTag)
+			})
+			if qerr != nil {
+				log.Printf("sbctl: server %d (%s) cert path: %v", sv.ID, sv.Name, qerr)
+				e := fmt.Errorf("证书路径检查失败: %w", qerr)
+				setErr(fmt.Errorf("server %d cert path: %w", sv.ID, qerr))
 				record(sv.ID, e)
-			} else {
+				continue
+			}
+			setNote(sv.ID, note)
+			if c.periodicRejectedConfig(sv.ID, cfg, periodic) {
+				continue
+			}
+			// Local server entry — apply directly without SSH.
+			if isLocalHost(sv.Host) {
+				if err := panelPathConflict(c.localConfigPath(), sv, cfg, panelCfg); err != nil {
+					log.Printf("sbctl: server %d (%s) %v", sv.ID, sv.Name, err)
+					setErr(fmt.Errorf("server %d apply: %w", sv.ID, err))
+					record(sv.ID, err)
+					continue
+				}
+				restarted, err := c.applyLocal(sv, cfg)
+				c.rememberRejectedConfig(sv.ID, cfg, err)
+				opened := false
+				if restarted {
+					opened, _ = c.notifyRestart(periodic, sv.ID, sv.Name)
+				}
+				if err != nil {
+					e := fmt.Errorf("本机下发失败: %w", err)
+					if opened {
+						e = errors.Join(e, circuitOpenError(c.currentRestartPolicy()))
+					}
+					log.Printf("sbctl: server %d (%s) local apply error: %v", sv.ID, sv.Name, e)
+					setErr(fmt.Errorf("server %d apply: %w", sv.ID, e))
+					record(sv.ID, e)
+				} else {
+					c.rememberDesired(sv.ID, cfg)
+					if opened {
+						e := circuitOpenError(c.currentRestartPolicy())
+						setErr(fmt.Errorf("server %d apply: %w", sv.ID, e))
+						record(sv.ID, e)
+						continue
+					}
+					record(sv.ID, nil)
+				}
+				continue
+			}
+			// Remote server — apply via SSH.
+			if c.remoteMgr == nil {
+				setErr(fmt.Errorf("server %d apply: remote manager not configured", sv.ID))
+				record(sv.ID, fmt.Errorf("未配置远程管理器，无法通过 SSH 下发"))
+				continue
+			}
+			// Acquire before spawning: waiting servers do not consume goroutines.
+			_ = c.acquireRemote(context.Background())
+			wg.Add(1)
+			go func(sv *store.Server, cfg []byte) {
+				defer wg.Done()
+				defer c.releaseRemote()
+				// Bound the apply so one unreachable / half-open node can't block on
+				// session.Wait() indefinitely and wedge Rebuild (which holds c.mu).
+				applyCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+				defer cancel()
+				restarted, err := c.applyRemoteConfig(applyCtx, sv, cfg)
+				c.rememberRejectedConfig(sv.ID, cfg, err)
+				opened := false
+				if restarted {
+					// Every connection on this node was just cut. Say so, once per
+					// occurrence: a line that shows up on every pass is a restart loop,
+					// and a silent one is how a node ends up cycling for a day before
+					// anyone connects the disconnects to the panel.
+					log.Printf("sbctl: server %d (%s) 配置有变化，已下发并重启 sing-box（该节点的连接会断一次）", sv.ID, sv.Name)
+					opened, _ = c.notifyRestart(periodic, sv.ID, sv.Name)
+				}
+				if err != nil {
+					e := fmt.Errorf("SSH 下发失败: %w", err)
+					if opened {
+						e = errors.Join(e, circuitOpenError(c.currentRestartPolicy()))
+					}
+					log.Printf("sbctl: server %d (%s) apply error: %v", sv.ID, sv.Name, e)
+					setErr(fmt.Errorf("server %d apply: %w", sv.ID, e))
+					record(sv.ID, e)
+					return
+				}
 				c.rememberDesired(sv.ID, cfg)
 				if opened {
 					e := circuitOpenError(c.currentRestartPolicy())
 					setErr(fmt.Errorf("server %d apply: %w", sv.ID, e))
 					record(sv.ID, e)
-					continue
+					return
 				}
 				record(sv.ID, nil)
-			}
-			continue
+			}(sv, cfg)
 		}
-		// Remote server — apply via SSH.
-		if c.remoteMgr == nil {
-			setErr(fmt.Errorf("server %d apply: remote manager not configured", sv.ID))
-			record(sv.ID, fmt.Errorf("未配置远程管理器，无法通过 SSH 下发"))
-			continue
-		}
-		// Acquire before spawning: waiting servers do not consume goroutines.
-		_ = c.acquireRemote(context.Background())
-		wg.Add(1)
-		go func(sv *store.Server, cfg []byte) {
-			defer wg.Done()
-			defer c.releaseRemote()
-			// Bound the apply so one unreachable / half-open node can't block on
-			// session.Wait() indefinitely and wedge Rebuild (which holds c.mu).
-			applyCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-			defer cancel()
-			restarted, err := c.applyRemoteConfig(applyCtx, sv, cfg)
-			c.rememberRejectedConfig(sv.ID, cfg, err)
-			opened := false
-			if restarted {
-				// Every connection on this node was just cut. Say so, once per
-				// occurrence: a line that shows up on every pass is a restart loop,
-				// and a silent one is how a node ends up cycling for a day before
-				// anyone connects the disconnects to the panel.
-				log.Printf("sbctl: server %d (%s) 配置有变化，已下发并重启 sing-box（该节点的连接会断一次）", sv.ID, sv.Name)
-				opened, _ = c.notifyRestart(periodic, sv.ID, sv.Name)
-			}
-			if err != nil {
-				e := fmt.Errorf("SSH 下发失败: %w", err)
-				if opened {
-					e = errors.Join(e, circuitOpenError(c.currentRestartPolicy()))
-				}
-				log.Printf("sbctl: server %d (%s) apply error: %v", sv.ID, sv.Name, e)
-				setErr(fmt.Errorf("server %d apply: %w", sv.ID, e))
-				record(sv.ID, e)
-				return
-			}
-			c.rememberDesired(sv.ID, cfg)
-			if opened {
-				e := circuitOpenError(c.currentRestartPolicy())
-				setErr(fmt.Errorf("server %d apply: %w", sv.ID, e))
-				record(sv.ID, e)
-				return
-			}
-			record(sv.ID, nil)
-		}(sv, cfg)
+		wg.Wait()
 	}
-	wg.Wait()
+	c.deployInOrder(servers, needs, applyPanel, applyServers, func(id int64, err error) {
+		setErr(err)
+		record(id, err)
+	})
 
 	return lastErr
 }

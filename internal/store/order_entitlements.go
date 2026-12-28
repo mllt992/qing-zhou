@@ -28,7 +28,7 @@ func (s *Store) ListOrderEntitlements(userID int64, orders []*Order) (map[int64]
 	// A shared bucket's status does not establish the state of one old order.
 	in := strings.TrimSuffix(strings.Repeat("?,", len(args)-1), ",")
 	rows, err := s.db.Query(`SELECT p.order_id, p.status, p.expiry_at, p.traffic_limit, p.used_up+p.used_down
-		FROM user_plans p JOIN orders o ON o.id=p.order_id AND o.user_id=p.user_id AND o.package_id=p.package_id
+		FROM user_plans p JOIN entitlement_orders o ON o.id=p.order_id AND o.user_id=p.user_id AND o.entitlement_package_id=p.package_id
 		WHERE p.user_id=? AND p.kind='plan' AND p.duration_days>0 AND p.order_id IN (`+in+`)`, args...)
 	if err != nil {
 		return nil, err

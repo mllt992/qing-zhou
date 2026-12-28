@@ -91,5 +91,10 @@ func (m *RemoteManager) rollbackConfig(_ context.Context, client *ssh.Client, cf
 	if err := m.restartService(ctx, client, cfg); err != nil {
 		return fmt.Errorf("%w；已恢复原配置，但不能确认服务已恢复：%v", cause, err)
 	}
+	// A previous configuration may expose a different set of listeners.
+	// Never certify it from systemd alone or dial an unregistered old port.
+	if err := verifyListeners(ctx, cfg.BusinessListeners, client.DialContext); err != nil {
+		return fmt.Errorf("%w；已恢复原配置，但当前登记入站未通过回退复验: %v", cause, err)
+	}
 	return &sbproc.ConfigApplyError{Cause: cause, Restored: true}
 }

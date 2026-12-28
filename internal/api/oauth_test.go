@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -8,11 +9,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -300,21 +303,54 @@ func TestOAuthSignupEmailPolicy(t *testing.T) {
 	f := newOAuthFixture(t)
 	t.Setenv("QZ_OIDC_SIGNUP_ISSUER", f.c.Issuer)
 	f.st.SetSetting("register_mode", "closed")
-	for i, email := range []string{"", "bad@@example.org", "unverified@example.org"} {
+	for i, email := range []string{
+		"", "bad@@example.org", "unverified@example.org",
+		"alice@example.org/abc", "alice@-example.org", "alice@example-.org",
+		"alice@mail_test.example.org", "alice@example.org\u00a0", "alice@example..org",
+		"alice@" + strings.Repeat("a", 64) + ".org",
+	} {
 		f.subject = fmt.Sprint(i)
-		f.email, f.verified = email, i != 2
+		f.email, f.verified = email, email != "unverified@example.org"
 		f.st.SetSettingBool("email_verify_required", true)
 		f.loginResult(t, "registration")
 		f.st.SetSettingBool("email_verify_required", false)
 		if u := f.loginResult(t, ""); u.Email.Valid || u.EmailVerified {
-			t.Fatal("stored invalid or unverified email")
+			t.Fatalf("stored invalid or unverified email %q", email)
 		}
 	}
 	f.st.SetSetting("register_mode", "open")
 	t.Setenv("QZ_OIDC_SIGNUP_ISSUER", "")
+	f.email = "open@example.org"
 	f.subject, f.preferred = "open", "untrusted"
 	if u := f.loginResult(t, ""); u.Remark != "" {
 		t.Fatal("untrusted profile used as remark")
+	}
+}
+
+func TestOAuthSignupEmailRecovery(t *testing.T) {
+	f := newOAuthFixture(t)
+	t.Setenv("QZ_OIDC_SIGNUP_ISSUER", f.c.Issuer)
+	t.Setenv("QZ_SMTP_HOST", "smtp.example.org")
+	f.st.SetSetting("register_mode", "closed")
+	var sent string
+	f.a.outboundMail = func(to, subject, body string) { sent = to }
+	for i, email := range []string{"Alice@EXAMPLE.org", "Alice+test@例子.中国"} {
+		f.subject, f.email = fmt.Sprint(i), email
+		u := f.loginResult(t, "")
+		want := strings.ToLower(email)
+		if !u.EmailVerified || u.Email.String != want {
+			t.Fatalf("expected verified %q, got %q", want, u.Email.String)
+		}
+		sent = ""
+		w := httptest.NewRecorder()
+		f.a.handleForgot(w, httptest.NewRequest("POST", "/api/auth/forgot", strings.NewReader(`{"email":"`+email+`"}`)))
+		if w.Code != 200 || sent != want {
+			t.Fatalf("reset status %d, recipient %q", w.Code, sent)
+		}
+		var n int
+		if err := f.st.DB().QueryRow(`SELECT COUNT(*) FROM email_tokens WHERE purpose='reset' AND user_id=? AND address=?`, u.ID, want).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("reset tokens = %d (%v)", n, err)
+		}
 	}
 }
 
@@ -774,5 +810,49 @@ func TestEmailChangeViaOAuth(t *testing.T) {
 				t.Fatal("unexpected rebind result", mode, count, result.Header().Get("Location"))
 			}
 		})
+	}
+}
+
+func TestOAuthCallbackDiagnostics(t *testing.T) {
+	f := newOAuthFixture(t)
+	state, cookie := f.start(t)
+	t.Setenv("QZ_OAUTH_DIAGNOSTICS", "")
+	if f.callback(state).Header().Get("X-QZ-Login-Trace") != "" {
+		t.Fatal("unexpected trace with diagnostics off")
+	}
+	t.Setenv("QZ_OAUTH_DIAGNOSTICS", "1")
+	prev := log.Writer()
+	var output bytes.Buffer
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	seen := map[string]bool{}
+	check := func(w *httptest.ResponseRecorder, reason string) {
+		t.Helper()
+		trace := w.Header().Get("X-QZ-Login-Trace")
+		if !regexp.MustCompile("^[0-9a-f]{24}$").MatchString(trace) || seen[trace] {
+			t.Fatal("trace must be opaque and unique")
+		}
+		seen[trace] = true
+		if w.Code != http.StatusSeeOther || !strings.HasSuffix(w.Header().Get("Location"), "?error=state") ||
+			!strings.HasSuffix(output.String(), "trace="+trace+" reason="+reason+"\n") {
+			t.Fatalf("unexpected failure classification for %s", reason)
+		}
+		for _, v := range []string{state, cookie.Value, cookie.Name, f.c.ClientSecret, "single-use-code", f.c.RedirectURL} {
+			if v != "" && strings.Contains(output.String(), v) {
+				t.Fatal("sensitive value in diagnostics")
+			}
+		}
+		output.Reset()
+	}
+	check(f.callback(state), "missing_cookie")
+	wrong := *cookie
+	wrong.Value = strings.Repeat("x", 43)
+	check(f.callback(state, &wrong), "unmatched_or_consumed")
+	f.c.Name = "changed"
+	f.save(t)
+	check(f.callback(state, cookie), "config_changed")
+	check(f.callback(state, cookie), "unmatched_or_consumed")
+	if f.exchanges != 0 {
+		t.Fatal("invalid attempt reached provider")
 	}
 }

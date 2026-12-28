@@ -12,18 +12,22 @@ const users = [
   { id: 2, username: 'Bob', role: 'user', status: 'active', points: 9 },
 ]
 const json = (data: unknown, status = 200) => new Response(JSON.stringify({ code: 0, data, msg: '套餐接口拒绝访问' }), { status })
-function setup(planRead: (id: number) => Promise<Response> = async () => json([buck])) {
+function setup(planRead: (id: number) => Promise<Response> = async () => json([buck]), change = false) {
   const writes: Array<{ method: string; path: string; body?: any }> = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
     const path = new URL(String(url), 'http://localhost').pathname
     const method = init?.method ?? 'GET'
     if (method !== 'GET') {
       writes.push({ method, path, body: init.body ? JSON.parse(String(init.body)) : undefined })
+      if (change && path.endsWith('/change')) return json({
+        name: '套餐商品', limit: 200 * 1024 ** 3, used: 40 * 1024 ** 3, remaining: 160 * 1024 ** 3,
+        expiry_at: 1801610000, revision: 'preview-version', applied: !!writes.at(-1)?.body?.revision,
+      })
       return json({})
     }
     if (path === '/api/admin/users') return json(users)
     if (path === '/api/admin/packages') return json([
-      { id: 3, name: '套餐商品', type: 'plan', duration_days: 90, options: [{ days: 120 }] },
+      { id: 3, name: '套餐商品', type: 'plan', enabled: true, duration_days: 90, options: [{ days: 120 }] },
       { id: 4, name: '通用流量', type: 'traffic' },
     ])
     const match = /^\/api\/admin\/users\/(\d+)\/plans$/.exec(path)
@@ -167,4 +171,23 @@ describe('AdminUsers plan management targets the selected account only', () => {
     }))
   })
 
+})
+
+it('变更预览不发放新套餐，确认时带上原套餐、目标档位和版本', async () => {
+  const {ui,open,writes}=setup(async()=>json([{...buck,package_id:2,order_id:12,duration_days:30}]),true)
+  const drawer=within(await open('Alice'))
+  await ui.click(await drawer.findByRole('button',{name:'变更套餐'}))
+  const change=within(drawer.getByRole('region',{name:'变更套餐'}))
+  const target=change.getByRole('combobox',{name:'目标套餐'})
+  expect(within(target).queryByText('通用流量')).toBeNull()
+  await ui.selectOptions(target,'3')
+  expect(change.queryByRole('button',{name:'确认变更'})).toBeNull()
+  await ui.click(change.getByRole('button',{name:'预览变更'}))
+  expect(await change.findByText(/160/)).toBeVisible()
+  const path='/api/admin/users/1/plans/17/change'
+  const body={from_package_id:2,package_id:3,duration_days:120}
+  expect(writes).toEqual([{method:'POST',path,body}])
+  await ui.click(change.getByRole('button',{name:'确认变更'}))
+  await waitFor(()=>expect(writes[1]).toEqual({method:'POST',path,body:{...body,revision:'preview-version'}}))
+  expect(writes).toHaveLength(2)
 })

@@ -80,3 +80,49 @@ it('opens the requested active announcement directly without marking unrelated n
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(requests.every(request => request.method === 'GET')).toBe(true)
 })
+
+it('keeps the current page on failure and finds the oldest unread item without marking other pages', async () => {
+  let failed = false
+  let read = false
+  let all = false
+  const first = {...inbox[0],id:101,title:'近期通知',read_at:1771234200}
+  const old = {...inbox[0],id:1,title:'早期通知',content:'工单的完整回复'}
+  vi.stubGlobal('fetch', vi.fn(async (url:string, opts?:RequestInit) => {
+    if (url === '/api/user/notifications?before_id=2' && !failed) {
+      failed = true
+      return new Response(JSON.stringify({msg:'加载下一页失败'}),{status:503})
+    }
+    if (url.endsWith('/read')) {
+      const body = JSON.parse(String(opts?.body))
+      if (body.all) all=true
+      if (body.ids?.[0]===1) read=true
+    }
+    const data = url.endsWith('/announcements') ? [] :
+      url.endsWith('/read') ? {unread_count:all?0:1} :
+      url.includes('?') ? {items:all ? [] : [old],unread_count:all ? 0 : 1,has_more:false} :
+      {items:[first],unread_count:1,has_more:true,next_before_id:2}
+    return new Response(JSON.stringify({data}))
+  }))
+  render(<MemoryRouter><ToastProvider><UserNotices /></ToastProvider></MemoryRouter>)
+  const user=userEvent.setup()
+  await user.click(await screen.findByRole('button',{name:/站内通知/}))
+  await user.click(screen.getByRole('button',{name:'下一页'}))
+  expect(await screen.findByText('加载下一页失败')).toBeVisible()
+  expect(screen.getByText('近期通知')).toBeVisible()
+  await user.click(screen.getByRole('button',{name:'下一页'}))
+  expect(await screen.findByText('早期通知')).toBeVisible()
+  await user.click(screen.getByRole('button',{name:'上一页'}))
+  expect(await screen.findByText('近期通知')).toBeVisible()
+  await user.click(screen.getByRole('button',{name:'仅看未读'}))
+  await user.click(await screen.findByRole('button',{name:'查看详情：早期通知'}))
+  expect(await screen.findByRole('dialog',{name:'早期通知'})).toHaveTextContent('工单的完整回复')
+  await user.keyboard('{Escape}')
+  expect(read).toBe(true)
+  expect(screen.getByText(/第 1 页 · 未读 1/)).toBeVisible()
+  await user.click(screen.getByRole('button',{name:'全部已读'}))
+  expect(screen.getByText(/未加载的历史通知/)).toBeVisible()
+  expect(all).toBe(false)
+  await user.click(screen.getByRole('button',{name:'全部标为已读'}))
+  expect(all).toBe(true)
+  expect(await screen.findByText(/第 1 页 · 未读 0/)).toBeVisible()
+},20000)

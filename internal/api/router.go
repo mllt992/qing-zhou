@@ -18,6 +18,7 @@ import (
 	"qingzhou/internal/cfdns"
 	"qingzhou/internal/mailer"
 	"qingzhou/internal/sbctl"
+	"qingzhou/internal/sshctl"
 	"qingzhou/internal/store"
 	"qingzhou/internal/telegram"
 	"qingzhou/internal/themes"
@@ -31,6 +32,7 @@ const RequestTimeout = 30 * time.Second
 const ServerWriteTimeout = RequestTimeout + 15*time.Second
 
 type API struct {
+	localInboundHealth inboundHealthState
 	sourceClient       *http.Client
 	upstreamClient     *http.Client
 	pingSlots          chan struct{}
@@ -104,6 +106,7 @@ type API struct {
 	// Where server rows may keep SSH private keys as files. Empty disables the
 	// feature; see sshctl/keyfile.go.
 	sshKeyDir string
+	sshPool   sshctl.Pool
 
 	// Node restart-loop watching (restartalert.go). Both are buffered and both
 	// are written to with a non-blocking send, so neither config deployment nor
@@ -349,6 +352,8 @@ func (a *API) Router() http.Handler {
 		pr.Post("/api/user/oauth2/unbind", a.handleOAuthUnbind)
 		pr.Get("/api/user/plans", a.handleUserPlans)
 		pr.Put("/api/user/plans/{id}/auto-renew", a.handleUserPlanAutoRenew)
+		pr.Put("/api/user/plans/{id}/bandwidth", a.handlePlanPreference)
+		pr.Post("/api/user/plans/{id}/subscription", a.handlePlanPreference)
 		pr.Get("/api/user/subscription", a.handleSubscription)
 		pr.Get("/api/user/subscription/content", a.handleSubscriptionContent)
 		pr.Get("/api/user/preferences", a.handleUserGetPreferences)
@@ -491,6 +496,7 @@ func (a *API) Router() http.Handler {
 		ar.Get("/api/admin/orders", a.handleAdminListOrders)
 		ar.Get("/api/admin/users/{id}/orders", a.handleAdminUserOrders)
 		ar.Get("/api/admin/users/{id}/plans", a.handleAdminUserPlans)
+		ar.Post("/api/admin/users/{id}/plans/{planID}/change", a.handleAdminChangePlan)
 		ar.Post("/api/admin/users/{id}/plans/{planID}/entitlement", a.handleAdminEditManualEntitlement)
 		ar.Delete("/api/admin/users/{id}/plans/{planID}", a.handleAdminDeleteUserPlan)
 		ar.Post("/api/admin/users/{id}/plans/{planID}/traffic", a.handleAdminAdjustUserPlanTraffic)
@@ -757,6 +763,7 @@ func serveInstallScript(w http.ResponseWriter, r *http.Request) {
 // Close releases background backup workers and idle source connections after
 // handlers and sync have drained.
 func (a *API) Close() {
+	a.sshPool.Close()
 	if a.remoteBackup != nil {
 		a.remoteBackup.Stop()
 	}

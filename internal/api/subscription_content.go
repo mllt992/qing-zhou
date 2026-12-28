@@ -34,6 +34,16 @@ func (a *API) handleSubscriptionContent(w http.ResponseWriter, r *http.Request) 
 		fail(w, http.StatusInternalServerError, "尚未生成订阅令牌")
 		return
 	}
+	if r.URL.Query().Has("package_id") {
+		pid := atoi(r.URL.Query().Get("package_id"))
+		buckets, err := a.st.ListBuckets(u.ID)
+		b := activeLine(buckets, pid)
+		if err != nil || b == nil || b.PlanToken == "" {
+			fail(w, 404, "套餐订阅不可用")
+			return
+		}
+		token = b.PlanToken
+	}
 	reqFmt := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
 	subFmt := reqFmt
 	filename := "qingzhou-config.txt"
