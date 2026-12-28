@@ -78,6 +78,8 @@ func (m *RemoteManager) DialTunnel(ctx context.Context, cfg *ServerConfig, addr 
 // ServerConfig holds the SSH connection details and sing-box paths
 // for a single remote server.
 type ServerConfig struct {
+	// Populated only by the deployment controller from registered listeners.
+	BusinessListeners []ManagedListener `json:"-"`
 	ID          int64  `json:"id"`
 	Name        string `json:"name"`
 	Host        string `json:"host"`
@@ -357,6 +359,9 @@ func (m *RemoteManager) ApplyConfigForce(ctx context.Context, cfg *ServerConfig,
 		return false, fmt.Errorf("verify current config: %w", err)
 	}
 	if same && !force {
+		if err := verifyListeners(ctx, cfg.BusinessListeners, client.DialContext); err != nil {
+			return false, fmt.Errorf("当前配置业务验收失败，未请求重启: %w", err)
+		}
 		return false, nil
 	}
 
@@ -405,6 +410,10 @@ func (m *RemoteManager) ApplyConfigForce(ctx context.Context, cfg *ServerConfig,
 		m.restartPending[cfg.ID] = true
 		m.mu.Unlock()
 		return true, m.rollbackConfig(ctx, client, cfg, backup, configJSON, fmt.Errorf("restart service: %w", err), true)
+	}
+	if err := verifyListeners(ctx, cfg.BusinessListeners, client.DialContext); err != nil {
+		cause := fmt.Errorf("%w: %w", ErrRejectedBusiness, err)
+		return true, m.rollbackConfig(ctx, client, cfg, backup, configJSON, cause, true)
 	}
 	m.removeConfigSnapshot(client, cfg, backup)
 
