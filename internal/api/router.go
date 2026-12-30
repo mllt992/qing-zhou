@@ -779,7 +779,9 @@ func (a *API) Router() http.Handler {
 	r.Handle("/mcp", a.mcpHTTPHandler())
 
 	// Embedded SPA + pluggable versioned theme bundles (must be last).
-	r.Handle("/*", themes.NewHTTPHandler(frontend.Handler(), a.themes, a.themeState, a.secret, a.themeTrialAllowed))
+	// The disguise wrapper only rewrites the HTML shell (tab title + favicon) for
+	// anonymous visitors while 访客首页伪装 is on; it grants and blocks nothing.
+	r.Handle("/*", a.stealthPageWrapper(themes.NewHTTPHandler(frontend.Handler(), a.themes, a.themeState, a.secret, a.themeTrialAllowed)))
 
 	return r
 }

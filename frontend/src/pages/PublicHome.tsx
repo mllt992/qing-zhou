@@ -18,10 +18,12 @@ import { useAuth } from '@/contexts/AuthContext'
 import { useConfig } from '@/contexts/ConfigContext'
 import { BrandMark } from '@/components/shared/BrandMark'
 import { AuthDialog } from '@/components/shared/AuthDialog'
+import { StealthHome } from './StealthHome'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { fmtBytes, fmtDateTime, fmtUptime } from '@/utils/format'
+import { useLoginDeepLink } from '@/utils/loginDeepLink'
 import { groupHealthCells, healthCellLabel, rangeSeconds, type PublicHealthTimeline } from '@/utils/monitorTimeline'
 
 interface PublicServerMetrics {
@@ -203,7 +205,7 @@ function followSection(event: MouseEvent<HTMLAnchorElement>) {
 
 export function PublicHome() {
   const { isLoggedIn, isAdmin } = useAuth()
-  const { config } = useConfig()
+  const { config, configLoaded } = useConfig()
   const navigate = useNavigate()
   const customHomepage = (() => {
     if (config.homepage_mode !== 'custom') return ''
@@ -213,6 +215,17 @@ export function PublicHome() {
     } catch { return '' }
   })()
   const [searchParams, setSearchParams] = useSearchParams()
+  // /api/config 落地前，config 里还是内置默认值（site_name=轻舟、monitor 模式）。
+  // 伪装开启时先什么都不渲染、也不请求公开监控，否则这一瞬间就把面板暴露了。
+  // 老的测试替身不提供 configLoaded（undefined），此时按“已就绪”处理，不改变旧行为。
+  const configReady = configLoaded !== false
+  // 访客首页伪装开启时，未登录访客看到的是与代理业务无关的普通页面。
+  // 已登录用户仍看到真实首页，登录深链 /?login=1 也保持原样可用。
+  const stealthEnabled = Boolean(config.stealth_homepage?.enabled)
+  // 直接登录意图要“记住”：深链参数打开登录框后会被立刻从地址里删掉，
+  // 若每次渲染都重新读地址，页面会瞬间切回伪装页并把登录框卸载掉。
+  const loginDeepLink = useLoginDeepLink()
+  const stealthNow = stealthEnabled && !isLoggedIn && !loginDeepLink
 
   const [authOpen, setAuthOpen] = useState(false)
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login')
@@ -228,15 +241,11 @@ export function PublicHome() {
   const [openFaq, setOpenFaq] = useState<number | null>(0)
 
   useEffect(() => {
-    if (searchParams.get('login') === '1') {
-      directLogin.current = true
-      setAuthTab('login')
-      setAuthOpen(true)
-      const next = new URLSearchParams(searchParams)
-      next.delete('login')
-      setSearchParams(next, { replace: true })
-    }
-  }, [searchParams, setSearchParams])
+    if (!loginDeepLink) return
+    directLogin.current = true
+    setAuthTab('login')
+    setAuthOpen(true)
+  }, [loginDeepLink])
 
   useEffect(() => {
     if (
@@ -245,15 +254,16 @@ export function PublicHome() {
       /^https?:\/\//i.test(config.homepage_url) &&
       !isLoggedIn &&
       !directLogin.current &&
+      !loginDeepLink &&
       searchParams.get('login') !== '1'
     ) {
       window.location.replace(config.homepage_url)
     }
-  }, [config.homepage_mode, config.homepage_url, isLoggedIn, searchParams])
+  }, [config.homepage_mode, config.homepage_url, isLoggedIn, searchParams, loginDeepLink])
 
   useEffect(() => {
     let active = true
-    if (customHomepage) return
+    if (!configReady || customHomepage || stealthNow) return
     setStatusLoading(true)
     setStatusError(false)
     apiGet<{ servers?: PublicServer[] } | PublicServer[]>('/api/monitor/public')
@@ -270,7 +280,7 @@ export function PublicHome() {
     return () => {
       active = false
     }
-  }, [statusRevision, customHomepage])
+  }, [statusRevision, customHomepage, stealthNow, configReady])
 
   const isOnline = (s: PublicServer) => s.status === 'online' || s.online === true
   const onlineCount = publicServers.filter(isOnline).length
@@ -279,7 +289,7 @@ export function PublicHome() {
   const showCards = Boolean(config.homepage_server_cards)
   useEffect(() => {
     setTimelineError(false)
-    if (!showNet || customHomepage) { setTimeline(undefined); setTimelineBusy(false); return }
+    if (!configReady || !showNet || customHomepage || stealthNow) { setTimeline(undefined); setTimelineBusy(false); return }
     setTimelineBusy(true)
     let active = true
     const end = Math.floor(Date.now() / 1000)
@@ -288,9 +298,18 @@ export function PublicHome() {
       .catch(() => { if (active) { setTimeline(undefined); setTimelineError(true) } })
       .finally(() => { if (active) setTimelineBusy(false) })
     return () => { active = false }
-  }, [showNet, networkRange, statusRevision, customHomepage])
+  }, [showNet, networkRange, statusRevision, customHomepage, stealthNow, configReady])
   const statusBadge = statusLoading ? '正在获取状态…' : statusError ? '状态暂不可用' : totalCount === 0 ? '暂无公开节点' : `${onlineCount} / ${totalCount} 公开节点在线`
   const canRegister = config.registration_open !== false && config.register_mode !== 'closed'
+
+  if (!configReady) {
+    // 配置未落地前不输出任何面板相关内容，只留一个空白容器。
+    return <div className="qzstealth" aria-busy="true" />
+  }
+
+  if (stealthNow) {
+    return <StealthHome />
+  }
 
   return (
     <div className="qzpublic" data-site-theme={config.site_layout?.base ?? 'neutral'}

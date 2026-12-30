@@ -7,6 +7,7 @@ package frontend
 
 import (
 	"embed"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -60,6 +61,17 @@ func Handler() http.Handler {
 			// Static assets that don't exist → 404, not SPA fallback.
 			if strings.HasPrefix(p, "assets/") {
 				http.NotFound(w, r)
+				return
+			}
+			// Unknown API paths must answer 404 as well. Answering with index.html
+			// (200, text/html) makes a removed or mistyped endpoint look like it worked
+			// to every HTTP client that does not parse the body — and to security
+			// scanners, which then report a JSON API that returns HTML.
+			if p == "api" || strings.HasPrefix(p, "api/") || strings.HasPrefix(p, "sub/") {
+				w.Header().Set("Cache-Control", "no-store, must-revalidate")
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"code":404,"msg":"接口不存在","data":null}`)
 				return
 			}
 		}

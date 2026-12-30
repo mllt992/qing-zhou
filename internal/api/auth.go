@@ -125,6 +125,39 @@ func (a *API) handleConfig(w http.ResponseWriter, r *http.Request) {
 	helpURL, _ := a.st.GetSetting("help_docs_url")
 	brandIcon, _ := a.st.GetSetting(brandIconSetting)
 	layout, _ := a.readSiteLayout()
+	stealth, stealthLoggedIn := a.stealthConfigFor(r)
+	if stealth.Enabled && !stealthLoggedIn {
+		// 访客首页伪装：未登录访客拿到的公开配置不含面板名称、说明、图标与首页模式，
+		// 浏览器据此渲染一张与代理业务无关的普通页面。真实品牌仍从设置接口读取。
+		ok(w, J{
+			"oauth2_enabled":           oauth.Enabled,
+			"oauth2_name":              oauth.Name,
+			"register_mode":            "closed",
+			"registration_open":        false,
+			"email_verify_required":    verify,
+			"email_enabled":            a.mailerConfigured(),
+			"telegram_enabled":         a.telegramConfigured(),
+			"points_per_cny":           rate,
+			"site_name":                stealth.Title,
+			"site_description":         "",
+			"homepage_mode":            "stealth",
+			"homepage_url":             "",
+			"homepage_machine_health":  false,
+			"homepage_network_monitor": false,
+			"homepage_server_cards":    false,
+			"help_docs_mode":           "builtin",
+			"help_docs_url":            "",
+			"brand_icon_data_uri":      "",
+			"app_version":              version.Current(),
+			"sidebar_show_unread":      false,
+			"sidebar_show_tickets":     false,
+			"sidebar_show_updates":     false,
+			"site_layout":              layout.Current,
+			"capabilities":             themes.PanelCapabilities,
+			"stealth_homepage":         stealth,
+		})
+		return
+	}
 	ok(w, J{
 		"oauth2_enabled":        oauth.Enabled,
 		"oauth2_name":           oauth.Name,
@@ -158,6 +191,7 @@ func (a *API) handleConfig(w http.ResponseWriter, r *http.Request) {
 		"sidebar_show_updates": a.sidebarIndicatorEnabled("sidebar_show_updates"),
 		"site_layout":          layout.Current,
 		"capabilities":         themes.PanelCapabilities,
+		"stealth_homepage":     stealth,
 	})
 }
 

@@ -435,3 +435,49 @@ details[open] > summary[data-slot="disclosure-summary"] > [data-slot="disclosure
   .qz-proxy-reveal { animation: none; }
   .qz-plan-track-fill { transition: none; }
 }
+
+/* 访客首页伪装：一张安静的普通站点页面，正文由管理员填写。 */
+.qzstealth {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--background);
+  color: var(--foreground);
+}
+.qzstealth-main {
+  flex: 1;
+  width: min(100%, 640px);
+  margin-inline: auto;
+  padding: clamp(48px, 12vh, 128px) 20px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.qzstealth-main h1 {
+  margin: 0;
+  font-size: clamp(1.5rem, 4vw, 2rem);
+  font-weight: 650;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.qzstealth-message {
+  margin: 0;
+  color: var(--muted-foreground);
+  line-height: 1.75;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.qzstealth-actions {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.qzstealth-footer {
+  width: min(100%, 640px);
+  margin-inline: auto;
+  padding: 0 20px 28px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}

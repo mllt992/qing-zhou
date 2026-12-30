@@ -235,6 +235,13 @@ export function AdminSettings() {
   }, [])
 
   const lockedKeys = new Set(String(original._env_keys || '').split(',').filter(Boolean))
+  // 伪装暗门保存后的实际访问地址，管理员据此记下自己的登录入口。
+  const stealthDoorPreview = (() => {
+    const raw = String(settings.stealth_login_path || '').trim().replace(/\/+$/, '')
+    const path = raw ? (raw.startsWith('/') ? raw : '/' + raw) : ''
+    const origin = typeof window !== 'undefined' ? window.location.origin + window.location.pathname : ''
+    return path ? `${origin}#${path}` : `${origin}#/<你设置的路径>`
+  })()
   const changed = Object.entries(settings).filter(([key, value]) => !key.startsWith('_') && !lockedKeys.has(key) && value !== original[key] && value != null)
   const setField = (key: string, val: any) => {
     if (!lockedKeys.has(key)) setSettings((prev) => ({ ...prev, [key]: val }))
@@ -608,6 +615,87 @@ export function AdminSettings() {
                     />
                   </div>
                 </div>
+                <fieldset className="sys87-switch-list space-y-2">
+                  <legend className="text-sm font-semibold">访客首页伪装</legend>
+                  <p className="text-xs text-muted-foreground">
+                    开启后，未登录访客在首页看不到订阅、节点与线路信息，只看到你在这里写的一段普通文字；登录入口只出现在下面指定的隐藏路径上。已登录用户与接口鉴权不受影响，这不是访问控制，敏感接口仍需各自鉴权。
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    注意：开启后未登录访客访问工作台地址也会回到伪装页，登录态过期后同样如此。请把下面的隐藏登录入口地址记下来，或记住可以手输 <code>/?login=1</code> 登录，否则会被自己挡在门外。
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      id="st-stealth-enabled"
+                      checked={isOn(settings.stealth_homepage_enabled)}
+                      onCheckedChange={(v) => setField('stealth_homepage_enabled', v ? 'true' : 'false')}
+                    />
+                    <Label htmlFor="st-stealth-enabled">对未登录访客隐藏代理面板属性</Label>
+                  </div>
+                  {isOn(settings.stealth_homepage_enabled) && (
+                    <div className="sys87-fields">
+                      <div className="sys87-field">
+                        <Label htmlFor="st-stealth-title">伪装页标题</Label>
+                        <Input
+                          id="st-stealth-title"
+                          disabled={lockedKeys.has('stealth_homepage_title')}
+                          maxLength={80}
+                          placeholder="站点维护中"
+                          value={settings.stealth_homepage_title ?? ''}
+                          onChange={(e) => setField('stealth_homepage_title', e.target.value)}
+                        />
+                      </div>
+                      <div className="sys87-field sys87-full">
+                        <Label htmlFor="st-stealth-message">伪装页正文</Label>
+                        <Textarea
+                          id="st-stealth-message"
+                          rows={4}
+                          disabled={lockedKeys.has('stealth_homepage_message')}
+                          maxLength={2000}
+                          placeholder="网站正在维护，请稍后再访问。"
+                          value={settings.stealth_homepage_message ?? ''}
+                          onChange={(e) => setField('stealth_homepage_message', e.target.value)}
+                        />
+                        <small>按纯文本展示，换行会保留，HTML 不会被执行。</small>
+                      </div>
+                      <div className="sys87-field sys87-full">
+                        <Label htmlFor="st-stealth-footer">伪装页页脚</Label>
+                        <Input
+                          id="st-stealth-footer"
+                          disabled={lockedKeys.has('stealth_homepage_footer')}
+                          maxLength={200}
+                          placeholder="留空则不显示"
+                          value={settings.stealth_homepage_footer ?? ''}
+                          onChange={(e) => setField('stealth_homepage_footer', e.target.value)}
+                        />
+                      </div>
+                      <div className="sys87-field sys87-full">
+                        <Label htmlFor="st-stealth-login-path">隐藏登录入口路径</Label>
+                        <Input
+                          id="st-stealth-login-path"
+                          disabled={lockedKeys.has('stealth_login_path')}
+                          maxLength={64}
+                          placeholder="/portal-8f3a"
+                          value={settings.stealth_login_path ?? ''}
+                          onChange={(e) => setField('stealth_login_path', e.target.value)}
+                        />
+                        <small>
+                          保存后用 <code>{stealthDoorPreview}</code> 打开登录框。不能与面板已有页面冲突，也不能用 /login；忘记地址时仍可用 <code>/?login=1</code> 登录。
+                        </small>
+                      </div>
+                      <div className="sys87-field sys87-full">
+                        <div className="flex items-center gap-2">
+                          <Switch
+                            id="st-stealth-show-login"
+                            checked={isOn(settings.stealth_homepage_show_login)}
+                            onCheckedChange={(v) => setField('stealth_homepage_show_login', v ? 'true' : 'false')}
+                          />
+                          <Label htmlFor="st-stealth-show-login">在伪装页显示「登录」按钮</Label>
+                        </div>
+                        <small>关闭时伪装页上没有任何登录入口，只能通过上面的隐藏路径进入。</small>
+                      </div>
+                    </div>
+                  )}
+                </fieldset>
                 <fieldset className="sys87-switch-list space-y-2">
                   <legend className="text-sm font-semibold">侧栏提醒</legend>
                   <p className="text-xs text-muted-foreground">只控制角标显示，不改变消息投递、工单状态或更新权限。</p>

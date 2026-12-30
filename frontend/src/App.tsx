@@ -1,5 +1,5 @@
 import React, { lazy, Suspense } from 'react'
-import { HashRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { HashRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { AuthProvider, useAuth } from '@/contexts/AuthContext'
 import { ConfigProvider, useConfig } from '@/contexts/ConfigContext'
 import { ThemeProvider, useTheme } from '@/contexts/ThemeContext'
@@ -8,6 +8,7 @@ import { WorkspaceShell } from '@/components/shared/WorkspaceShell'
 import { LoadingState } from '@/components/shared/EmptyState'
 
 import { PublicHome } from '@/pages/PublicHome'
+import { StealthHome } from '@/pages/StealthHome'
 import { OAuthCallback } from '@/pages/OAuthCallback'
 const UserDashboard = lazy(() => import('@/pages/user/UserDashboard').then(page => ({ default: page.UserDashboard })))
 const UserSub = lazy(() => import('@/pages/user/UserSub').then(page => ({ default: page.UserSub })))
@@ -37,8 +38,22 @@ const AdminUpstreams = lazy(() => import('@/pages/admin/AdminUpstreams').then(pa
 const AdminSettings = lazy(() => import('@/pages/admin/AdminSettings').then(page => ({ default: page.AdminSettings })))
 const AdminUpdate = lazy(() => import('@/pages/admin/AdminUpdate').then(page => ({ default: page.AdminUpdate })))
 
+// 未登录用户被受保护页面挡回时该去哪里。
+//
+// 默认是 /?login=1（直接弹出登录框）。但访客首页伪装开启时，这条默认路径会把真实
+// 首页和登录框直接摆给任何随手输入 /#/admin 的陌生人，伪装就白做了——此时回到伪装页，
+// 管理员仍有隐藏登录入口与手输 /?login=1 两条路可走。
+function useLoginRedirectTarget(): string | null {
+  const { config, configLoaded } = useConfig()
+  const { isLoggedIn } = useAuth()
+  if (configLoaded === false) return null // 配置未落地前不决定去向，否则会先跳错一次
+  const disguised = Boolean(config.stealth_homepage?.enabled) && !isLoggedIn
+  return disguised ? '/' : '/?login=1'
+}
+
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const { loaded, isLoggedIn } = useAuth()
+  const loginTarget = useLoginRedirectTarget()
   if (!loaded) {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-background">
@@ -46,13 +61,14 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
       </div>
     )
   }
-  if (!isLoggedIn) return <Navigate to="/?login=1" replace />
+  if (!isLoggedIn) return loginTarget === null ? null : <Navigate to={loginTarget} replace />
   return <>{children}</>
 }
 
 function RequireAdmin({ children }: { children: React.ReactNode }) {
   const { loaded, isLoggedIn, isAdmin, user } = useAuth()
   const location = useLocation()
+  const loginTarget = useLoginRedirectTarget()
   if (!loaded) {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-background">
@@ -60,7 +76,7 @@ function RequireAdmin({ children }: { children: React.ReactNode }) {
       </div>
     )
   }
-  if (!isLoggedIn) return <Navigate to="/?login=1" replace />
+  if (!isLoggedIn) return loginTarget === null ? null : <Navigate to={loginTarget} replace />
   if (!isAdmin) return <Navigate to={user?.staff_role ? "/operations" : "/"} replace />
   if (location.pathname === '/admin' && new URLSearchParams(location.search).get('checklist') === '1') {
     return <Navigate to="/admin/setup" replace />
@@ -84,10 +100,39 @@ function AdminRoute({ element }: { element: React.ReactNode }) {
   )
 }
 
+// 隐藏的登录入口（issue #265）。管理员可在设置里指定一条路径（如 /#/portal-8f3a），
+// 只有知道该路径的人才会看到登录框。路径不合法或未配置时不注册任何东西，
+// 访问它就落到通配路由回首页，与任何不存在的地址没有区别。
+function StealthLoginDoor() {
+  const { config } = useConfig()
+  const { loaded, isLoggedIn } = useAuth()
+  const navigate = useNavigate()
+  const stealth = config.stealth_homepage
+  const [authOpen, setAuthOpen] = React.useState(true)
+  if (!stealth?.enabled || !stealth.login_path) return <Navigate to="/" replace />
+  React.useEffect(() => {
+    if (loaded && isLoggedIn) navigate('/dashboard', { replace: true })
+  }, [loaded, isLoggedIn, navigate])
+  return <StealthHome onOpenLogin={() => setAuthOpen(true)} autoOpenLogin={authOpen} />
+}
+
+
+// 把管理员配置的暗门路径转成 react-router 可匹配的绝对路径。
+function stealthLoginRoute(configured?: string): string | null {
+  const raw = (configured || '').trim()
+  if (!raw || !raw.startsWith('/') || raw === '/') return null
+  const trimmed = raw.replace(/\/+$/, '')
+  if (!/^\/[A-Za-z0-9._\-/]+$/.test(trimmed) || trimmed.includes('..')) return null
+  return trimmed
+}
+
 export function AppRoutes() {
+  const { config } = useConfig()
+  const loginDoor = config.stealth_homepage?.enabled ? stealthLoginRoute(config.stealth_homepage.login_path) : null
   return (
     <Routes>
       <Route path="/" element={<PublicHome />} />
+      {loginDoor && <Route path={loginDoor} element={<StealthLoginDoor />} />}
       <Route path="/oauth2/callback" element={<OAuthCallback />} />
 
       {/* 用户端工作台 */}
@@ -131,9 +176,20 @@ export function AppRoutes() {
       <Route path="/admin/upstreams" element={<AdminRoute element={<AdminUpstreams />} />} />
       <Route path="/admin/update" element={<AdminRoute element={<AdminUpdate />} />} />
 
-      <Route path="*" element={<Navigate to="/" replace />} />
+      <Route path="*" element={<HomeRedirect />} />
     </Routes>
   )
+}
+
+// 未知路径回首页，但保留查询串——否则管理员配置的隐藏登录入口（如 /#/portal-8f3a?…）
+// 与 /?login=1 这类带参数的深链会被 Navigate to="/" 悄悄丢掉。
+function HomeRedirect() {
+  const { search } = useLocation()
+  // /api/config 落地前不能跳：隐藏登录入口这条路由只有在拿到配置后才注册，
+  // 提前跳走会把 #/portal-8f3a 换成 #/，管理员就永远进不了自己的登录页。
+  const { configLoaded } = useConfig()
+  if (configLoaded === false) return null
+  return <Navigate to={{ pathname: '/', search }} replace />
 }
 
 function SiteLayoutBridge() {
