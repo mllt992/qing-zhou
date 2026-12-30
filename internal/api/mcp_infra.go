@@ -854,6 +854,9 @@ func (a *API) mcpUpdateSettings(in map[string]string) (any, error) {
 	if err := a.validateHelpDocsSettings(in); err != nil {
 		return nil, err
 	}
+	if err := a.validateStealthSettings(in); err != nil {
+		return nil, err
+	}
 	runtimeChanged, err := a.validateRuntimeIntervals(in)
 	if err != nil {
 		return nil, err

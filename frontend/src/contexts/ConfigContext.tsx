@@ -2,6 +2,15 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import type { SiteThemeConfig } from './ThemeContext'
 import { apiGet } from '@/api'
 
+export interface StealthHomepageConfig {
+  enabled: boolean
+  title: string
+  message: string
+  footer: string
+  show_login: boolean
+  login_path: string
+}
+
 export interface SiteConfig {
   app_version?: string
   oauth2_enabled: boolean
@@ -27,6 +36,7 @@ export interface SiteConfig {
   brand_icon_data_uri: string
   capabilities?: Record<string, number>
   site_layout?: SiteThemeConfig | null
+  stealth_homepage?: StealthHomepageConfig
 }
 
 const DEFAULT_CONFIG: SiteConfig = {
@@ -52,19 +62,30 @@ const DEFAULT_CONFIG: SiteConfig = {
 
 interface ConfigContextValue {
   config: SiteConfig
+  // False until /api/config has settled at least once. Pages that must not show
+  // (or request) anything panel-specific wait for it, otherwise the first paint
+  // would use the built-in defaults and give a disguise away.
+  configLoaded: boolean
   fetchConfig: () => Promise<SiteConfig>
   updateLocalConfig: (patch: Partial<SiteConfig>) => void
 }
 
 const ConfigContext = createContext<ConfigContextValue | null>(null)
 
+// 与代理业务无关的中性站点图标，伪装页使用（与后端 stealthNeutralIcon 一致）。
+const NEUTRAL_FAVICON =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%23eef1ec'/%3E%3Crect x='5' y='6' width='14' height='2' rx='1' fill='%236b736c'/%3E%3Crect x='5' y='11' width='14' height='2' rx='1' fill='%236b736c'/%3E%3Crect x='5' y='16' width='9' height='2' rx='1' fill='%236b736c'/%3E%3C/svg%3E"
+
 export function ConfigProvider({ children }: { children: React.ReactNode }) {
   const [config, setConfig] = useState<SiteConfig>(DEFAULT_CONFIG)
+  const [configLoaded, setConfigLoaded] = useState(false)
 
   const applyBrowserBranding = useCallback((cfg: SiteConfig) => {
     if (typeof document === 'undefined') return
     const name = cfg.site_name?.trim() || '轻舟'
-    const icon = cfg.brand_icon_data_uri || '/qingzhou-mark.svg'
+    // 访客首页伪装：图标同样不能暴露面板品牌，否则正文再干净、标签页图标还是轻舟。
+    const disguised = cfg.homepage_mode === 'stealth' && Boolean(cfg.stealth_homepage?.enabled)
+    const icon = disguised ? NEUTRAL_FAVICON : cfg.brand_icon_data_uri || '/qingzhou-mark.svg'
     const type = icon.startsWith('data:image/png')
       ? 'image/png'
       : icon.startsWith('data:image/jpeg')
@@ -105,12 +126,12 @@ export function ConfigProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   useEffect(() => {
-    fetchConfig().catch(() => {})
+    fetchConfig().catch(() => {}).finally(() => setConfigLoaded(true))
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const value = useMemo(
-    () => ({ config, fetchConfig, updateLocalConfig }),
-    [config, fetchConfig, updateLocalConfig],
+    () => ({ config, configLoaded, fetchConfig, updateLocalConfig }),
+    [config, configLoaded, fetchConfig, updateLocalConfig],
   )
 
   return <ConfigContext.Provider value={value}>{children}</ConfigContext.Provider>

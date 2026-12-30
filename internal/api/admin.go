@@ -110,6 +110,20 @@ var settingEnv = map[string]string{
 	"trusted_proxies":       "QZ_TRUSTED_PROXIES",
 }
 
+// stealthSettingKeys are deliberately NOT env-overridable (absent from settingEnv):
+// an env var that silently overrides the DB would let the panel show the disguise
+// as enabled while the public config still serves the real homepage. It is a
+// presentation switch, not a security control, so there is no lockdown reason
+// to make it host-only either.
+var stealthSettingKeys = []string{
+	stealthSettingEnabled,
+	stealthSettingTitle,
+	stealthSettingMessage,
+	stealthSettingFooter,
+	stealthSettingShowLogin,
+	stealthSettingLoginPath,
+}
+
 func (a *API) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	all, err := a.st.AllSettings()
 	if err != nil {
@@ -230,6 +244,10 @@ func (a *API) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := a.validateHelpDocsSettings(in); err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := a.validateStealthSettings(in); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
